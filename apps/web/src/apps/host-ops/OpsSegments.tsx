@@ -322,8 +322,8 @@ export function ServicesSegment({
 
   return (
     <Stack gap={3}>
-      {hasSlimServices ? (
-        <Row gap={2}>
+      <Row justify="between" align="center" gap={2} wrap>
+        {hasSlimServices ? (
           <Segmented
             value={activeView}
             ariaLabel={zh.hostOps.services}
@@ -338,16 +338,20 @@ export function ServicesSegment({
               }
             }}
           />
-        </Row>
-      ) : null}
+        ) : (
+          <span />
+        )}
+        <Button
+          label={zh.common.refresh}
+          icon="refresh"
+          size="sm"
+          loading={loading}
+          disabled={disabled}
+          disabledReason={disabled ? zh.channels.controlFailed : undefined}
+          onClick={() => void reload()}
+        />
+      </Row>
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
-      {showSkeleton ? (
-        <Stack gap={2}>
-          <Skeleton height={10} />
-          <Skeleton height={10} />
-          <Skeleton height={10} width="70%" />
-        </Stack>
-      ) : null}
       {activeView === 'slim' ? (
         <Table
           rows={slimServices}
@@ -413,18 +417,6 @@ export function ServicesSegment({
           />
         </>
       )}
-      <Row gap={2}>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
-      </Row>
-
       {activeView === 'managed' ? (
         <AdvancedSection title={zh.hostOps.logsErrors.sectionTitle}>
           <p className="ui-field-help">{zh.hostOps.logsErrors.sectionHint}</p>
@@ -591,15 +583,8 @@ export function CronSegment({
         />
       ) : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
-      {showSkeleton ? (
-        <Stack gap={2}>
-          <Skeleton height={10} />
-          <Skeleton height={10} />
-          <Skeleton height={10} width="70%" />
-        </Stack>
-      ) : null}
       <Table
-        rows={list?.managed}
+        rows={showSkeleton ? undefined : list?.managed}
         columns={columns}
         rowKey={(entry) => entry.name}
         objectLabel={zh.hostOps.cron.title}
@@ -988,15 +973,8 @@ export function ProcessesSegment({
             : fmt(zh.hostOps.process.filterAllHint, { count: String(systemCount) })}
         </p>
       ) : null}
-      {showSkeleton ? (
-        <Stack gap={2}>
-          <Skeleton height={10} />
-          <Skeleton height={10} />
-          <Skeleton height={10} width="70%" />
-        </Stack>
-      ) : null}
       <Table
-        rows={visibleProcesses}
+        rows={showSkeleton ? undefined : visibleProcesses}
         columns={columns}
         rowKey={(process) => String(process.pid)}
         objectLabel={zh.hostOps.processes}

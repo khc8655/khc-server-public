@@ -59,7 +59,7 @@ describe('HubCard（三层节点卡 · R2/R3/R5）', () => {
     expect(container.querySelector('.ui-node-card-status')?.textContent).toContain('在线');
     expect(container.querySelector('.ui-node-card-access-chip')?.textContent).toBe('域名');
     expect(container.querySelector('.ui-access-host')?.textContent).toBe('hub.example.com');
-    expect(container.querySelector('.ui-access-sec--ok')?.textContent).toBe(
+    expect(container.querySelector('.ui-access-sec--neutral')?.textContent).toBe(
       'HTTPS · 接入证书剩 63 天',
     );
 
@@ -130,7 +130,7 @@ describe('HubCard（三层节点卡 · R2/R3/R5）', () => {
     expect(ip.container.textContent).toContain('HTTP 明文 · 无接入证书');
   });
 
-  it('R2：未配置任何应用/Peer/转发/证书时隐藏整块统计区，不出 0 或 —', () => {
+  it('R2：未配置任何应用/Peer/转发/证书时展示中性底注，不出 0 或 —', () => {
     const { container } = render(
       <HubCard
         hub={hub({
@@ -154,7 +154,9 @@ describe('HubCard（三层节点卡 · R2/R3/R5）', () => {
       />,
     );
 
-    expect(container.querySelector('.ui-node-card-stats')).toBeNull();
+    expect(container.querySelector('.ui-node-card-stats .ui-node-stat-empty')?.textContent).toBe(
+      '仅主机托管',
+    );
     expect(container.textContent).not.toContain('0 / 0');
     expect(container.textContent).not.toContain('暂无');
     expect(container.textContent).not.toContain('—');

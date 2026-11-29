@@ -72,6 +72,7 @@ let cfDnsDeleteResult: unknown = null;
 /** 批次 Q：host-ops 适配器是否安装在节点上（决定删除节点清理项的默认值/可用性）。 */
 let hostOpsAdapterInstalled = true;
 let wgStatusMock: Record<string, unknown> = { installed: false, running: false };
+let holdOverviewPromise: Promise<Response> | null = null;
 
 const emptyOverview = {
   apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
@@ -157,6 +158,9 @@ function mockApi() {
         });
       }
       if (url === '/api/v1/nodes/tyo-1/overview') {
+        if (holdOverviewPromise) {
+          return await holdOverviewPromise;
+        }
         if (!stateReachable) {
           return json({
             node: currentNode,
@@ -249,6 +253,7 @@ beforeEach(() => {
   certsMock = [];
   hostOpsAdapterInstalled = true;
   wgStatusMock = { installed: false, running: false };
+  holdOverviewPromise = null;
   URL.createObjectURL = vi.fn(() => 'blob:backup');
   URL.revokeObjectURL = vi.fn();
   HTMLAnchorElement.prototype.click = vi.fn();
@@ -565,5 +570,44 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
       expect(req).toBeTruthy();
       expect(JSON.parse(String(req?.init?.body))).toEqual({ params: { purge: true } });
     });
+  });
+
+  it('AccessCard：单域名证书名称与域名相同时去重，ComponentsCard 在 overview 加载中显示 Table 骨架态', async () => {
+    certsMock = [
+      {
+        id: 'cert-dup',
+        name: '*.example.com',
+        domains: ['*.example.com'],
+        issuer: 'acme',
+        notAfter: NOW + 60 * 86400,
+        sourceNodeId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    mockApi();
+    currentNode = {
+      ...node,
+      accessMode: 'domain',
+      domain: 'agent.example.com',
+      endpoint: 'https://agent.example.com:2053',
+      tlsCertId: 'cert-dup',
+    };
+
+    await renderRoute('/hubs/tyo-1/settings');
+    expect(await screen.findByText('*.example.com')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('*.example.com (*.example.com)');
+
+    let resolveOverview: (value: Response) => void = () => {};
+    holdOverviewPromise = new Promise<Response>((resolve) => {
+      resolveOverview = resolve;
+    });
+
+    cleanup();
+    await renderRoute('/hubs/tyo-1/settings?tab=components');
+    expect(await screen.findByText('内置组件')).toBeTruthy();
+    expect(document.querySelectorAll('.ui-skeleton').length).toBeGreaterThan(0);
+    holdOverviewPromise = null;
+    resolveOverview(json({ node: currentNode, reachable: false, error: 'offline', state: null, overview: emptyOverview }));
   });
 });

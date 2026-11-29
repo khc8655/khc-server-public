@@ -119,7 +119,23 @@ export function AgentCard({
 
   return (
     <>
-      <Card title={zh.agent.title}>
+      <Card
+        title={zh.agent.title}
+        action={
+          agent ? (
+            <Row gap={2} wrap>
+              <Badge tone="ok" label={version ? `v${version}` : zh.agent.notReported} />
+              {newerRelease ? (
+                <Badge
+                  tone="warn"
+                  label={fmt(zh.agent.upgradeAvailableBadge, { version: newerRelease.version })}
+                  dot
+                />
+              ) : null}
+            </Row>
+          ) : undefined
+        }
+      >
         <Stack gap={3}>
           {runtimePending && !stateQuery.data ? (
             <Stack gap={2}>
@@ -147,28 +163,15 @@ export function AgentCard({
           ) : null}
 
           {agent ? (
-            <>
-              <Row gap={2} wrap>
-                <Badge tone="ok" label={version ? `v${version}` : zh.agent.notReported} />
-                {newerRelease ? (
-                  <Badge
-                    tone="warn"
-                    label={fmt(zh.agent.upgradeAvailableBadge, { version: newerRelease.version })}
-                    dot
-                  />
-                ) : null}
-              </Row>
-              <KeyValue
-                items={[
-                  { key: zh.agent.version, value: version ?? zh.agent.notReported, mono: true },
-                  { key: zh.agent.runMode, value: agentModeLabel(agent.mode) },
-                  {
-                    key: zh.agent.lastSeen,
-                    value: lastSeenAt === null ? '—' : formatAbsoluteTime(lastSeenAt),
-                  },
-                ]}
-              />
-            </>
+            <KeyValue
+              items={[
+                { key: zh.agent.runMode, value: agentModeLabel(agent.mode) },
+                {
+                  key: zh.agent.lastSeen,
+                  value: lastSeenAt === null ? '—' : formatAbsoluteTime(lastSeenAt),
+                },
+              ]}
+            />
           ) : stateQuery.data ? (
             <Banner tone="neutral" title={zh.agent.noAgentHint} />
           ) : null}
@@ -222,7 +225,6 @@ export function AgentCard({
               />
             ) : null}
           </Row>
-          <Banner tone="neutral" title={zh.agent.remoteUpgradeCadence} />
         </Stack>
       </Card>
 
@@ -261,6 +263,11 @@ export function AgentCard({
           }
         >
           <Stack gap={3}>
+            <Banner
+              tone="neutral"
+              title={zh.agent.remoteUpgradeCadenceTitle}
+              description={zh.agent.remoteUpgradeCadence}
+            />
             <KeyValue
               items={[
                 { key: zh.agent.version, value: version ?? zh.agent.notReported, mono: true },

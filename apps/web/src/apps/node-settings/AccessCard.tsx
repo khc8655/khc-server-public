@@ -183,7 +183,10 @@ export function AccessCard({ hub, online = false }: { hub: Node; online?: boolea
           {
             key: zh.nodeSettings.accessCert,
             value: boundCert
-              ? `${boundCert.name}（${boundCert.domains.join(', ')}）`
+              ? boundCert.domains.length === 1 &&
+                boundCert.domains[0]!.toLowerCase() === boundCert.name.trim().toLowerCase()
+                ? boundCert.name
+                : `${boundCert.name}（${boundCert.domains.join(', ')}）`
               : hub.tlsCertId
                 ? hub.tlsCertId
                 : zh.nodeSettings.accessCertUnbound,

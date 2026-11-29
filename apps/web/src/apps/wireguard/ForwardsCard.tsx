@@ -32,7 +32,6 @@ import {
   InlineError,
   Stack,
   Table,
-  Skeleton,
   useToast,
   type ColumnDef,
   type Tone,
@@ -398,9 +397,22 @@ export function ForwardsCard({
     }
   };
 
+  const hasNotices = Boolean(
+    configQuery.error ||
+      pageError ||
+      adapterMissing ||
+      appsQuery.error ||
+      status?.error ||
+      status?.socatAvailable === false ||
+      unapplied ||
+      applyError ||
+      orphanForwards.length > 0,
+  );
+
   return (
     <Card
       title={zh.wireguard.forwardsCard}
+      padded={false}
       action={
         <Button
           label={actionLabel(action('forward.create'))}
@@ -412,138 +424,132 @@ export function ForwardsCard({
         />
       }
     >
-      <Stack gap={3}>
-        {configQuery.error ? (
-          <Banner
-            tone="danger"
-            title={zh.forwards.loadError}
-            description={(configQuery.error as Error).message}
-            action={
-              <Button label={zh.common.retry} size="sm" onClick={() => void configQuery.refetch()} />
-            }
-          />
-        ) : null}
-        {pageError ? (
-          <Banner
-            tone="danger"
-            title={zh.forwards.applyFailed}
-            description={pageError}
-            action={<Button label={zh.common.close} size="sm" onClick={() => setPageError(null)} />}
-          />
-        ) : null}
-        {adapterMissing || appsQuery.error ? (
-          <Banner
-            tone="warn"
-            title={zh.forwards.adapterMissing}
-            description={
-              appsQuery.error instanceof Error
-                ? appsQuery.error.message
-                : zh.forwards.adapterMissingDesc
-            }
-          />
-        ) : null}
-        {status?.error ? (
-          <Banner tone="danger" title={zh.forwards.statusError} description={status.error} />
-        ) : null}
-        {status?.socatAvailable === false ? (
-          <Banner
-            tone="neutral"
-            title={zh.forwards.socatMissing}
-            description={
-              socatTask
-                ? installTaskText(socatTask, zh.forwards.installSocatTaskState)
-                : zh.forwards.socatMissingDesc
-            }
-            action={
-              socatTask ? (
+      {hasNotices ? (
+        <div className="ui-card-notices">
+          {configQuery.error ? (
+            <Banner
+              tone="danger"
+              title={zh.forwards.loadError}
+              description={(configQuery.error as Error).message}
+              action={
+                <Button label={zh.common.retry} size="sm" onClick={() => void configQuery.refetch()} />
+              }
+            />
+          ) : null}
+          {pageError ? (
+            <Banner
+              tone="danger"
+              title={zh.forwards.applyFailed}
+              description={pageError}
+              action={<Button label={zh.common.close} size="sm" onClick={() => setPageError(null)} />}
+            />
+          ) : null}
+          {adapterMissing || appsQuery.error ? (
+            <Banner
+              tone="warn"
+              title={zh.forwards.adapterMissing}
+              description={
+                appsQuery.error instanceof Error
+                  ? appsQuery.error.message
+                  : zh.forwards.adapterMissingDesc
+              }
+            />
+          ) : null}
+          {status?.error ? (
+            <Banner tone="danger" title={zh.forwards.statusError} description={status.error} />
+          ) : null}
+          {status?.socatAvailable === false ? (
+            <Banner
+              tone="neutral"
+              title={zh.forwards.socatMissing}
+              description={
+                socatTask
+                  ? installTaskText(socatTask, zh.forwards.installSocatTaskState)
+                  : zh.forwards.socatMissingDesc
+              }
+              action={
+                socatTask ? (
+                  <Button
+                    label={zh.forwards.installSocatRefresh}
+                    size="sm"
+                    loading={socatBusy}
+                    onClick={() => void refreshSocat()}
+                  />
+                ) : (
+                  <Button
+                    label={zh.forwards.installSocat}
+                    size="sm"
+                    loading={socatBusy}
+                    disabled={nodeOffline}
+                    disabledReason={writeDisabledReason}
+                    onClick={() => void installSocat()}
+                  />
+                )
+              }
+            />
+          ) : null}
+          {unapplied ? (
+            <Banner
+              tone="info"
+              title={zh.forwards.unapplied}
+              description={zh.forwards.unappliedDesc}
+              action={
                 <Button
-                  label={zh.forwards.installSocatRefresh}
+                  label={actionLabel(action('app.apply'))}
                   size="sm"
-                  loading={socatBusy}
-                  onClick={() => void refreshSocat()}
+                  disabled={nodeOffline || !channels.canApply}
+                  disabledReason={writeDisabledReason ?? zh.channels.controlUnavailableDesc}
+                  onClick={() => setApplyConfirm({ kind: 'page' })}
                 />
-              ) : (
-                <Button
-                  label={zh.forwards.installSocat}
-                  size="sm"
-                  loading={socatBusy}
-                  disabled={nodeOffline}
-                  disabledReason={writeDisabledReason}
-                  onClick={() => void installSocat()}
-                />
-              )
-            }
-          />
-        ) : null}
-        {unapplied ? (
-          <Banner
-            tone="info"
-            title={zh.forwards.unapplied}
-            description={zh.forwards.unappliedDesc}
-            action={
-              <Button
-                label={actionLabel(action('app.apply'))}
-                size="sm"
-                disabled={nodeOffline || !channels.canApply}
-                disabledReason={writeDisabledReason ?? zh.channels.controlUnavailableDesc}
-                onClick={() => setApplyConfirm({ kind: 'page' })}
-              />
-            }
-          />
-        ) : null}
-        {applyError ? (
-          <Stack gap={2}>
-            <InlineError message={applyError.message} />
-            {applyError.details ? (
-              <CodeBlock code={applyError.details} label={zh.forwards.detailsTitle} />
-            ) : null}
-          </Stack>
-        ) : null}
-        {orphanForwards.length > 0 ? (
-          <Banner
-            tone="warn"
-            title={fmt(zh.forwards.orphanPeerTitle, { count: String(orphanForwards.length) })}
-            description={fmt(zh.forwards.orphanPeerDesc, {
-              list: orphanForwards.map((rule) => `${rule.name} (${forwardTarget(rule)})`).join('、'),
-            })}
-            action={
-              orphanForwards.length === 1 ? (
-                <Button
-                  label={zh.forwards.orphanDisableAction}
-                  size="sm"
-                  disabled={nodeOffline}
-                  disabledReason={writeDisabledReason}
-                  onClick={() => void toggle(orphanForwards[0]!)}
-                />
-              ) : undefined
-            }
-          />
-        ) : null}
+              }
+            />
+          ) : null}
+          {applyError ? (
+            <Stack gap={2}>
+              <InlineError message={applyError.message} />
+              {applyError.details ? (
+                <CodeBlock code={applyError.details} label={zh.forwards.detailsTitle} />
+              ) : null}
+            </Stack>
+          ) : null}
+          {orphanForwards.length > 0 ? (
+            <Banner
+              tone="warn"
+              title={fmt(zh.forwards.orphanPeerTitle, { count: String(orphanForwards.length) })}
+              description={fmt(zh.forwards.orphanPeerDesc, {
+                list: orphanForwards.map((rule) => `${rule.name} (${forwardTarget(rule)})`).join('、'),
+              })}
+              action={
+                orphanForwards.length === 1 ? (
+                  <Button
+                    label={zh.forwards.orphanDisableAction}
+                    size="sm"
+                    disabled={nodeOffline}
+                    disabledReason={writeDisabledReason}
+                    onClick={() => void toggle(orphanForwards[0]!)}
+                  />
+                ) : undefined
+              }
+            />
+          ) : null}
+        </div>
+      ) : null}
 
-        {configQuery.isLoading ? (
-          <Stack gap={2}>
-            <Skeleton height={10} />
-            <Skeleton height={10} />
-            <Skeleton height={10} width="70%" />
-          </Stack>
-        ) : (
-          <Table
-            rows={rows}
-            columns={columns}
-            rowKey={(row) => row.forward.name}
-            objectLabel={zh.wireguard.forwardsCard}
-            empty={{
-              icon: 'arrow',
-              title: zh.forwards.emptyTitle,
-              description: zh.forwards.emptyHint,
-            }}
-            rowActions={rowActions}
-            rowActionDisabled={rowActionDisabled}
-            onRowAction={handleRowAction}
-            onRowOpen={(row) => openEdit(row.forward)}
-          />
-        )}
-      </Stack>
+      <Table
+        rows={configQuery.isLoading ? undefined : rows}
+        columns={columns}
+        rowKey={(row) => row.forward.name}
+        objectLabel={zh.wireguard.forwardsCard}
+        empty={{
+          icon: 'arrow',
+          title: zh.forwards.emptyTitle,
+          description: zh.forwards.emptyHint,
+        }}
+        rowActions={rowActions}
+        rowActionDisabled={rowActionDisabled}
+        onRowAction={handleRowAction}
+        onRowOpen={(row) => openEdit(row.forward)}
+      />
 
       {form ? (
         <ForwardDrawer

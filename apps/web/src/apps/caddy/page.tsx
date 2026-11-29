@@ -2146,7 +2146,11 @@ export default function SitesPage() {
               row.kind === 'site' ? `site:${row.site.name}` : `app:${installedIdentity(row.installed)}`
             }
             objectLabel={zh.nav.sites}
-            search={{ value: searchText, onChange: setSearchText, placeholder: zh.sites.searchPlaceholder }}
+            search={
+              unifiedRows.length > 5 || searchText.length > 0
+                ? { value: searchText, onChange: setSearchText, placeholder: zh.sites.searchPlaceholder }
+                : undefined
+            }
             empty={{
               icon: 'globe',
               title: zh.sites.appsEmptyTitle,
@@ -2224,7 +2228,11 @@ export default function SitesPage() {
           columns={columns}
           rowKey={(row) => row.site.name}
           objectLabel={zh.sites.segmentOther}
-          search={{ value: searchText, onChange: setSearchText, placeholder: zh.sites.colDomain }}
+          search={
+            otherRows.length > 5 || searchText.length > 0
+              ? { value: searchText, onChange: setSearchText, placeholder: zh.sites.colDomain }
+              : undefined
+          }
           empty={{
             icon: 'globe',
             title: zh.sites.emptyTitle,

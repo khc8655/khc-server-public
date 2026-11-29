@@ -158,16 +158,18 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
           <NodeAccessLine hub={hub} accessCert={accessCert} />
         </div>
 
-        {stats.length > 0 ? (
-          <div className="ui-node-card-stats">
-            {stats.map((stat) => (
+        <div className="ui-node-card-stats">
+          {stats.length > 0 ? (
+            stats.map((stat) => (
               <div className="ui-node-stat" key={stat.key}>
                 <span className="ui-node-stat-label">{stat.label}</span>
                 {stat.content}
               </div>
-            ))}
-          </div>
-        ) : null}
+            ))
+          ) : (
+            <span className="ui-muted ui-node-stat-empty">{zh.overview.nodeCardNoServices}</span>
+          )}
+        </div>
       </div>
     </a>
   );

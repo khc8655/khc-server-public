@@ -212,7 +212,7 @@ export default function HubOpsPage() {
             : zh.hostOps.diagEntryIdle
       }
       size="sm"
-      variant="ghost"
+      variant="default"
       onClick={() => setDrawer({ kind: 'diag' })}
     />
   );

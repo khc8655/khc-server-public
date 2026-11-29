@@ -408,4 +408,95 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(triage).toContain('节点已过期');
     expect(triage).toContain('节点已过期 3 天');
   });
+
+  it('探测未返回时 KPI 使用中性汇总标签，探测完成后切换为实时在线标签', async () => {
+    let resolveProbe: (value: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/v1/auth/me') return Promise.resolve(json({ user: { name: 'admin' } }));
+        if (url === '/api/v1/nodes') {
+          return Promise.resolve(
+            json({
+              nodes: [
+                {
+                  id: 'n1',
+                  name: 'node-1',
+                  endpoint: 'https://n1.example.com',
+                  tunnelEndpoint: null,
+                  liveEndpoint: null,
+                  accessMode: 'domain',
+                  domain: 'n1.example.com',
+                  allowInsecure: false,
+                  tunnelId: null,
+                  tlsCertId: null,
+                  preferredRoute: 'direct',
+                  status: 'online',
+                  lastSeenAt: NOW,
+                  createdAt: 1,
+                  updatedAt: 2,
+                  summary: { mode: 'wg', peers: 1, sites: { total: 2, disabled: 0 }, forwards: 0 },
+                },
+              ],
+            }),
+          );
+        }
+        if (url === '/api/v1/nodes/probe') {
+          return new Promise<Response>((resolve) => {
+            resolveProbe = resolve;
+          });
+        }
+        return Promise.resolve(json({}));
+      }),
+    );
+
+    const { container } = await renderOverview();
+    await screen.findAllByText('node-1');
+    const stripBefore = container.querySelector('.ui-overview-strip')?.textContent ?? '';
+    expect(stripBefore).toContain('节点');
+    expect(stripBefore).toContain('应用');
+    expect(stripBefore).toContain('Peer');
+    expect(stripBefore).not.toContain('在线节点');
+    expect(stripBefore).not.toContain('应用在线');
+    expect(stripBefore).not.toContain('Peer 在线');
+
+    resolveProbe(
+      json({
+        probedAt: NOW,
+        expiringCerts: [],
+        nodes: [
+          {
+            id: 'n1',
+            reachable: true,
+            route: 'direct',
+            via: 'fetch',
+            error: null,
+            lastSeenAt: NOW,
+            projection: {
+              apps: { online: 2, total: 2, issues: [], staticCount: 0, redirectCount: 0 },
+              peers: {
+                online: 1,
+                total: 1,
+                enabled: true,
+                offline: [],
+                interfaceName: 'khc0',
+                listenPort: 51820,
+              },
+              forwards: { total: 0, tcpCount: 0, udpCount: 0 },
+              certs: { count: 0, soonestDaysLeft: null, expiring: [] },
+              accessCert: { daysLeft: 60, tlsState: 'verified' },
+            },
+          },
+        ],
+      }),
+    );
+
+    await waitFor(() => {
+      const stripAfter = container.querySelector('.ui-overview-strip')?.textContent ?? '';
+      expect(stripAfter).toContain('在线节点');
+      expect(stripAfter).toContain('应用在线');
+      expect(stripAfter).toContain('Peer 在线');
+    });
+  });
 });

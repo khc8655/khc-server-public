@@ -442,11 +442,12 @@ describe('应用页分段与本机监听端口（U3）', () => {
     expect(screen.getByText('仅统计证书库中的证书，Caddy 自动签发的不计。')).toBeTruthy();
   });
 
-  it('反代列表为空时保留 P-5「添加第一个应用」引导', async () => {
+  it('反代列表为空时保留 P-5「添加站点」引导', async () => {
     mockApi({ sites: [], withCerts: false });
     await renderRoute('/hubs/tyo-1/sites');
     expect(await screen.findByText('还没有应用')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '添加第一个应用' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '添加站点' }).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByPlaceholderText('按应用名、域名或端口筛选')).toBeNull();
   });
 
   it('有未发布本机监听端口时收进「高级」区，支持行点击与「发布」按钮预填站点抽屉（IPv4/IPv6）', async () => {
