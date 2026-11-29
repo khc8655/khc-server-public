@@ -164,10 +164,13 @@ async function renderSettings(path = '/settings?tab=accounts') {
 }
 
 describe('设置页：账号与域名管理分离（S1）', () => {
-  it('账号分段（?tab=cloudflare 兼容映射）展示凭据空态与「添加凭据」，不渲染「应用目录」Tab', async () => {
+  it('账号分段（?tab=cloudflare 兼容映射）展示凭据空态与「添加凭据」，顶层收口为 5 段并隐藏「应用目录」Tab', async () => {
     await renderSettings('/settings?tab=cloudflare');
     expect(await screen.findByText('还没有 Cloudflare 凭据')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '添加凭据' }).length).toBeGreaterThan(0);
+    for (const label of ['域名与 DNS', '证书库', '应用管理', '隧道', 'SSH 公钥']) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
     expect(screen.queryByRole('button', { name: '应用目录' })).toBeNull();
   });
 
@@ -243,7 +246,8 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     expect(document.body.textContent).not.toContain('cf-api-token');
 
     await userEvent.click(screen.getByRole('button', { name: '域名管理' }));
-    expect(await screen.findByText('example.com')).toBeTruthy();
+    expect((await screen.findAllByText('example.com')).length).toBeGreaterThan(0);
+    expect(document.querySelector('table')).toBeTruthy();
     expect(screen.queryByText('second.example.com')).toBeNull();
   });
 
@@ -267,7 +271,7 @@ describe('设置页：账号与域名管理分离（S1）', () => {
       },
     ];
     await renderSettings('/settings?tab=domain');
-    await screen.findByText('example.com');
+    await screen.findAllByText('example.com');
     await userEvent.click(screen.getByRole('button', { name: '管理记录' }));
     const dialog = await screen.findByRole('dialog');
 

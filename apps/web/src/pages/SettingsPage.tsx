@@ -8,6 +8,7 @@ import { AppManifests } from '../apps/settings/AppManifests';
 import { SshKeys } from '../apps/settings/SshKeys';
 import {
   PageHeader,
+  Row,
   Segmented,
   Stack,
 } from '../ui';
@@ -24,9 +25,11 @@ export default function SettingsPage() {
     | 'tunnels'
     | 'manifests'
     | 'keys';
+  type PrimarySettingsGroup = 'dns' | 'certs' | 'manifests' | 'tunnels' | 'keys';
+
   const tabFromSearch = (tab: string | undefined): SettingsTab | null => {
     if (tab === 'cloudflare') return 'accounts';
-    if (tab === 'domains') return 'domain';
+    if (tab === 'domains' || tab === 'dns') return 'domain';
     if (tab === 'catalog') return 'manifests';
     if (tab === 'system') return 'certs';
     if (
@@ -58,6 +61,9 @@ export default function SettingsPage() {
       replace: true,
     });
   };
+
+  const primaryGroup: PrimarySettingsGroup =
+    activeTab === 'accounts' || activeTab === 'domain' ? 'dns' : activeTab;
 
   // 页头唯一主操作触发对应分段的新建抽屉（避免页面与空白卡出现双按钮）。
   const [cfCreateSignal, setCfCreateSignal] = useState(0);
@@ -92,7 +98,7 @@ export default function SettingsPage() {
     <Stack gap={4}>
       <PageHeader
         title={zh.nav.settings}
-        summary="管理全局域名管理、账号、证书库、应用管理、隧道与 SSH 公钥"
+        summary="管理全局域名与 DNS、证书库、应用管理、隧道与 SSH 公钥"
         primaryAction={
           activeTab === 'accounts'
             ? action('cfDns.account.create')
@@ -110,18 +116,34 @@ export default function SettingsPage() {
       />
 
       <Segmented
-        value={activeTab}
+        value={primaryGroup}
         ariaLabel="设置分类"
         options={[
-          { value: 'domain', label: zh.cfDns.tab },
-          { value: 'accounts', label: zh.cfDns.tabAccounts },
+          { value: 'dns', label: zh.cfDns.tabDns },
           { value: 'certs', label: '证书库' },
           { value: 'manifests', label: '应用管理' },
           { value: 'tunnels', label: zh.tunnels.tab },
           { value: 'keys', label: zh.sshKeys.tab },
         ]}
-        onChange={(val) => selectTab(val as SettingsTab)}
+        onChange={(val) => {
+          const group = val as PrimarySettingsGroup;
+          selectTab(group === 'dns' ? 'domain' : group);
+        }}
       />
+
+      {primaryGroup === 'dns' ? (
+        <Row gap={2}>
+          <Segmented
+            value={activeTab === 'accounts' ? 'accounts' : 'domain'}
+            ariaLabel={zh.cfDns.tabDns}
+            options={[
+              { value: 'domain', label: zh.cfDns.tab },
+              { value: 'accounts', label: zh.cfDns.tabAccounts },
+            ]}
+            onChange={(val) => selectTab(val === 'accounts' ? 'accounts' : 'domain')}
+          />
+        </Row>
+      ) : null}
 
       {activeTab === 'accounts' ? (
         <DnsAccountsPanel

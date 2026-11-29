@@ -278,12 +278,18 @@ describe('Agent 命令 UI', () => {
     }
   });
 
-  it('节点版本落后发布清单时在 Agent 卡展示可升级徽标', async () => {
+  it('节点版本落后发布清单时在 Agent 卡展示可升级徽标，版本仅保留在卡头且升级节奏提示收进抽屉', async () => {
     reportedAgentVersion = '0.6.0';
     releasesMock = [{ version: '0.6.5', url: URL, sha256: SHA }];
     await renderRoute('/hubs/tyo-1/settings');
     expect(await screen.findByText('v0.6.0')).toBeTruthy();
     expect(await screen.findByText('可升级到 v0.6.5')).toBeTruthy();
+    expect(screen.queryByText('Agent 版本')).toBeNull();
+    expect(screen.queryByText('升级间隔与排障说明')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: '远程升级' }));
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText('升级间隔与排障说明')).toBeTruthy();
   });
 
   it('卸载 Agent 抽屉不展示安装场景提示横幅', async () => {

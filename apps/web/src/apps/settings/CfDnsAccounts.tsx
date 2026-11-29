@@ -694,31 +694,35 @@ function ZoneRecords({
   );
 }
 
-/**
- * 域名行（账户下的一个已启用域名）：
- * 名称 + 记录数 + 证书状态 + 绑定节点，「管理记录」进抽屉增删改。
- * 记录数是唯一需要额外请求的列，未加载出来时显示「—」，不假装 0。
- */
-function DomainRow({
-  zone,
-  accountName,
-  nodes,
-  certs,
-  onManage,
-  onRemove,
-}: {
-  zone: CfDnsZoneRef;
-  accountName?: string;
-  nodes: Node[];
-  certs: Certificate[];
-  onManage: () => void;
-  onRemove: () => void;
-}) {
+/** 域名表中的解析记录数单元格：按需拉取，未就绪时显示「—」，不假装 0。 */
+function DomainRecordsCell({ zoneId }: { zoneId: string }) {
   const recordsQuery = useQuery({
-    queryKey: ['cfDns', 'records', zone.id],
-    queryFn: () => fetchCfDnsRecords(zone.id),
+    queryKey: ['cfDns', 'records', zoneId],
+    queryFn: () => fetchCfDnsRecords(zoneId),
     retry: false,
   });
+  if (recordsQuery.isLoading) return <span className="ui-muted">加载中…</span>;
+  if (!recordsQuery.data) return <span className="ui-muted">—</span>;
+  return (
+    <span className="num">
+      {fmt(zh.cfDns.recordsCount, { count: recordsQuery.data.records.length })}
+    </span>
+  );
+}
+
+interface DomainTableRow {
+  account: CfDnsAccount;
+  zone: CfDnsZoneRef;
+  certSummary: string;
+  boundNodesText: string;
+}
+
+function buildDomainRow(
+  account: CfDnsAccount,
+  zone: CfDnsZoneRef,
+  nodes: Node[],
+  certs: Certificate[],
+): DomainTableRow {
   const zoneName = zone.name.toLowerCase();
   const matches = (domain: string) => {
     const value = domain.toLowerCase();
@@ -728,52 +732,19 @@ function DomainRow({
   const cert = certs.find((item) => item.domains.some(matches));
   const certValidUntil = cert?.notAfter ? new Date(cert.notAfter * 1000) : null;
   const hasAutoNodeCert = boundNodes.some((node) => node.accessMode === 'domain');
-
-  return (
-    <div className="ui-record">
-      <Row justify="between" gap={2}>
-        <div className="ui-record-head">
-          <span className="ui-record-name" title={zone.name}>
-            {zone.name}
-          </span>
-          {accountName ? <Tag label={accountName} /> : null}
-          <Tag
-            label={
-              recordsQuery.isLoading
-                ? '加载中…'
-                : recordsQuery.data
-                  ? fmt(zh.cfDns.recordsCount, { count: recordsQuery.data.records.length })
-                  : zh.cfDns.domainRecordsUnknown
-            }
-          />
-          <Tag
-            label={
-              cert
-                ? certValidUntil
-                  ? fmt(zh.cfDns.domainCertUntil, {
-                      date: certValidUntil.toISOString().slice(0, 10),
-                    })
-                  : zh.cfDns.domainCertPresent
-                : hasAutoNodeCert
-                  ? '节点 Caddy 自动签发'
-                  : '无全局证书'
-            }
-          />
-          {boundNodes.length > 0 ? (
-            <Tag
-              label={fmt(zh.cfDns.domainBoundNodes, {
-                names: boundNodes.map((node) => node.name).join('、'),
-              })}
-            />
-          ) : null}
-        </div>
-        <Row gap={1}>
-          <Button label={zh.cfDns.domainManage} variant="ghost" size="sm" onClick={onManage} />
-          <Button label={zh.cfDns.domainRemove} variant="ghost" size="sm" onClick={onRemove} />
-        </Row>
-      </Row>
-    </div>
-  );
+  const certSummary = cert
+    ? certValidUntil
+      ? fmt(zh.cfDns.domainCertUntil, { date: certValidUntil.toISOString().slice(0, 10) })
+      : zh.cfDns.domainCertPresent
+    : hasAutoNodeCert
+      ? '节点 Caddy 自动签发'
+      : '无全局证书';
+  return {
+    account,
+    zone,
+    certSummary,
+    boundNodesText: boundNodes.length > 0 ? boundNodes.map((node) => node.name).join('、') : '—',
+  };
 }
 
 /** 账户卡片（账号 Tab）：只管 DNS API Token 凭据与服务商信息，不混放域名记录。 */
@@ -1009,11 +980,74 @@ export function CfDnsAccounts({
     }
   };
 
-  const enabledDomains = accounts.flatMap((account) =>
+  const domainRows: DomainTableRow[] = accounts.flatMap((account) =>
     account.zones
       .filter((zone) => account.enabledZoneIds.includes(zone.id))
-      .map((zone) => ({ account, zone })),
+      .map((zone) => buildDomainRow(account, zone, nodes, certs)),
   );
+
+  const domainColumns: ColumnDef<DomainTableRow>[] = [
+    {
+      key: 'domain',
+      type: 'name',
+      header: zh.cfDns.colDomain,
+      width: '22%',
+      value: (row) => row.zone.name,
+    },
+    {
+      key: 'account',
+      type: 'text',
+      header: zh.cfDns.colAccount,
+      width: '16%',
+      value: (row) => row.account.name || '—',
+    },
+    {
+      key: 'records',
+      type: 'text',
+      header: zh.cfDns.colRecords,
+      width: '14%',
+      priority: 'low',
+      render: (row) => <DomainRecordsCell zoneId={row.zone.id} />,
+    },
+    {
+      key: 'cert',
+      type: 'text',
+      header: zh.cfDns.colCert,
+      width: '20%',
+      value: (row) => row.certSummary,
+    },
+    {
+      key: 'nodes',
+      type: 'text',
+      header: zh.cfDns.colBoundNodes,
+      priority: 'low',
+      value: (row) => row.boundNodesText,
+    },
+    {
+      key: 'actions',
+      type: 'actions',
+      header: '',
+      width: '184px',
+      render: (row) => (
+        <span className="ui-cell-actions" onClick={(event) => event.stopPropagation()}>
+          <Row gap={1}>
+            <Button
+              label={zh.cfDns.domainManage}
+              variant="ghost"
+              size="sm"
+              onClick={() => setDomainTarget({ account: row.account, zone: row.zone })}
+            />
+            <Button
+              label={zh.cfDns.domainRemove}
+              variant="ghost"
+              size="sm"
+              onClick={() => void removeDomain(row.account, row.zone)}
+            />
+          </Row>
+        </span>
+      ),
+    },
+  ];
 
   return (
     <Stack gap={4}>
@@ -1079,7 +1113,7 @@ export function CfDnsAccounts({
       ) : (
         <>
           <span className="ui-muted">{zh.cfDns.domainTabSummary}</span>
-          {enabledDomains.length === 0 ? (
+          {domainRows.length === 0 ? (
             <EmptyState
               icon="globe"
               title={zh.cfDns.noDomainsEnabledTitle}
@@ -1095,20 +1129,19 @@ export function CfDnsAccounts({
               }
             />
           ) : (
-            <Card>
-              <div className="ui-record-list">
-                {enabledDomains.map(({ account, zone }) => (
-                  <DomainRow
-                    key={`${account.id}:${zone.id}`}
-                    zone={zone}
-                    accountName={account.name}
-                    nodes={nodes}
-                    certs={certs}
-                    onManage={() => setDomainTarget({ account, zone })}
-                    onRemove={() => void removeDomain(account, zone)}
-                  />
-                ))}
-              </div>
+            <Card padded={false}>
+              <Table
+                rows={domainRows}
+                columns={domainColumns}
+                rowKey={(row) => `${row.account.id}:${row.zone.id}`}
+                objectLabel={zh.cfDns.colDomain}
+                onRowOpen={(row) => setDomainTarget({ account: row.account, zone: row.zone })}
+                empty={{
+                  icon: 'globe',
+                  title: zh.cfDns.noDomainsEnabledTitle,
+                  description: zh.cfDns.noDomainsEnabledDesc,
+                }}
+              />
             </Card>
           )}
         </>

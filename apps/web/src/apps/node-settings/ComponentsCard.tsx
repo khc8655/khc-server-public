@@ -53,7 +53,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const queryClient = useQueryClient();
   const toast = useToast();
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
-  const { channels, stateQuery } = useHubChannelsContext();
+  const { channels, overviewQuery, stateQuery } = useHubChannelsContext();
   const adapters = (stateQuery.data?.state?.adapters ?? []) as {
     name: string;
     status?: Record<string, unknown>;
@@ -291,7 +291,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
 
         <Card title={zh.nodeSettings.builtinComponentsTitle} padded={false}>
           <Table
-            rows={rows}
+            rows={overviewQuery.isPending && !stateQuery.data ? undefined : rows}
             columns={columns}
             rowKey={(row) => row.key}
             onRowOpen={(row) => void navigate({ href: row.to })}

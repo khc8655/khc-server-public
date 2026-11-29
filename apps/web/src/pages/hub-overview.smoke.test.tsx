@@ -215,6 +215,7 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(screen.getByText('1 / 2')).toBeTruthy();
     expect(screen.getByText('1 条')).toBeTruthy();
     expect(screen.getByText('1 张 · 20 天')).toBeTruthy();
+    expect(container.querySelector('.ui-kpi-strip')?.getAttribute('data-cols')).toBe('4');
     expect(screen.getByText('证书库（不含自动签发）')).toBeTruthy();
     expect(screen.getByText(/HTTPS · 接入证书剩 45 天/)).toBeTruthy();
     expect(screen.getByText('Agent v0.6.3')).toBeTruthy();

@@ -154,7 +154,7 @@ export function OverviewPage() {
     });
     kpis.push({
       key: 'nodes',
-      label: zh.overview.kpiOnlineNodes,
+      label: probedCount === 0 ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
       value:
         nodeMetric?.kind === 'all-offline' ? (
           <span className="is-danger">{nodeMetric.text}</span>
@@ -221,7 +221,7 @@ export function OverviewPage() {
     if (appMetric) {
       kpis.push({
         key: 'apps',
-        label: zh.overview.kpiAppsOnline,
+        label: appsKnownTotal === 0 ? zh.overview.kpiAppsTotal : zh.overview.kpiAppsOnline,
         value:
           appMetric.kind === 'all-offline' ? (
             <span className="is-danger">{appMetric.text}</span>
@@ -255,7 +255,7 @@ export function OverviewPage() {
     if (peerMetric) {
       kpis.push({
         key: 'peers',
-        label: zh.overview.kpiPeersOnline,
+        label: peersKnownTotal === 0 ? zh.overview.kpiPeersTotal : zh.overview.kpiPeersOnline,
         value:
           peerMetric.kind === 'all-offline' ? (
             <span className="is-danger">{peerMetric.text}</span>

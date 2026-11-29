@@ -51,7 +51,7 @@ export function accessSecurityInfo(
       return { tone: 'danger', text: zh.overview.accessCertToday };
     }
     return {
-      tone: accessCert.daysLeft <= 14 ? 'warn' : 'ok',
+      tone: accessCert.daysLeft <= 14 ? 'warn' : 'neutral',
       text: fmt(zh.overview.accessCertDaysLeft, { days: accessCert.daysLeft }),
     };
   }

@@ -489,7 +489,12 @@ export default function HubOverviewPage() {
       ) : null}
 
       {kpis.length > 0 ? (
-        <div className="ui-kpi-strip" role="region" aria-label={zh.nav.hubOverview}>
+        <div
+          className="ui-kpi-strip"
+          data-cols={Math.min(kpis.length, 4)}
+          role="region"
+          aria-label={zh.nav.hubOverview}
+        >
           {kpis.map((item) => (
             <div
               className={`ui-stat${

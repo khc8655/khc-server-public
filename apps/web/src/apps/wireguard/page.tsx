@@ -1472,11 +1472,15 @@ export default function WireGuardPage() {
           columns={columns}
           rowKey={(row) => row.peer.name}
           objectLabel={zh.nav.wireguard}
-          search={{
-            value: searchText,
-            onChange: setSearchText,
-            placeholder: zh.wireguard.searchPlaceholder,
-          }}
+          search={
+            config.peers.length > 5 || searchText.length > 0
+              ? {
+                  value: searchText,
+                  onChange: setSearchText,
+                  placeholder: zh.wireguard.searchPlaceholder,
+                }
+              : undefined
+          }
           empty={{
             icon: 'users',
             title: zh.wireguard.emptyTitle,
