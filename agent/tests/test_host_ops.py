@@ -2595,6 +2595,45 @@ class AdapterCallTests(AdapterTestBase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["code"], "E_PEER_FORBIDDEN")
 
+    def test_peer_long_task_verbs_use_task_timeout_over_ssh(self) -> None:
+        """2026-11-30：Peer 放行 tune.* 后，SSH 路径必须用长任务超时，而不是 6 秒短超时。
+
+        否则 tune.swap 在 Peer 上 6 秒就被杀掉 ssh，远端脚本随 SIGHUP 中断在半途
+        （已 swapon 未写 fstab 等半成品）。只读动词仍走短超时，坏连接要快速失败。
+        """
+
+        seen: list[tuple[str, float | None]] = []
+        original = AdapterRunner.__call__
+
+        def recording(runner, cmd, **kwargs):  # type: ignore[no-untyped-def]
+            if os.path.basename(str(cmd[0])) == "ssh":
+                seen.append((str(cmd[-1]), kwargs.get("timeout")))
+            return original(runner, cmd, **kwargs)
+
+        with mock.patch.object(AdapterRunner, "__call__", recording):
+            for verb, params in (
+                ("tune.swap", {"action": "create", "sizeGb": 2}),
+                ("tune.journal-vacuum", {"maxSizeMb": 100, "vacuumDays": 2}),
+                ("tune.apt-clean", {}),
+            ):
+                result = self.adapter.action_call_task(
+                    self.ctx,
+                    {"config": self.config_data, "params": {"target": "a", "verb": verb, "params": params}},
+                )
+                self.assertTrue(result["ok"], (verb, result))
+            self.assertTrue(self.call({"target": "a", "verb": "svc.list", "params": {}})["ok"])
+
+        timeouts = dict(seen)
+        self.assertEqual(timeouts["tune.swap"], ADAPTER_MODULE._VERB_TASK_TIMEOUTS["tune.swap"])
+        self.assertEqual(timeouts["tune.journal-vacuum"], ADAPTER_MODULE.TASK_TIMEOUT)
+        self.assertEqual(timeouts["tune.apt-clean"], ADAPTER_MODULE.TASK_TIMEOUT)
+        self.assertEqual(timeouts["svc.list"], ADAPTER_MODULE.SSH_TIMEOUT)
+        # 脚本侧单步超时之和（dd 4G ≈ 341s + 其余步骤）须落在 Peer SSH 预算内
+        self.assertGreaterEqual(
+            ADAPTER_MODULE._VERB_TASK_TIMEOUTS["tune.swap"],
+            HOST_SCRIPT._swap_dd_timeout(4 * 1024) + 60 + 15 + 30 + 60 + 20 + 10,
+        )
+
     def test_peer_forbidden_reset_failed(self) -> None:
         """N-2：`svc.reset-failed` 只对 Hub 自身开放。
 

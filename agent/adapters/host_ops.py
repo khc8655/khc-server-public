@@ -75,6 +75,15 @@ _LONG_TASK_VERBS = frozenset({"fw.apply", "tune.swap", "tune.journal-vacuum", "t
 #: 单独放宽的长任务：tune.swap 在慢盘上 dd 4G 可能需要数分钟，步骤超时之和需落在此上限内。
 _VERB_TASK_TIMEOUTS = {"tune.swap": 900.0}
 PROBE_TIMEOUT = 8.0
+
+
+def _verb_timeout(verb: str) -> float:
+    """单次 khc-host 调用的超时预算：长任务动词按任务上限，其余按 SSH 短超时（self / Peer 共用）。"""
+
+    if verb in _LONG_TASK_VERBS:
+        return _VERB_TASK_TIMEOUTS.get(verb, TASK_TIMEOUT)
+    return SSH_TIMEOUT
+
 SECURITY_CACHE_TTL = 120.0
 MAX_SSH_STDIN = 64 * 1024
 MAX_SSH_STDOUT = 1024 * 1024
@@ -189,7 +198,7 @@ def _call_host_script_in_process(
 
 
 def peer_allowed_verbs(module: Any) -> frozenset[str]:
-    """Peer 可用动词集合：只读查询动词 + svc.restart；其余写动词一律拒绝。"""
+    """Peer 可用动词集合：只读查询动词 + PEER_SAFE_WRITE_VERBS；其余写动词一律拒绝。"""
 
     return (frozenset(module.PUBLIC_VERBS) - frozenset(module.WRITE_VERBS)) | PEER_SAFE_WRITE_VERBS
 
@@ -1392,12 +1401,12 @@ class HostOps(Adapter):
         module = _khc_host_module()
         if verb not in module.PUBLIC_VERBS:
             return self._err("E_BAD_REQUEST", f"不支持的动词: {verb}", target=target, verb=verb)
-        # §3.5：Peer 能力收窄——高危写动词仅限 Hub self；远程只允许查询/重启类。
+        # §3.5：Peer 能力收窄——只放行只读动词与 PEER_SAFE_WRITE_VERBS，其余写动词仅限 Hub self。
         # call 与 call_task 共用本 dispatch，两个入口都受同一白名单约束。
         if target != "self" and verb not in peer_allowed_verbs(module):
             return self._err(
                 "E_PEER_FORBIDDEN",
-                f"Peer 仅允许查询/重启类动词，已拒绝高危写动词 {verb}；高危操作请在 Hub self 执行",
+                f"Peer 不支持动词 {verb}（防火墙、定时任务、服务精简等仅限 Hub 本机）；请在该主机作为 Hub 时执行",
                 target=target,
                 verb=verb,
             )
@@ -1442,7 +1451,7 @@ class HostOps(Adapter):
             result = ctx.run(
                 [sys.executable, self.script_path(ctx), verb],
                 input=payload,
-                timeout=_VERB_TASK_TIMEOUTS.get(verb, TASK_TIMEOUT) if verb in _LONG_TASK_VERBS else SSH_TIMEOUT,
+                timeout=_verb_timeout(verb),
                 check=False,
                 env={
                     "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),
@@ -1468,10 +1477,13 @@ class HostOps(Adapter):
                 target=target,
                 verb=verb,
             )
+        # 长任务（tune.swap / journal-vacuum / apt-clean）在 Peer 上同样可能跑几分钟：
+        # 与 self 路径共用超时预算，否则 6 秒就把 ssh 杀掉，远端脚本随 SIGHUP 中断在半途
+        # （例如已 swapon 未写 fstab）。2026-11-30 Peer 放行 tune.* 时补上。
         result = ctx.run(
             self._ssh_argv(ctx, peer, verb),
             input=payload,
-            timeout=SSH_TIMEOUT,
+            timeout=_verb_timeout(verb),
             check=False,
         )
         return self._interpret_call(result, target, verb, write, audit, started)
