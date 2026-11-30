@@ -2102,6 +2102,7 @@ export const zh = {
     ipListHelp: '多个用逗号分隔，支持 IP 或 CIDR',
     invalidIp: '地址格式不正确',
     invalidMaxBody: '最大请求体需要是非负整数',
+    formErrorSummary: '有 {count} 处需要修改，已定位到第一处',
     logEnabled: '启用访问日志',
     logPath: '日志路径',
     logPathHelp: '如 /var/log/caddy/blog.log，留空由 Caddy 决定',

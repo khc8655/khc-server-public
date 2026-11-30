@@ -11,6 +11,7 @@ import {
 } from '@tanstack/react-router';
 import { hubOverviewQueryOptions } from '../../data/queries';
 import { normalizeCaddySite } from '../../data/sites';
+import type { InstalledApp } from '../../data/manifestApps';
 import { ToastContextProvider } from '../../ui';
 import { InstalledAppDrawer, __resetRunningLifecycleTasks } from './InstalledAppDrawer';
 import { InstalledAppsCard } from './InstalledAppsCard';
@@ -228,7 +229,7 @@ async function openDrawerAndUpgrade() {
   return drawer;
 }
 
-const demoUpEntry = {
+const demoUpEntry: InstalledApp = {
   manifestId: 'demo-up',
   instance: 'demo-up',
   version: '1.0.0',

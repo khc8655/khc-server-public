@@ -111,6 +111,7 @@ import {
   siteTarget,
   uniqueSiteName,
   validateSite,
+  drawerBlockingErrors,
   type SiteErrors,
   type SiteFormState,
   type SiteRow,
@@ -1050,12 +1051,14 @@ export default function SitesPage() {
 
   const save = async (apply: boolean) => {
     if (!form) return;
-    const nextErrors = validateSite(form, {
-      sites: config.sites,
-      certIds: certs.map((cert) => cert.id),
-      certsLoaded: certsQuery.isSuccess,
-      nodeAgentPort: parseEndpointPort(hubQuery.data?.endpoint),
-    });
+    const nextErrors = drawerBlockingErrors(
+      validateSite(form, {
+        sites: config.sites,
+        certIds: certs.map((cert) => cert.id),
+        certsLoaded: certsQuery.isSuccess,
+        nodeAgentPort: parseEndpointPort(hubQuery.data?.endpoint),
+      }),
+    );
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
     setSaving(true);

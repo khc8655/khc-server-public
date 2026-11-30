@@ -2,7 +2,7 @@
  * 站点抽屉（B4 抽取）：站点页与「对外服务」页共用同一表单与交互范式。
  * 只做展示与本地校验提示；保存/应用/删除由页面控制器注入。
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Node } from '@khc/contracts';
 import { DEFAULT_REDIRECT_CODE, parseList, type CaddySite } from '../../data/sites';
 import { pickPreferredCertId } from '../../data/certs';
@@ -29,6 +29,7 @@ import { zh, fmt } from '../../i18n/zh';
 import { formatExpiry } from '../../i18n/format';
 import { HostFirewallPortAlert } from './HostFirewallPortAlert';
 import {
+  advancedSectionHasError,
   isLocalUpstreamHost,
   isNonPublicDomain,
   joinUpstream,
@@ -158,6 +159,17 @@ export function PathRouteRows({
   );
 }
 
+/** 滚动到抽屉内第一个字段错误并聚焦其控件（jsdom 无 scrollIntoView 时只聚焦）。 */
+function focusFirstFieldError(): void {
+  const first = document.querySelector<HTMLElement>('[role="dialog"] .ui-field-error');
+  if (!first) return;
+  first.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  const control = first
+    .closest('.ui-field, .ui-field-row')
+    ?.querySelector<HTMLElement>('input, textarea, select');
+  control?.focus({ preventScroll: true });
+}
+
 export function SiteDrawer({
   form,
   errors,
@@ -204,6 +216,16 @@ export function SiteDrawer({
   };
 }) {
   const dirty = siteSignature(form) !== form.initial;
+  const errorCount = Object.values(errors).filter(Boolean).length;
+  const advancedError = advancedSectionHasError(errors);
+
+  // 保存校验失败：展开含错的区域后滚动并聚焦第一个错误字段（ui-audit A-04）。
+  // errors 只在保存/打开时整体替换，按引用触发即可；延后一帧等「高级」区展开渲染。
+  useEffect(() => {
+    if (errorCount === 0) return;
+    const timer = window.setTimeout(() => focusFirstFieldError(), 0);
+    return () => window.clearTimeout(timer);
+  }, [errors, errorCount]);
   const parsedUpstream = splitUpstream(form.upstreams);
   const upstreamHost = parsedUpstream.host;
   const upstreamPort = parsedUpstream.port;
@@ -710,7 +732,7 @@ export function SiteDrawer({
           ) : null}
         </GroupCard>
 
-        <AdvancedSection title={zh.common.advancedSection}>
+        <AdvancedSection title={zh.common.advancedSection} forceOpen={advancedError}>
           <Stack gap={4}>
             {form.kind === 'proxy' ? (
               <Card>
@@ -818,6 +840,10 @@ export function SiteDrawer({
         </GroupCard>
           </Stack>
         </AdvancedSection>
+
+        {errorCount > 0 ? (
+          <InlineError message={fmt(zh.sites.formErrorSummary, { count: errorCount })} />
+        ) : null}
 
         {resolvedSaveError ? (
           <Stack gap={2}>
