@@ -299,6 +299,7 @@ export const zh = {
     submit: '登录',
     pending: '登录中',
     failed: '登录失败，请稍后重试',
+    expiredHint: '请重新登录，登录后会回到刚才的页面',
     brand: '节点与应用控制台',
   },
 
@@ -2699,8 +2700,8 @@ export const zh = {
       egressAll: '全部流量走 Hub',
       egressAllExperimental: '全部流量走 Hub（暂不可用）',
       egressAllDisabledReason: '经 Hub 出网当前不通，正在排查；恢复前请保持「仅内网流量走 Hub」',
-      egressAllBanner:
-        '已选择「全部流量走 Hub」。保存并应用后，这台机器的公网 SSH 断开就无法重连，需要从 Hub 侧或其它 Peer 跳板进入。',
+      egressAllBanner: '这台机器的公网 SSH 一旦断开就无法重连。',
+      egressAllBannerDesc: '已选择「全部流量走 Hub」，保存并生效后只能从 Hub 侧或其它 Peer 跳板进入。',
       egressWarnTitle: '确认「全部流量走 Hub」？',
       egressWarnBody1:
         '这台 VM 的公网 SSH 一旦断开就无法重连。全部流量改走隧道后，SSH 的回包会从隧道出去、源地址变成隧道地址，对端无法匹配连接，所以新连接建不起来（已建立的会话可能先撑一会儿，但断了回不来）。',
@@ -2974,6 +2975,8 @@ export const zh = {
     notFoundHint: '这个地址没有对应的页面',
     backHome: '返回概览',
     sessionTitle: '登录已过期',
+    controlPlaneTitle: '无法连接控制面',
+    controlPlaneHint: '网络或服务暂时不可用，已登录状态不受影响',
   },
 
   log: {
@@ -3025,6 +3028,11 @@ export const zh = {
     longDomain: 'very-long-subdomain-for-frontend.console.example.dev',
     sampleTable: '示例表格',
     note: '所有组件只使用 tokens.css 的令牌。',
+  },
+
+  feedback: {
+    details: '详情',
+    errorRegion: '错误提示',
   },
 
   toast: {

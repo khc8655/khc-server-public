@@ -494,6 +494,11 @@ export function Spinner({ size = 14 }: { size?: 14 | 16 }) {
 
 /* --------------------------------------------------------------- Toast ctx */
 
+/**
+ * Toast 只用于「成功」反馈（ui-guidelines §8.5 / §8.14）：4 秒自动消失。
+ * 失败一律不要传进 toast.show——有上下文就就地 InlineError，没有上下文用 useErrorNotice()
+ * 显示持久、可关闭的错误提示。
+ */
 export interface ToastState {
   message: string;
   actionLabel?: string;
@@ -524,4 +529,70 @@ export function ToastContextProvider({
   children: ReactNode;
 }) {
   return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;
+}
+
+/* --------------------------------------------------------- ErrorNotice ctx */
+
+/**
+ * 全局错误提示（S-04）：没有就地位置可放的失败结果（异步回调、跨抽屉动作）用这里。
+ * 与 Toast 不同：红色、持久显示、不会自动消失，用户手动关闭或离开当前页面时清除。
+ * title 写成一句完整的人话；原始错误（HTTP 码、JSON、英文串）放 detail，默认折叠。
+ */
+export interface ErrorNotice {
+  title: string;
+  detail?: string;
+}
+
+export interface ErrorNoticeApi {
+  show: (notice: ErrorNotice) => void;
+  /** 便捷入口：把任意 error 转成 { title, detail }（见 errorNoticeFrom）。 */
+  showError: (error: unknown, title: string) => void;
+}
+
+const noopErrorNoticeApi: ErrorNoticeApi = {
+  show: () => undefined,
+  showError: () => undefined,
+};
+
+const ErrorNoticeContext = createContext<ErrorNoticeApi | null>(null);
+
+/** 无 Provider（单测里单独渲染组件）时退化为空操作，不抛错。 */
+export function useErrorNotice(): ErrorNoticeApi {
+  return useContext(ErrorNoticeContext) ?? noopErrorNoticeApi;
+}
+
+export function ErrorNoticeContextProvider({
+  value,
+  children,
+}: {
+  value: ErrorNoticeApi;
+  children: ReactNode;
+}) {
+  return <ErrorNoticeContext.Provider value={value}>{children}</ErrorNoticeContext.Provider>;
+}
+
+function looksLikeRawPayload(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith('[{') || trimmed.startsWith('{"') || trimmed.startsWith('[\n');
+}
+
+/**
+ * 把任意 error 规整成错误提示：
+ * - 契约解析失败（ZodError / 原始 JSON）→ detail 首行写「服务端响应格式异常」，原文跟在后面；
+ * - 普通 Error → detail 为其 message（与 title 相同则省略）；
+ * - 其它值 → 只有 title。
+ */
+export function errorNoticeFrom(error: unknown, title: string): ErrorNotice {
+  if (error instanceof Error) {
+    const raw = error.message?.trim() ?? '';
+    if (error.name === 'ZodError' || looksLikeRawPayload(raw)) {
+      return { title, detail: raw ? `${zh.common.badResponse}\n${raw}` : zh.common.badResponse };
+    }
+    if (!raw || raw === title) return { title };
+    return { title, detail: raw };
+  }
+  if (typeof error === 'string' && error.trim() && error.trim() !== title) {
+    return { title, detail: error.trim() };
+  }
+  return { title };
 }

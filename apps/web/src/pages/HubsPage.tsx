@@ -270,13 +270,10 @@ export default function HubsPage() {
       {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
 
       {hubsQuery.error ? (
-        <Banner
-          tone="danger"
-          title={zh.hubs.loadError}
-          description={(hubsQuery.error as Error).message}
-          action={
-            <Button label={zh.common.retry} size="sm" onClick={() => void hubsQuery.refetch()} />
-          }
+        // S-02：出错用 InlineError + [重试]；没有旧数据时下方表格不渲染，避免出现「还没有节点」空态。
+        <InlineError
+          message={`${zh.hubs.loadError}：${(hubsQuery.error as Error).message}`}
+          onRetry={() => void hubsQuery.refetch()}
         />
       ) : null}
 
@@ -313,6 +310,7 @@ export default function HubsPage() {
         />
       ) : null}
 
+      {hubsQuery.isError && !hubsQuery.data ? null : (
       <Table
         // 首次加载（或切页重新挂载）时 rows 尚未就绪：交给 Table 渲染骨架，
         // 不与「还没有节点」空态共用分支（空态只用于确认为空数据时）。
@@ -337,6 +335,7 @@ export default function HubsPage() {
         onRowAction={(ref, node) => handleAction(ref, node)}
         onRowOpen={(node) => void navigate({ href: paths.hub(node.id) })}
       />
+      )}
 
       <Drawer
         open={drawerOpen}

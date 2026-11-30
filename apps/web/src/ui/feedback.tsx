@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { IconName } from './icons';
-import { Button, Icon, type Tone } from './primitives';
+import { Button, Icon, type ErrorNotice, type Tone } from './primitives';
 import { zh } from '../i18n/zh';
 
 /* ------------------------------------------------------------------ Toast */
@@ -67,6 +67,65 @@ export function ToastHost({
       <Toast message={toast.message} actionLabel={toast.actionLabel} onAction={toast.onAction} onDismiss={onDismiss} />
     </div>
   );
+}
+
+/* ------------------------------------------------------------ ErrorNotice */
+
+export interface ErrorNoticeItem extends ErrorNotice {
+  id: number;
+}
+
+/**
+ * 全局错误提示宿主（S-04）：红色、持久、可关闭，不自动消失；最多同时 3 条，新的在下。
+ * 原始错误折叠进「详情」。成功反馈仍走 ToastHost。
+ */
+export function ErrorNoticeHost({
+  notices,
+  onDismiss,
+}: {
+  notices: ErrorNoticeItem[];
+  onDismiss: (id: number) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <div className="ui-notice-host" aria-label={zh.feedback.errorRegion}>
+      {notices.map((notice) => (
+        <div key={notice.id} className="ui-notice" role="alert">
+          <span className="ui-notice-icon">
+            <Icon name="alert" size={16} />
+          </span>
+          <div className="ui-notice-text">
+            <span className="ui-notice-title">{notice.title}</span>
+            {notice.detail ? (
+              <details className="ui-notice-detail">
+                <summary>{zh.feedback.details}</summary>
+                <pre>{notice.detail}</pre>
+              </details>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="ui-notice-close"
+            aria-label={zh.common.close}
+            onClick={() => onDismiss(notice.id)}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 纯函数：追加一条错误提示（同 title+detail 去重，超出上限丢最旧的）。 */
+export function pushErrorNotice(
+  list: ErrorNoticeItem[],
+  notice: ErrorNotice,
+  id: number,
+  max = 3,
+): ErrorNoticeItem[] {
+  const rest = list.filter((item) => !(item.title === notice.title && item.detail === notice.detail));
+  return [...rest, { ...notice, id }].slice(-max);
 }
 
 /* ----------------------------------------------------------------- Banner */

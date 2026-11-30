@@ -9,6 +9,8 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import { meQueryOptions } from '../data/queries';
+import { ApiError } from '../data/client';
+import { safeRedirectTarget, setSessionExpiredHandler } from '../data/session';
 import AppShell from './AppShell';
 import LoginPage from '../pages/LoginPage';
 import OverviewPage from '../pages/OverviewPage';
@@ -29,7 +31,12 @@ export interface RouterContext {
 
 /** 登录页与组件样例页不套外壳；其余页面统一使用 AppShell。 */
 function RootLayout() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  // 以「已渲染完成的位置」判定是否套外壳：跳转进行中 Outlet 仍渲染旧页面，
+  // 若按目标地址提前摘掉外壳，旧页面会在没有 Toast 等 Provider 的情况下渲染一帧并报错
+  // （会话过期跳回登录页、退出登录都会经过这一步）。
+  const pathname = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).pathname,
+  });
   if (pathname === '/login' || pathname.startsWith('/dev/gallery')) return <Outlet />;
   return (
     <AppShell>
@@ -47,12 +54,11 @@ const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
   component: LoginPage,
-  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
-    redirect:
-      typeof search.redirect === 'string' &&
-      search.redirect.startsWith('/') &&
-      !search.redirect.startsWith('//')
-        ? search.redirect
+  validateSearch: (search: Record<string, unknown>): { redirect?: string; expired?: boolean } => ({
+    redirect: typeof search.redirect === 'string' ? safeRedirectTarget(search.redirect) : undefined,
+    expired:
+      search.expired === true || search.expired === 1 || search.expired === '1' || search.expired === 'true'
+        ? true
         : undefined,
   }),
 });
@@ -65,15 +71,12 @@ async function requireSession({
   location: { href: string };
 }) {
   try {
-    await context.queryClient.ensureQueryData(meQueryOptions());
-  } catch {
-    const target =
-      typeof location?.href === 'string' &&
-      location.href.startsWith('/') &&
-      !location.href.startsWith('//') &&
-      !location.href.startsWith('/login')
-        ? location.href
-        : undefined;
+    // 缓存过期时后台复核：会话已失效会走 apiRequest 的 401 统一出口跳回登录页（S-01）。
+    await context.queryClient.ensureQueryData({ ...meQueryOptions(), revalidateIfStale: true });
+  } catch (error) {
+    // 只有明确的 401 才视为未登录；网络错误 / 5xx 留在原页，由外壳展示「无法连接控制面」并可重试。
+    if (!(error instanceof ApiError && error.status === 401)) return;
+    const target = safeRedirectTarget(location?.href);
     throw redirect({
       to: '/login',
       ...(target ? { search: { redirect: target } } : {}),
@@ -255,12 +258,30 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export function createAppRouter(queryClient: QueryClient, history?: RouterHistory) {
-  return createRouter({
+  const router = createRouter({
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
     ...(history ? { history } : {}),
   });
+  // S-01：任意请求遇到会话过期（401）→ 清掉 ['auth','me'] → 带 redirect 与 expired 标记跳回 /login；
+  // 登录成功后 LoginPage 按 redirect 回到原页面。并发的多个 401 只跳一次。
+  let redirecting = false;
+  setSessionExpiredHandler(() => {
+    const location = router.state.location;
+    if (redirecting || location.pathname === '/login') return;
+    // 从未登录过（首次打开）交给 requireSession 的普通重定向，不提示「已过期」。
+    if (queryClient.getQueryData(['auth', 'me']) === undefined) return;
+    redirecting = true;
+    queryClient.removeQueries({ queryKey: ['auth', 'me'] });
+    const target = safeRedirectTarget(location.href);
+    void router
+      .navigate({ to: '/login', search: { redirect: target, expired: true } })
+      .finally(() => {
+        redirecting = false;
+      });
+  });
+  return router;
 }
 
 declare module '@tanstack/react-router' {

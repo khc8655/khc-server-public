@@ -19,6 +19,7 @@ import {
   Row,
   Skeleton,
   Stack,
+  InlineError,
 } from '../ui';
 import { expiryTone, isExpiringSoon } from '../registry/thresholds';
 
@@ -294,7 +295,9 @@ export function OverviewPage() {
   const summaryParts =
     phase === 'probing' && probedCount === 0
       ? [zh.overview.summaryProbing]
-      : hubs.length === 0
+      : hubsQuery.isError && !hubsQuery.data
+        ? []
+        : hubs.length === 0
         ? [zh.overview.summaryEmpty]
         : [
             fmt(zh.overview.summaryOnlineNodes, { count: counts.online }),
@@ -311,17 +314,10 @@ export function OverviewPage() {
       </PageHeader>
 
       {hubsQuery.isError ? (
-        <Banner
-          tone="danger"
-          title={zh.hubs.loadError}
-          action={
-            <Button
-              variant="default"
-              size="sm"
-              label={zh.common.retry}
-              onClick={() => void hubsQuery.refetch()}
-            />
-          }
+        // S-02：出错只显示 InlineError + [重试]；没有旧数据时它就占据节点区位置，不再接「还没有节点」空态。
+        <InlineError
+          message={zh.hubs.loadError}
+          onRetry={() => void hubsQuery.refetch()}
         />
       ) : null}
 
@@ -364,7 +360,7 @@ export function OverviewPage() {
           <Skeleton height={152} />
           <Skeleton height={152} />
         </Grid>
-      ) : hubs.length === 0 ? (
+      ) : hubsQuery.isError && !hubsQuery.data ? null : hubs.length === 0 ? (
         <Card>
           <EmptyState
             icon="server"

@@ -2055,6 +2055,92 @@
   border-radius: var(--r-xs);
 }
 
+/* 全局错误提示（S-04）：持久、可关闭；Toast 只承载成功 */
+.ui-notice-host {
+  position: fixed;
+  right: var(--s6);
+  bottom: var(--s6);
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: min(420px, calc(100vw - 2 * var(--s4)));
+}
+
+.ui-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-overlay);
+  animation: ui-toast-in var(--t-base) var(--ease);
+}
+
+.ui-notice-icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+}
+
+.ui-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-notice-title {
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.ui-notice-detail {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.ui-notice-detail > summary {
+  cursor: pointer;
+}
+
+.ui-notice-detail > pre {
+  margin: var(--s1) 0 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ui-notice-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-icon-md);
+  height: var(--size-icon-md);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+@media (max-width: 639px) {
+  .ui-notice-host {
+    left: var(--s4);
+    right: var(--s4);
+    bottom: var(--s4);
+    width: auto;
+  }
+}
+
 .ui-banner {
   display: flex;
   align-items: flex-start;
@@ -2087,6 +2173,15 @@
 
 .ui-banner-desc {
   color: var(--text-2);
+}
+
+/* 危险 / 警告提示必须完整可读：允许换行，禁止省略号（render #2） */
+.ui-banner-warn .ui-banner-title,
+.ui-banner-danger .ui-banner-title {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .ui-banner-warn {
@@ -2136,6 +2231,11 @@
 .ui-inline-error-code {
   margin-left: var(--s15);
   color: var(--text-3);
+}
+
+/* 控制面不可达（S-01）：外壳顶部一行 InlineError + [重试] */
+.ui-shell-conn-error {
+  margin-bottom: var(--s4);
 }
 
 /* 抽屉内未保存修改提示（ui-guidelines §8.3：不叠 Dialog） */

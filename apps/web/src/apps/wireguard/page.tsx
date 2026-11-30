@@ -1943,7 +1943,11 @@ function PeerDrawer({
               />
             </Field>
             {form.egress === 'all' ? (
-              <Banner tone="danger" title={zh.wireguard.network.egressAllBanner} />
+              <Banner
+                tone="danger"
+                title={zh.wireguard.network.egressAllBanner}
+                description={zh.wireguard.network.egressAllBannerDesc}
+              />
             ) : null}
             {/*
               「全部流量走 Hub」二次确认（U3）：抽屉内行内确认，不再叠 Dialog（§8.3 / §8.11）。

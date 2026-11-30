@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useRouterState } from '@tanstack/react-router';
 import type { IconName } from '../ui/icons';
 import {
   CommandPalette,
+  ErrorNoticeContextProvider,
+  ErrorNoticeHost,
+  errorNoticeFrom,
+  pushErrorNotice,
   HubBar,
+  InlineError,
   Sidebar,
   ToastContextProvider,
   ToastHost,
@@ -13,6 +18,9 @@ import {
   type HubBarProps,
   type SidebarHub,
   type SidebarNavItem,
+  type ErrorNotice,
+  type ErrorNoticeApi,
+  type ErrorNoticeItem,
   type ToastState,
 } from '../ui';
 import {
@@ -21,6 +29,7 @@ import {
   meQueryOptions,
 } from '../data/queries';
 import { logout } from '../data/auth';
+import { ApiError } from '../data/client';
 import { getAppMeta } from '../apps/registry';
 import {
   matchHubPath,
@@ -47,6 +56,21 @@ function HubBarWithConnection(props: Omit<HubBarProps, 'connection' | 'right'>) 
   return <HubBar {...props} connection={connection} right={<HubBarRefreshControl />} />;
 }
 
+/**
+ * S-01：会话校验失败但不是 401（断网 / 5xx）时不跳登录页，留在原页提示并可重试。
+ */
+function ControlPlaneError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  if (!error || (error instanceof ApiError && error.status === 401)) return null;
+  return (
+    <div className="ui-shell-conn-error">
+      <InlineError
+        message={`${zh.errors.controlPlaneTitle} · ${zh.errors.controlPlaneHint}`}
+        onRetry={onRetry}
+      />
+    </div>
+  );
+}
+
 export default function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -67,9 +91,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
+  const [notices, setNotices] = useState<ErrorNoticeItem[]>([]);
+  const noticeSeq = useRef(0);
+  const dismissNotice = useCallback(
+    (id: number) => setNotices((prev) => prev.filter((item) => item.id !== id)),
+    [],
+  );
 
   useEffect(() => {
     setMobileOpen(false);
+    // 错误提示跟随页面：离开当前页即清除，避免把上一页的失败带到下一页。
+    setNotices([]);
   }, [pathname]);
 
   useEffect(() => {
@@ -273,6 +305,22 @@ export default function AppShell({ children }: { children: ReactNode }) {
     [],
   );
 
+  const errorNoticeApi = useMemo<ErrorNoticeApi>(() => {
+    const show = (notice: ErrorNotice) => {
+      noticeSeq.current += 1;
+      const id = noticeSeq.current;
+      setNotices((prev) => pushErrorNotice(prev, notice, id));
+    };
+    return {
+      show,
+      showError: (error: unknown, title: string) => show(errorNoticeFrom(error, title)),
+    };
+  }, []);
+
+  const controlPlaneError = me.isError ? (
+    <ControlPlaneError error={me.error} onRetry={() => void me.refetch()} />
+  ) : null;
+
   // 顶栏任务入口只在节点上下文渲染：全局页没有节点就没有数据源，隐藏而不是留一个禁用死按钮。
   const topbar = (taskEntry?: ReactNode) => (
     <Topbar
@@ -289,6 +337,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <ToastContextProvider value={toastApi}>
+      <ErrorNoticeContextProvider value={errorNoticeApi}>
       <div className="ui-shell">
         <Sidebar
           variant="global"
@@ -316,6 +365,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 onSelectHub={handleSelectHub}
               />
               <div className="ui-content ui-hub-content">
+                {controlPlaneError}
                 <HubReadOnlyNotice />
                 {children}
               </div>
@@ -323,7 +373,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
           ) : (
             <>
               {topbar()}
-              <main className="ui-content">{children}</main>
+              <main className="ui-content">
+                {controlPlaneError}
+                {children}
+              </main>
             </>
           )}
         </div>
@@ -351,6 +404,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
         />
       </div>
       <ToastHost toast={toast} onDismiss={dismissToast} />
+      <ErrorNoticeHost notices={notices} onDismiss={dismissNotice} />
+      </ErrorNoticeContextProvider>
     </ToastContextProvider>
   );
 }
