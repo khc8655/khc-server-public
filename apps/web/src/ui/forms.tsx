@@ -513,7 +513,12 @@ export function SearchInput({
         aria-label={ariaLabel ?? placeholder}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onChange('');
+          // 有内容时 Esc 只清空，不再冒泡关掉外层抽屉（DS-03）；空时交给外层。
+          if (event.key === 'Escape' && value !== '') {
+            event.preventDefault();
+            event.stopPropagation();
+            onChange('');
+          }
         }}
       />
     </div>

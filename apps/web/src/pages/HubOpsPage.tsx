@@ -24,6 +24,7 @@ import { useHubChannelsContext } from '../app/HubChannelsProvider';
 import { StatusBar, type StatusTile } from '../apps/host-ops/StatusBar';
 import { pickFailedUnits } from '../data/failedUnits';
 import { servicesTile } from '../apps/host-ops/serviceStatus';
+import { parseListeningItems } from '../data/services';
 import {
   CronEntryForm,
   CronSegment,
@@ -58,6 +59,7 @@ import {
 } from '../ui';
 import { zh, fmt } from '../i18n/zh';
 import { formatBytes, formatDuration, formatPercent } from '../i18n/format';
+import { resourceTone } from '../registry/thresholds';
 
 type Segment = 'services' | 'processes' | 'firewall' | 'keys' | 'cron' | 'tune';
 
@@ -94,6 +96,23 @@ export default function HubOpsPage() {
   const [processSort, setProcessSort] = useState<'cpu' | 'mem'>('cpu');
   const [drawer, setDrawer] = useState<OpsDrawer | null>(null);
   const fw = useFirewallState(hubId, opsDisabled, segment === 'firewall');
+  // allowlist 影响预览（#06）：最近快照里的监听端口；快照没上报 listening 时为 null（无法估算）。
+  const listening = useMemo(() => {
+    const items = parseListeningItems(metrics);
+    return items.length > 0 ? items : null;
+  }, [metrics]);
+  // Agent 入口端口（节点 endpoint 上的端口）在 allowlist 下始终保留，不算「将被拦截」。
+  const agentPorts = useMemo(() => {
+    const endpoint = hubQuery.data?.endpoint;
+    if (!endpoint) return [];
+    try {
+      const url = new URL(endpoint);
+      const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+      return Number.isInteger(port) && port > 0 ? [port] : [];
+    } catch {
+      return [];
+    }
+  }, [hubQuery.data?.endpoint]);
 
   const activeProcessGuide = drawer?.kind === 'process' ? lookupProcessGuide(drawer.process) : null;
   const slimForProcessQuery = useQuery({
@@ -158,7 +177,7 @@ export default function HubOpsPage() {
         key: 'cpu',
         label: zh.ops.cpu,
         value: formatPercent(ops?.cpu?.usagePercent),
-        tone: (ops?.cpu?.usagePercent ?? 0) >= 90 ? 'danger' : 'neutral',
+        tone: resourceTone('cpu', ops?.cpu?.usagePercent),
         onClick: () => {
           setProcessSort('cpu');
           setSegment('processes');
@@ -168,7 +187,7 @@ export default function HubOpsPage() {
         key: 'mem',
         label: zh.ops.mem,
         value: formatPercent(ops?.mem?.percent),
-        tone: (ops?.mem?.percent ?? 0) >= 90 ? 'danger' : 'neutral',
+        tone: resourceTone('mem', ops?.mem?.percent),
         hint: lowMemNoSwap ? zh.hostOps.tune.noSwapHint : undefined,
         onClick: () => {
           if (lowMemNoSwap) {
@@ -183,7 +202,7 @@ export default function HubOpsPage() {
         key: 'disk',
         label: zh.ops.disk,
         value: formatPercent(diskPercent),
-        tone: (diskPercent ?? 0) >= 85 ? 'warn' : 'neutral',
+        tone: resourceTone('disk', diskPercent),
       },
       {
         key: 'services',
@@ -337,6 +356,8 @@ export default function HubOpsPage() {
               onUpdate={fw.updateRule}
               onRemove={fw.removeRule}
               onAdd={fw.addRule}
+              fieldErrors={fw.fieldErrors}
+              formError={fw.draftError}
             />
           </Drawer>
         );
@@ -515,10 +536,7 @@ export default function HubOpsPage() {
           action={<Button label={zh.hostOps.liveReconnect} size="sm" onClick={live.reconnect} />}
         />
       ) : null}
-      {channels.control.reachable === false && channels.control.error ? (
-        <Banner tone="warn" title={channels.control.error} description={zh.channels.controlFailed} />
-      ) : null}
-      {opsDisabled ? <Banner tone="neutral" title={zh.hostOps.offlineBanner} /> : null}
+      {/* S-05：离线只由外壳 HubReadOnlyNotice 渲染一条横幅，本页不再叠加。 */}
 
       <StatusBar tiles={tiles} action={diagAction} />
 
@@ -566,6 +584,8 @@ export default function HubOpsPage() {
           hubName={hubName}
           disabled={opsDisabled}
           onOpenEdit={() => setDrawer({ kind: 'fw-edit' })}
+          listening={listening}
+          keepPorts={agentPorts}
         />
       ) : null}
       {segment === 'keys' ? (

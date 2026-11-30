@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { IconName } from './icons';
 import { Icon, Truncate, type TruncateMode } from './primitives';
+import { zh } from '../i18n/zh';
 
 /* ------------------------------------------------------------------ Card */
 
@@ -100,7 +101,7 @@ export function CopyIcon({ value }: { value: string }) {
     <button
       type="button"
       className={`ui-copy${copied ? ' is-copied' : ''}`}
-      aria-label={copied ? '已复制' : '复制'}
+      aria-label={copied ? zh.common.copied : zh.common.copy}
       onClick={() => {
         void navigator.clipboard.writeText(value).then(
           () => {

@@ -11,8 +11,9 @@ import {
 } from '@tanstack/react-router';
 import { hubOverviewQueryOptions } from '../../data/queries';
 import { normalizeCaddySite } from '../../data/sites';
+import type { InstalledApp } from '../../data/manifestApps';
 import { ToastContextProvider } from '../../ui';
-import { InstalledAppDrawer } from './InstalledAppDrawer';
+import { InstalledAppDrawer, __resetRunningLifecycleTasks } from './InstalledAppDrawer';
 import { InstalledAppsCard } from './InstalledAppsCard';
 
 function json(body: unknown, status = 200): Response {
@@ -228,6 +229,19 @@ async function openDrawerAndUpgrade() {
   return drawer;
 }
 
+const demoUpEntry: InstalledApp = {
+  manifestId: 'demo-up',
+  instance: 'demo-up',
+  version: '1.0.0',
+  schema: 2,
+  source: 'manifest' as const,
+  mode: 'create' as const,
+  user: 'khc-app-up',
+  endpoints: [],
+  units: [{ name: 'demo-up.service', scope: 'user' as const, active: true, state: 'active' }],
+  lastHealth: { ok: true },
+};
+
 const upgradeCallsOf = (calls: Call[]) => calls.filter((c) => c.url.endsWith('/manifest_upgrade'));
 
 describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条目（V4.1）', () => {
@@ -235,6 +249,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     cleanup();
     vi.unstubAllGlobals();
     window.localStorage.clear();
+    __resetRunningLifecycleTasks();
   });
 
   it('升级不展开参数 → values 为空对象；Agent < 0.8.1 时提示不会记住安装参数', async () => {
@@ -407,6 +422,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).queryByRole('button', { name: /升级到/ })).toBeNull();
 
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-v1 确认卸载'), 'demo-v1');
     const btns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(btns[btns.length - 1]!);
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/recipe_uninstall'))).toBe(true));
@@ -478,6 +494,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     await userEvent.click(screen.getByRole('button', { name: '详情' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
     const btns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(btns[btns.length - 1]!);
 
@@ -613,7 +630,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).getByText('tok-secret-1')).toBeTruthy();
   });
 
-  it('卸载时若存在关联发布站点：默认勾选联动删除，取消勾选则保留站点', async () => {
+  it('卸载为 L3：须输入应用标识；关联发布站点默认保留并列出域名，主动勾选才删（ui-audit A-02）', async () => {
     const calls: Call[] = [];
     stubUpgradeNode({ calls });
     const site = normalizeCaddySite({
@@ -629,18 +646,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
       <InstalledAppDrawer
         hubId="hub-1"
         hubName="hub-1"
-        entry={{
-          manifestId: 'demo-up',
-          instance: 'demo-up',
-          version: '1.0.0',
-          schema: 2,
-          source: 'manifest',
-          mode: 'create',
-          user: 'khc-app-up',
-          endpoints: [],
-          units: [{ name: 'demo-up.service', scope: 'user', active: true, state: 'active' }],
-          lastHealth: { ok: true },
-        }}
+        entry={demoUpEntry}
         linkedSite={site}
         onDeleteLinkedSite={onDeleteLinkedSite}
         onClose={onClose}
@@ -649,19 +655,31 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
 
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
+    // 抽屉内不叠第二个 Dialog
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
     const checkbox = within(drawer).getByRole('checkbox', {
       name: /同时删除关联的 Caddy 发布站点/,
     }) as HTMLInputElement;
-    expect(checkbox.checked).toBe(true);
-
-    // 取消勾选 → 确认卸载不应删站点
-    await userEvent.click(checkbox);
     expect(checkbox.checked).toBe(false);
-    await userEvent.click(within(drawer).getAllByRole('button', { name: '卸载' }).at(-1)!);
+    expect(within(drawer).getByText(/受影响站点：demo-up-site（demo\.example\.com）/)).toBeTruthy();
+
+    // 按钮顺序：取消在左、卸载在右；未输入名称时卸载禁用
+    const confirmRow = within(drawer).getByRole('button', { name: '取消' }).parentElement!;
+    const rowButtons = within(confirmRow).getAllByRole('button');
+    expect(rowButtons.map((b) => b.textContent)).toEqual(['取消', '卸载']);
+    const confirmBtn = rowButtons[1] as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-u');
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'p');
+    expect(confirmBtn.disabled).toBe(false);
+
+    // 默认不勾选 → 确认卸载不删站点
+    await userEvent.click(confirmBtn);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onDeleteLinkedSite).not.toHaveBeenCalled();
 
-    // 重新打开 → 默认再次勾选 → 确认卸载会调用 onDeleteLinkedSite(site)
+    // 重新打开 → 仍默认不勾选；主动勾选后确认卸载才调用 onDeleteLinkedSite(site)
     cleanup();
     const onDelete2 = vi.fn(async () => {});
     const onClose2 = vi.fn();
@@ -669,18 +687,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
       <InstalledAppDrawer
         hubId="hub-1"
         hubName="hub-1"
-        entry={{
-          manifestId: 'demo-up',
-          instance: 'demo-up',
-          version: '1.0.0',
-          schema: 2,
-          source: 'manifest',
-          mode: 'create',
-          user: 'khc-app-up',
-          endpoints: [],
-          units: [{ name: 'demo-up.service', scope: 'user', active: true, state: 'active' }],
-          lastHealth: { ok: true },
-        }}
+        entry={demoUpEntry}
         linkedSite={site}
         onDeleteLinkedSite={onDelete2}
         onClose={onClose2}
@@ -691,9 +698,130 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     const checkbox2 = within(drawer2).getByRole('checkbox', {
       name: /同时删除关联的 Caddy 发布站点/,
     }) as HTMLInputElement;
-    expect(checkbox2.checked).toBe(true);
+    expect(checkbox2.checked).toBe(false);
+    await userEvent.click(checkbox2);
+    await userEvent.type(within(drawer2).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
     await userEvent.click(within(drawer2).getAllByRole('button', { name: '卸载' }).at(-1)!);
     await waitFor(() => expect(onDelete2).toHaveBeenCalledWith(site));
     await waitFor(() => expect(onClose2).toHaveBeenCalledTimes(1));
+  });
+
+  it('卸载任务超过等待上限仍在运行：不判失败，提示仍在进行，可继续等待直到完成（ui-audit A-03）', async () => {
+    let taskPolls = 0;
+    let finish = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/v1/app-manifests') return json({ appManifests: [upgradeManifest] });
+        if (url.includes('/overview')) {
+          return json(makeOverviewResponse({ installedDetail: upInstalled }, '0.8.1'));
+        }
+        if (url.endsWith('/manifest_upgrade')) return json({ ok: true, taskId: 'task-up-slow' });
+        if (url.includes('/tasks/task-up-slow')) {
+          taskPolls += 1;
+          return json({
+            task: {
+              id: 'task-up-slow',
+              state: finish ? 'done' : 'running',
+              progress: finish ? 100 : 40,
+              logs: finish ? ['slow upgrade ok'] : ['downloading…'],
+              result: {},
+              error: null,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    const onClose = vi.fn();
+    renderWithRouter(
+      <InstalledAppDrawer
+        hubId="hub-1"
+        hubName="hub-1"
+        entry={demoUpEntry}
+        view={undefined}
+        pollIntervalMs={5}
+        taskWaitMs={30}
+        onClose={onClose}
+      />,
+    );
+    const drawer = await screen.findByRole('dialog');
+    // 无 view 时没有升级按钮：走卸载路径验证超时逻辑（升级与卸载共用 pollTask）
+    await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/manifest_uninstall')) return json({ ok: true, taskId: 'task-up-slow' });
+      if (url.includes('/tasks/task-up-slow')) {
+        taskPolls += 1;
+        return json({
+          task: {
+            id: 'task-up-slow',
+            state: finish ? 'done' : 'running',
+            progress: finish ? 100 : 40,
+            logs: finish ? ['slow uninstall ok'] : ['removing…'],
+            result: {},
+            error: null,
+          },
+        });
+      }
+      return json({});
+    });
+    await userEvent.click(within(drawer).getAllByRole('button', { name: '卸载' }).at(-1)!);
+
+    expect(await within(drawer).findByText('卸载仍在进行，可稍后查看')).toBeTruthy();
+    expect(within(drawer).queryByText('卸载失败')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    // 进行中禁止重复操作
+    expect(
+      (within(drawer).getByRole('button', { name: '卸载' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(taskPolls).toBeGreaterThanOrEqual(2);
+
+    finish = true;
+    await userEvent.click(within(drawer).getByRole('button', { name: '继续等待' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(within(drawer).queryByText('卸载仍在进行，可稍后查看')).toBeNull();
+  });
+
+  it('关闭抽屉后重新打开：自动接回进行中的升级任务并展示进度（ui-audit A-03）', async () => {
+    let finish = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/v1/app-manifests') return json({ appManifests: [upgradeManifest] });
+        if (url.includes('/overview')) {
+          return json(makeOverviewResponse({ installedDetail: upInstalled }, '0.8.1'));
+        }
+        if (url.endsWith('/manifest_upgrade')) return json({ ok: true, taskId: 'task-up-bg' });
+        if (url.includes('/tasks/task-up-bg')) {
+          return json({
+            task: {
+              id: 'task-up-bg',
+              state: finish ? 'done' : 'running',
+              progress: finish ? 100 : 30,
+              logs: finish ? ['bg upgrade ok'] : ['still downloading'],
+              result: {},
+              error: null,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+    renderWithRouter(<Harness />);
+    const drawer = await openDrawerAndUpgrade();
+    await userEvent.click(within(drawer).getByRole('button', { name: '确认更新' }));
+    expect(await within(drawer).findByText('still downloading')).toBeTruthy();
+    // 关抽屉（任务仍在跑）
+    await userEvent.click(within(drawer).getAllByRole('button', { name: '关闭' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    finish = true;
+    await userEvent.click(screen.getByRole('button', { name: '详情' }));
+    const reopened = await screen.findByRole('dialog');
+    expect(await within(reopened).findByText('bg upgrade ok')).toBeTruthy();
   });
 });

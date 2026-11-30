@@ -230,8 +230,8 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
 
     expect(await screen.findByText('1 项需要处理')).toBeTruthy();
     const row = (await screen.findAllByText('单元未运行'))
-      .map((element) => element.closest('tr'))
-      .find((element): element is HTMLTableRowElement => element !== null);
+      .map((element) => element.closest('button'))
+      .find((element): element is HTMLButtonElement => element !== null);
     if (!row) throw new Error('missing diagnostics row');
     await userEvent.click(row);
 
@@ -298,8 +298,8 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
     expect((await screen.findAllByText('节点离线')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('显示上次检查结果，恢复连接后可重新检查')).length).toBeGreaterThan(0);
     const row = (await screen.findAllByText('节点不可达'))
-      .map((element) => element.closest('tr'))
-      .find((element): element is HTMLTableRowElement => element !== null);
+      .map((element) => element.closest('button'))
+      .find((element): element is HTMLButtonElement => element !== null);
     if (!row) throw new Error('missing offline row');
     await userEvent.click(row);
     expect(await screen.findByText('根因')).toBeTruthy();

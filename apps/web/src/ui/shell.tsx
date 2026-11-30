@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { IconName } from './icons';
 import { Button, Icon, Link, ScopeChip, StatusDot, SyncStatus, Truncate, type SyncStatusProps, type Tone } from './primitives';
+import { statusTone } from '../registry/statusTone';
 import { MenuButton } from './overlays';
 import type { ActionRef } from '../registry/actions';
 import { actionLabel, actionMeta } from '../registry/actions';
@@ -63,10 +64,9 @@ export function BrandMark({ label }: { label?: string }) {
   );
 }
 
-function statusTone(status: SidebarHub['status']): Tone {
-  if (status === 'online') return 'ok';
-  if (status === 'offline') return 'neutral';
-  return 'neutral';
+/** 侧栏/节点条的节点点：走统一映射，离线与表格、Badge 一样是 danger（render #11）。 */
+function hubStatusTone(status: SidebarHub['status']): Tone {
+  return statusTone(status);
 }
 
 export function Sidebar({
@@ -141,7 +141,7 @@ export function Sidebar({
                 title={zh.nav.switchHub}
                 onClick={() => setHubMenuOpen((prev) => !prev)}
               >
-                <StatusDot tone={activeHub ? statusTone(activeHub.status) : 'neutral'} />
+                <StatusDot tone={activeHub ? hubStatusTone(activeHub.status) : 'neutral'} />
                 <span className="ui-hub-switch-text">
                   <span className="ui-hub-switch-name">
                     <Truncate text={activeHub?.name ?? '—'} />
@@ -167,7 +167,7 @@ export function Sidebar({
                         onSelectHub(hub.id);
                       }}
                     >
-                      <StatusDot tone={statusTone(hub.status)} />
+                      <StatusDot tone={hubStatusTone(hub.status)} />
                       <Truncate text={hub.name} />
                     </button>
                   ))}
@@ -243,7 +243,7 @@ export function Sidebar({
                     className={`ui-nav-item ui-nav-hub${isActive ? ' is-active' : ''}`}
                     aria-current={isActive ? 'page' : undefined}
                   >
-                    <StatusDot tone={statusTone(hub.status)} />
+                    <StatusDot tone={hubStatusTone(hub.status)} />
                     <span className="ui-nav-label">
                       <Truncate text={hub.name} />
                     </span>
@@ -472,7 +472,7 @@ export function HubBar({ activeHub, items, subItems = [], right, connection }: H
       <div className="ui-hubbar-row">
         <div className="ui-hubbar-left">
           <div className="ui-hubbar-node">
-            <StatusDot tone={activeHub ? statusTone(activeHub.status) : 'neutral'} />
+            <StatusDot tone={activeHub ? hubStatusTone(activeHub.status) : 'neutral'} />
             <span className="ui-hubbar-node-name" title={activeHub?.name ?? undefined}>
               {activeHub?.name ?? '—'}
             </span>

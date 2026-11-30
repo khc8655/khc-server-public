@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { hubStatusView, type HubProbePhase, type HubView } from '../data/useHubProbe';
+import { hubNotInstalled, hubStatusView, type HubProbePhase, type HubView } from '../data/useHubProbe';
 import { zh } from '../i18n/zh';
 import { paths } from '../registry/routes';
 import { StatusDot, Truncate } from '../ui';
@@ -9,6 +9,7 @@ import {
   formatRatioMetric,
   type RatioMetric,
 } from './NodePresentation';
+import { isExpiringSoon } from '../registry/thresholds';
 
 interface HubCardProps {
   hub: HubView;
@@ -70,14 +71,14 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
   if (appsMetric) {
     stats.push({
       key: 'apps',
-      label: zh.overview.metricApps,
+      label: appsMetric.kind === 'total-only' ? zh.overview.kpiAppsTotal : zh.overview.metricApps,
       content: <RatioValue metric={appsMetric} />,
     });
   }
   if (peersMetric) {
     stats.push({
       key: 'peers',
-      label: zh.overview.metricPeers,
+      label: peersMetric.kind === 'total-only' ? zh.overview.metricPeersTotal : zh.overview.metricPeers,
       content: <RatioValue metric={peersMetric} />,
     });
   }
@@ -112,7 +113,8 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
     });
   }
 
-  const isOffline = hub.probed && hub.status === 'offline';
+  const notInstalled = hubNotInstalled(hub);
+  const isOffline = hub.probed && hub.status === 'offline' && !notInstalled;
   const accessCert = projection?.accessCert;
   const hasNodeWarn =
     !isOffline &&
@@ -122,9 +124,7 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
           (projection?.peers.offline.length ?? 0) > 0 ||
           (projection?.certs.expiring.length ?? 0) > 0 ||
           accessCert?.tlsState === 'failed' ||
-          (accessCert?.daysLeft !== null &&
-            accessCert?.daysLeft !== undefined &&
-            accessCert.daysLeft <= 14))));
+          isExpiringSoon(accessCert?.daysLeft))));
 
   const cardClass = [
     'ui-node-card',
@@ -136,7 +136,7 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
   return (
     <a
       className={cardClass}
-      href={paths.hub(hub.id)}
+      href={notInstalled ? `${paths.hubSection(hub.id, 'settings')}?action=install` : paths.hub(hub.id)}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -159,7 +159,9 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
         </div>
 
         <div className="ui-node-card-stats">
-          {stats.length > 0 ? (
+          {notInstalled ? (
+            <span className="ui-muted ui-node-stat-empty">{zh.overview.nodeCardInstallAgent}</span>
+          ) : stats.length > 0 ? (
             stats.map((stat) => (
               <div className="ui-node-stat" key={stat.key}>
                 <span className="ui-node-stat-label">{stat.label}</span>

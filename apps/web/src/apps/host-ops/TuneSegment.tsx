@@ -13,7 +13,6 @@ import {
   type HostOpsVerb,
 } from '../../data/hostOps';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
-import { ConfirmAction } from '../../patterns';
 import {
   Banner,
   Button,
@@ -30,6 +29,16 @@ import {
 import { fmt, zh } from '../../i18n/zh';
 import { formatBytes } from '../../i18n/format';
 import { SNAPSHOT_DEDUPE_DELAY_MS } from './refreshAfterWrite';
+import {
+  HostOpsErrorBanner,
+  OfflineCacheNote,
+  OpsConfirm,
+  TaskRunningNote,
+  hostOpsOfflineEmpty,
+  offlineRows,
+} from './Common';
+import type { HostOpsTaskProgress } from '../../data/hostOps';
+import type { OpsSegmentHostProps } from './OpsSegments';
 
 export type TuneItemId = 'swap' | 'bbr' | 'journal' | 'apt';
 
@@ -255,14 +264,20 @@ function queryTuneError(error: unknown): HostOpsError | null {
   };
 }
 
-function refreshAfterTune(
-  queryClient: ReturnType<typeof useQueryClient>,
+/**
+ * 优化写操作后的刷新：按 target 失效 tune.status；只有 Hub 本机才刷新 Hub 的轻量快照
+ * （Peer 的 Swap/内存不在 Hub 快照里，由宿主经 onAfterWrite 刷新自己的状态带）。
+ */
+export function refreshAfterTune(
+  queryClient: Pick<ReturnType<typeof useQueryClient>, 'invalidateQueries'>,
   hubId: string,
+  target: string,
   live: { lastAt: number | null; refresh: () => void },
 ) {
   void queryClient.invalidateQueries({
-    queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+    queryKey: hostOpsQueryKey(hubId, target, 'tune.status', {}),
   });
+  if (target !== HOST_OPS_TARGET_SELF) return;
   const elapsed = live.lastAt === null ? SNAPSHOT_DEDUPE_DELAY_MS : Math.max(0, Date.now() - live.lastAt);
   const remaining = SNAPSHOT_DEDUPE_DELAY_MS - elapsed;
   if (remaining <= 0) live.refresh();
@@ -275,22 +290,30 @@ function refreshAfterTune(
  */
 export function TuneSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   onOpenSwapDrawer,
+  hideRefresh = false,
+  writeDisabledReason,
+  confirmInline = false,
+  onAfterWrite,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   onOpenSwapDrawer: () => void;
-}) {
+} & OpsSegmentHostProps) {
+  const writeBlock = writeDisabledReason ?? (disabled ? zh.channels.controlFailed : undefined);
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<{ row: TuneRow; spec: TunePrimaryAction } | null>(null);
   const [busyId, setBusyId] = useState<TuneItemId | null>(null);
+  const [taskProgress, setTaskProgress] = useState<HostOpsTaskProgress | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
   const { live } = useHubChannelsContext();
 
   const tuneQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+    ...hostOpsQueryOptions(hubId, target, 'tune.status', {}),
     enabled: !disabled,
   });
 
@@ -310,8 +333,11 @@ export function TuneSegment({
 
   const execute = async (row: TuneRow, spec: TunePrimaryAction) => {
     setBusyId(row.id);
+    setTaskProgress(null);
     try {
-      const result = await callHostOpsTask(hubId, HOST_OPS_TARGET_SELF, spec.verb, spec.params);
+      const result = await callHostOpsTask(hubId, target, spec.verb, spec.params, {
+        onProgress: setTaskProgress,
+      });
       if (!result.ok) {
         const err = result.error ?? {
           code: 'E_UNKNOWN',
@@ -325,9 +351,10 @@ export function TuneSegment({
       setConfirmTarget(null);
       toast.show({ message: spec.toastText(result.data) });
       await queryClient.invalidateQueries({
-        queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+        queryKey: hostOpsQueryKey(hubId, target, 'tune.status', {}),
       });
-      refreshAfterTune(queryClient, hubId, live);
+      refreshAfterTune(queryClient, hubId, target, live);
+      onAfterWrite?.();
     } finally {
       setBusyId(null);
     }
@@ -363,7 +390,7 @@ export function TuneSegment({
       render: (row) => {
         const spec = row.action;
         if (!spec) return <span className="ui-cell-muted">—</span>;
-        const disabledReason = disabled ? zh.channels.controlFailed : spec.disabledReason;
+        const disabledReason = writeBlock ?? spec.disabledReason;
         return (
           <span className="ui-cell-actions" onClick={(event) => event.stopPropagation()}>
             <Button
@@ -384,12 +411,18 @@ export function TuneSegment({
   return (
     <Stack gap={3}>
       {error ? (
-        <Banner
-          tone="danger"
-          title={error.message || zh.hostOps.tune.loadFailed}
-          action={<Button label={zh.common.retry} size="sm" onClick={() => void reload()} />}
+        // 统一走中文映射（#07）：已知错误码用映射标题，其余按「读取 / 执行失败」归类，原文进详情。
+        <HostOpsErrorBanner
+          error={error}
+          title={
+            (zh.hostOps.errors as Record<string, string>)[error.code] ??
+            (actionError ? zh.hostOps.tune.actionFailed : zh.hostOps.tune.loadFailed)
+          }
+          onRetry={actionError ? undefined : () => void reload()}
         />
       ) : null}
+      <TaskRunningNote running={busyId !== null} progress={taskProgress} />
+      <OfflineCacheNote disabled={disabled} updatedAt={tuneQuery.dataUpdatedAt} />
 
       {showSkeleton ? (
         <Stack gap={2}>
@@ -400,7 +433,7 @@ export function TuneSegment({
       ) : null}
 
       <Table
-        rows={rows}
+        rows={offlineRows(disabled, rows)}
         columns={columns}
         rowKey={(row) => row.id}
         objectLabel={zh.hostOps.tune.title}
@@ -408,33 +441,38 @@ export function TuneSegment({
           if (row.openable) onOpenSwapDrawer();
         }}
         rowActions={(row) => (row.action ? [row.action.actionRef] : [])}
-        rowActionDisabled={(_ref, row) =>
-          disabled ? zh.channels.controlFailed : row.action?.disabledReason
-        }
+        rowActionDisabled={(_ref, row) => writeBlock ?? row.action?.disabledReason}
         onRowAction={(_ref, row) => {
           if (row.action) setConfirmTarget({ row, spec: row.action });
         }}
-        empty={{
-          icon: 'settings',
-          title: zh.ops.noData,
-        }}
+        empty={
+          disabled && rows === undefined
+            ? hostOpsOfflineEmpty(zh.hostOps.tune.title)
+            : {
+                icon: 'settings',
+                title: zh.ops.noData,
+              }
+        }
       />
 
-      <Row gap={2}>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={tuneQuery.isFetching}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
-      </Row>
+      {hideRefresh ? null : (
+        <Row gap={2}>
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={tuneQuery.isFetching}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void reload()}
+          />
+        </Row>
+      )}
 
       {confirmTarget ? (
-        <ConfirmAction
-          open
+        <OpsConfirm
+          inline={confirmInline}
+          danger={confirmTarget.spec.danger}
           action={confirmTarget.spec.actionRef}
           title={confirmTarget.spec.confirmTitle}
           body={confirmTarget.spec.confirmBody}
@@ -452,22 +490,34 @@ export function TuneSegment({
  */
 export function SwapTuneDrawerBody({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
+  writeDisabledReason,
   onDone,
+  onAfterWrite,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
+  /** 写按钮禁用原因（离线/无 root/脚本过旧）；不传时按 disabled 判定。 */
+  writeDisabledReason?: string;
   onDone: () => void;
+  onAfterWrite?: () => void;
 }) {
   const [sizeGb, setSizeGb] = useState<'1' | '2' | '4'>('2');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 审计 02（P0）：开启/关闭都先在本抽屉内走 L2 确认（换内容不换壳，不叠 Dialog）。
+  const [pending, setPending] = useState<
+    { action: 'create'; sizeGb: number } | { action: 'remove' } | null
+  >(null);
+  const writeBlock = writeDisabledReason ?? (disabled ? zh.channels.controlFailed : undefined);
   const toast = useToast();
   const queryClient = useQueryClient();
   const { live } = useHubChannelsContext();
 
   const tuneQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+    ...hostOpsQueryOptions(hubId, target, 'tune.status', {}),
     enabled: !disabled,
   });
   const swap = tuneQuery.data ? normalizeTuneStatus(tuneQuery.data.data).swap : null;
@@ -476,18 +526,22 @@ export function SwapTuneDrawerBody({
     setBusy(true);
     setError(null);
     try {
-      const result = await callHostOpsTask(hubId, HOST_OPS_TARGET_SELF, 'tune.swap', payload);
+      const result = await callHostOpsTask(hubId, target, 'tune.swap', payload);
       if (!result.ok) {
-        setError(result.error?.message || zh.hostOps.tune.actionFailed);
-        return;
+        // 抛给确认面板原地显示（可直接重试）；关闭后错误仍落在抽屉顶部。
+        const message = result.error?.message || zh.hostOps.tune.actionFailed;
+        setError(message);
+        throw new Error(message);
       }
+      setPending(null);
       toast.show({
         message:
           payload.action === 'create'
             ? fmt(zh.hostOps.tune.swapCreated, { size: String(payload.sizeGb ?? 2) })
             : zh.hostOps.tune.swapRemoved,
       });
-      refreshAfterTune(queryClient, hubId, live);
+      refreshAfterTune(queryClient, hubId, target, live);
+      onAfterWrite?.();
       onDone();
     } finally {
       setBusy(false);
@@ -500,6 +554,26 @@ export function SwapTuneDrawerBody({
         <Skeleton height={10} width="50%" />
         <Skeleton height={10} />
       </Stack>
+    );
+  }
+
+  if (pending) {
+    const create = pending.action === 'create';
+    const size = create ? String(pending.sizeGb) : '';
+    return (
+      <OpsConfirm
+        inline
+        danger={!create}
+        action={action('hostOps.tuneSwap')}
+        title={create ? fmt(zh.hostOps.tune.swapCreateTitle, { size }) : zh.hostOps.tune.swapRemoveTitle}
+        body={[
+          create ? fmt(zh.hostOps.tune.swapCreateBody, { size }) : zh.hostOps.tune.swapRemoveBody,
+          zh.hostOps.tune.swapTaskNote,
+        ].join('\n')}
+        confirmLabel={create ? fmt(zh.hostOps.tune.swapEnableSize, { size }) : zh.hostOps.tune.swapDisable}
+        onCancel={() => setPending(null)}
+        onConfirm={() => submit(pending.action === 'create' ? { action: 'create', sizeGb: pending.sizeGb } : { action: 'remove' })}
+      />
     );
   }
 
@@ -558,9 +632,9 @@ export function SwapTuneDrawerBody({
               label={fmt(zh.hostOps.tune.swapEnableSize, { size: sizeGb })}
               variant="primary"
               loading={busy}
-              disabled={disabled || busy}
-              disabledReason={disabled ? zh.channels.controlFailed : undefined}
-              onClick={() => void submit({ action: 'create', sizeGb: Number(sizeGb) })}
+              disabled={Boolean(writeBlock) || busy}
+              disabledReason={writeBlock}
+              onClick={() => setPending({ action: 'create', sizeGb: Number(sizeGb) })}
             />
           </Row>
         </Stack>
@@ -572,9 +646,9 @@ export function SwapTuneDrawerBody({
             label={zh.hostOps.tune.swapDisable}
             variant="danger"
             loading={busy}
-            disabled={disabled || busy}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void submit({ action: 'remove' })}
+            disabled={Boolean(writeBlock) || busy}
+            disabledReason={writeBlock}
+            onClick={() => setPending({ action: 'remove' })}
           />
         </Row>
       )}

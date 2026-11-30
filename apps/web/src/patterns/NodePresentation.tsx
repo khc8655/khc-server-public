@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { Node, NodeAccessCert, NodeAccessMode } from '@khc/contracts';
 import { fmt, zh } from '../i18n/zh';
 import { Truncate, type Tone } from '../ui';
+import { expiryTone, isExpiringSoon } from '../registry/thresholds';
 
 /** 提取接入地址的主机与非默认端口（去掉 http(s):// 与末尾斜杠）。 */
 export function endpointHost(endpoint: string | null | undefined): string {
@@ -51,7 +52,7 @@ export function accessSecurityInfo(
       return { tone: 'danger', text: zh.overview.accessCertToday };
     }
     return {
-      tone: accessCert.daysLeft <= 14 ? 'warn' : 'neutral',
+      tone: isExpiringSoon(accessCert.daysLeft) ? 'warn' : 'neutral',
       text: fmt(zh.overview.accessCertDaysLeft, { days: accessCert.daysLeft }),
     };
   }
@@ -160,7 +161,7 @@ export function formatCertMetric(input: {
   return {
     count,
     daysLeft: soonestDaysLeft,
-    tone: soonestDaysLeft <= 14 ? 'warn' : 'neutral',
+    tone: isExpiringSoon(soonestDaysLeft) ? 'warn' : 'neutral',
     countText: fmt(zh.overview.certMetricCount, { count }),
     daysText: `${soonestDaysLeft} 天`,
     text: fmt(zh.overview.certMetricDays, { count, days: soonestDaysLeft }),
@@ -233,8 +234,7 @@ export function NodeExpiryChip({
   if (!expiresAt) return null;
   const left = daysLeft ?? daysLeftFromDate(expiresAt);
   if (left === null) return null;
-  const tone: 'neutral' | 'warn' | 'danger' =
-    left <= 0 ? 'danger' : left <= 14 ? 'warn' : 'neutral';
+  const tone = expiryTone(left, 'neutral') as 'neutral' | 'warn' | 'danger';
   const text =
     left < 0
       ? fmt(zh.overview.expiryExpiredDays, { days: Math.abs(left) })

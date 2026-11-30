@@ -331,7 +331,7 @@ describe('WireGuard 页', () => {
 
     expect(await screen.findByRole('heading', { name: '网络' })).toBeTruthy();
     expect((await screen.findAllByText('pixel-8')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('有未应用的改动').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('有未生效的改动').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '添加 Peer' })).toBeTruthy();
     expect(screen.getByText('最新握手')).toBeTruthy();
   });
@@ -413,7 +413,7 @@ describe('WireGuard 页', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
 
     expect(await screen.findByText('该 Peer 尚未下发到节点')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '去应用配置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '去生效配置' })).toBeTruthy();
     // 不允许出现原始「peer 不存在」文案
     expect(screen.queryByText(/peer 不存在/)).toBeNull();
     // 暂存态不得触发任何 Agent 侧导出动作
@@ -457,7 +457,7 @@ describe('WireGuard 页', () => {
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
 
     expect(await screen.findByText('该 Peer 尚未下发到节点')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '去应用配置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '去生效配置' })).toBeTruthy();
     expect(screen.queryByText(/peer 不存在/)).toBeNull();
     await waitFor(() => {
       expect(calls.some((call) => call.url.includes('/apps/wireguard/client_config'))).toBe(false);

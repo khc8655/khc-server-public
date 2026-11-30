@@ -18,6 +18,7 @@ import {
   type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { formatAbsoluteTime } from '../../i18n/format';
 
 const HOSTNAME_RE = /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
@@ -33,9 +34,7 @@ interface TunnelForm {
   error: string | null;
 }
 
-function errorText(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
+const errorText = toErrorText;
 
 function portValid(value: string): boolean {
   const port = Number(value.trim());

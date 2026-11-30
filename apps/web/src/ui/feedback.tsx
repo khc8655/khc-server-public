@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { IconName } from './icons';
-import { Icon, type Tone } from './primitives';
+import { Button, Icon, type ErrorNotice, type Tone } from './primitives';
+import { zh } from '../i18n/zh';
 
 /* ------------------------------------------------------------------ Toast */
 
@@ -27,7 +28,7 @@ export function Toast({
         <button
           type="button"
           className="ui-toast-close"
-          aria-label="关闭"
+          aria-label={zh.common.close}
           onClick={onDismiss}
         >
           <Icon name="x" size={14} />
@@ -68,6 +69,65 @@ export function ToastHost({
   );
 }
 
+/* ------------------------------------------------------------ ErrorNotice */
+
+export interface ErrorNoticeItem extends ErrorNotice {
+  id: number;
+}
+
+/**
+ * 全局错误提示宿主（S-04）：红色、持久、可关闭，不自动消失；最多同时 3 条，新的在下。
+ * 原始错误折叠进「详情」。成功反馈仍走 ToastHost。
+ */
+export function ErrorNoticeHost({
+  notices,
+  onDismiss,
+}: {
+  notices: ErrorNoticeItem[];
+  onDismiss: (id: number) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <div className="ui-notice-host" aria-label={zh.feedback.errorRegion}>
+      {notices.map((notice) => (
+        <div key={notice.id} className="ui-notice" role="alert">
+          <span className="ui-notice-icon">
+            <Icon name="alert" size={16} />
+          </span>
+          <div className="ui-notice-text">
+            <span className="ui-notice-title">{notice.title}</span>
+            {notice.detail ? (
+              <details className="ui-notice-detail">
+                <summary>{zh.feedback.details}</summary>
+                <pre>{notice.detail}</pre>
+              </details>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="ui-notice-close"
+            aria-label={zh.common.close}
+            onClick={() => onDismiss(notice.id)}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 纯函数：追加一条错误提示（同 title+detail 去重，超出上限丢最旧的）。 */
+export function pushErrorNotice(
+  list: ErrorNoticeItem[],
+  notice: ErrorNotice,
+  id: number,
+  max = 3,
+): ErrorNoticeItem[] {
+  const rest = list.filter((item) => !(item.title === notice.title && item.detail === notice.detail));
+  return [...rest, { ...notice, id }].slice(-max);
+}
+
 /* ----------------------------------------------------------------- Banner */
 
 export interface BannerProps {
@@ -76,6 +136,8 @@ export interface BannerProps {
   description?: string;
   action?: ReactNode;
   icon?: IconName;
+  /** 原始错误等技术细节：折叠在「详情」里，不直接摊在标题上（S-05）。 */
+  detail?: string;
 }
 
 /**
@@ -91,7 +153,7 @@ export const bannerIcon: Record<Tone, IconName> = {
   neutral: 'info',
 };
 
-export function Banner({ tone, title, description, action, icon }: BannerProps) {
+export function Banner({ tone, title, description, action, icon, detail }: BannerProps) {
   return (
     <div className={`ui-banner ui-banner-${tone}`} role={tone === 'danger' ? 'alert' : undefined}>
       <span className="ui-banner-icon">
@@ -100,6 +162,12 @@ export function Banner({ tone, title, description, action, icon }: BannerProps) 
       <div className="ui-banner-text">
         <span className="ui-banner-title">{title}</span>
         {description ? <span className="ui-banner-desc">{description}</span> : null}
+        {detail ? (
+          <details className="ui-banner-detail">
+            <summary>{zh.feedback.details}</summary>
+            <pre>{detail}</pre>
+          </details>
+        ) : null}
       </div>
       {action ? <div className="ui-banner-action">{action}</div> : null}
     </div>
@@ -108,11 +176,42 @@ export function Banner({ tone, title, description, action, icon }: BannerProps) 
 
 /* ------------------------------------------------------------- InlineError */
 
-export function InlineError({ message }: { message: string }) {
+export interface InlineErrorProps {
+  message: string;
+  /** 给了就在原因旁放「重试」按钮（§8.5 / §8.11：InlineError = 原因 + [重试]） */
+  onRetry?: () => void | Promise<void>;
+  retryLabel?: string;
+  /** 机器可读的错误码，弱化显示在原因后，便于排查 */
+  code?: string;
+  /** 给了就显示关闭按钮：动作失败的错误不自动消失，由用户关掉或下次操作时清除 */
+  onDismiss?: () => void;
+}
+
+/**
+ * 就地错误（DS-06）：失败信息留在出错的上下文里，不自动消失。
+ * Banner(danger) 只留给页面级持续状态（离线、未生效）。
+ */
+export function InlineError({ message, onRetry, retryLabel, code, onDismiss }: InlineErrorProps) {
+  if (!onRetry && !code && !onDismiss) {
+    return (
+      <p className="ui-inline-error" role="alert">
+        {message}
+      </p>
+    );
+  }
   return (
-    <p className="ui-inline-error" role="alert">
-      {message}
-    </p>
+    <div className="ui-inline-error ui-inline-error-row" role="alert">
+      <span className="ui-inline-error-text">
+        {message}
+        {code ? <span className="ui-inline-error-code mono">{code}</span> : null}
+      </span>
+      {onRetry ? (
+        <Button label={retryLabel ?? zh.common.retry} size="sm" onClick={onRetry} />
+      ) : null}
+      {onDismiss ? (
+        <Button label={zh.common.close} icon="x" iconOnly variant="ghost" size="sm" onClick={onDismiss} />
+      ) : null}
+    </div>
   );
 }
 

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -318,6 +319,11 @@ export interface TruncateProps {
   mode?: TruncateMode;
   /** 仅用于标题等需要语义化的位置 */
   as?: 'span' | 'div';
+  /**
+   * 截断时是否允许键盘聚焦看全文。已在可交互元素里（按钮、Tab、可点击的行）时传 false，
+   * 避免「按钮套可聚焦元素」；外层获得焦点时由外层提供全文（DS-09）。
+   */
+  focusable?: boolean;
 }
 
 interface TipState {
@@ -326,14 +332,42 @@ interface TipState {
   text: string;
 }
 
+const TIP_GAP = 6;
+const TIP_MARGIN = 8;
+
+/** 把提示框限制在视口内：右侧放不下往左推，下方放不下翻到锚点上方（render #9）。 */
+export function placeTooltip(
+  anchor: { left: number; top: number; bottom: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { x: number; y: number } {
+  const maxX = viewport.width - size.width - TIP_MARGIN;
+  const x = Math.max(TIP_MARGIN, Math.min(anchor.left, maxX));
+  let y = anchor.bottom + TIP_GAP;
+  if (y + size.height > viewport.height - TIP_MARGIN) {
+    y = Math.max(TIP_MARGIN, anchor.top - size.height - TIP_GAP);
+  }
+  return { x, y };
+}
+
+function isOverflowing(node: HTMLElement | null): boolean {
+  if (!node) return false;
+  if (node.scrollWidth > node.clientWidth + 1) return true;
+  // 中段省略：头部那段被压缩才算截断
+  const head = node.querySelector<HTMLElement>('.ui-truncate-head');
+  return Boolean(head && head.scrollWidth > head.clientWidth + 1);
+}
+
 /**
  * 所有用户数据必须经 Truncate 渲染（ui-spec §4.27）：
- * 截断后悬停 300ms 或键盘聚焦显示全文，复制永远拿到全文。
+ * 真正被截断时，悬停 300ms 或键盘聚焦显示全文；没截断时不进 Tab 序列（DS-09）。复制永远拿到全文。
  */
-export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
+export function Truncate({ text, mode = 'end', as = 'span', focusable = true }: TruncateProps) {
   const ref = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<number | null>(null);
   const [tip, setTip] = useState<TipState | null>(null);
+  const [overflowed, setOverflowed] = useState(false);
 
   const clearTimer = () => {
     if (timer.current !== null) {
@@ -344,11 +378,12 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
 
   const show = (delay: number) => {
     clearTimer();
+    if (!isOverflowing(ref.current)) return;
     timer.current = window.setTimeout(() => {
       const node = ref.current;
       if (!node) return;
       const rect = node.getBoundingClientRect();
-      setTip({ x: rect.left, y: rect.bottom + 6, text });
+      setTip({ x: rect.left, y: rect.bottom + TIP_GAP, text });
     }, delay);
   };
 
@@ -359,24 +394,54 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
 
   useEffect(() => () => clearTimer(), []);
 
+  // 是否截断随容器宽度变化，ResizeObserver 不可用（旧浏览器/jsdom）时只测一次。
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || mode === 'none') return;
+    const measure = () => setOverflowed(isOverflowing(node));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, mode]);
+
+  // 提示框渲染后再按真实尺寸做边界翻转
+  useLayoutEffect(() => {
+    const node = tipRef.current;
+    const anchor = ref.current;
+    if (!tip || !node || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const next = placeTooltip(
+      rect,
+      { width: node.offsetWidth, height: node.offsetHeight },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    if (next.x !== tip.x || next.y !== tip.y) setTip({ ...tip, ...next });
+  }, [tip]);
+
   const common = {
     ref: (node: HTMLElement | null) => {
       ref.current = node;
     },
-    tabIndex: 0,
+    tabIndex: focusable && overflowed ? 0 : undefined,
     onMouseEnter: () => show(300),
     onMouseLeave: hide,
     onFocus: () => show(0),
     onBlur: hide,
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key === 'Escape') hide();
+      // 提示开着时 Esc 只收提示，不冒泡关掉外层浮层
+      if (event.key === 'Escape' && tip) {
+        event.stopPropagation();
+        hide();
+      }
     },
   };
 
   const tooltip =
     tip && typeof document !== 'undefined'
       ? createPortal(
-          <span className="ui-tooltip" role="tooltip" style={{ top: tip.y, left: tip.x }}>
+          <span className="ui-tooltip" role="tooltip" ref={tipRef} style={{ top: tip.y, left: tip.x }}>
             {tip.text}
           </span>,
           document.body,
@@ -384,12 +449,7 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
       : null;
 
   if (mode === 'none') {
-    return (
-      <span className="ui-truncate-none">
-        {text}
-        {tooltip}
-      </span>
-    );
+    return <span className="ui-truncate-none">{text}</span>;
   }
 
   if (mode === 'middle' && text.length > 18) {
@@ -434,6 +494,11 @@ export function Spinner({ size = 14 }: { size?: 14 | 16 }) {
 
 /* --------------------------------------------------------------- Toast ctx */
 
+/**
+ * Toast 只用于「成功」反馈（ui-guidelines §8.5 / §8.14）：4 秒自动消失。
+ * 失败一律不要传进 toast.show——有上下文就就地 InlineError，没有上下文用 useErrorNotice()
+ * 显示持久、可关闭的错误提示。
+ */
 export interface ToastState {
   message: string;
   actionLabel?: string;
@@ -464,4 +529,70 @@ export function ToastContextProvider({
   children: ReactNode;
 }) {
   return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;
+}
+
+/* --------------------------------------------------------- ErrorNotice ctx */
+
+/**
+ * 全局错误提示（S-04）：没有就地位置可放的失败结果（异步回调、跨抽屉动作）用这里。
+ * 与 Toast 不同：红色、持久显示、不会自动消失，用户手动关闭或离开当前页面时清除。
+ * title 写成一句完整的人话；原始错误（HTTP 码、JSON、英文串）放 detail，默认折叠。
+ */
+export interface ErrorNotice {
+  title: string;
+  detail?: string;
+}
+
+export interface ErrorNoticeApi {
+  show: (notice: ErrorNotice) => void;
+  /** 便捷入口：把任意 error 转成 { title, detail }（见 errorNoticeFrom）。 */
+  showError: (error: unknown, title: string) => void;
+}
+
+const noopErrorNoticeApi: ErrorNoticeApi = {
+  show: () => undefined,
+  showError: () => undefined,
+};
+
+const ErrorNoticeContext = createContext<ErrorNoticeApi | null>(null);
+
+/** 无 Provider（单测里单独渲染组件）时退化为空操作，不抛错。 */
+export function useErrorNotice(): ErrorNoticeApi {
+  return useContext(ErrorNoticeContext) ?? noopErrorNoticeApi;
+}
+
+export function ErrorNoticeContextProvider({
+  value,
+  children,
+}: {
+  value: ErrorNoticeApi;
+  children: ReactNode;
+}) {
+  return <ErrorNoticeContext.Provider value={value}>{children}</ErrorNoticeContext.Provider>;
+}
+
+function looksLikeRawPayload(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith('[{') || trimmed.startsWith('{"') || trimmed.startsWith('[\n');
+}
+
+/**
+ * 把任意 error 规整成错误提示：
+ * - 契约解析失败（ZodError / 原始 JSON）→ detail 首行写「服务端响应格式异常」，原文跟在后面；
+ * - 普通 Error → detail 为其 message（与 title 相同则省略）；
+ * - 其它值 → 只有 title。
+ */
+export function errorNoticeFrom(error: unknown, title: string): ErrorNotice {
+  if (error instanceof Error) {
+    const raw = error.message?.trim() ?? '';
+    if (error.name === 'ZodError' || looksLikeRawPayload(raw)) {
+      return { title, detail: raw ? `${zh.common.badResponse}\n${raw}` : zh.common.badResponse };
+    }
+    if (!raw || raw === title) return { title };
+    return { title, detail: raw };
+  }
+  if (typeof error === 'string' && error.trim() && error.trim() !== title) {
+    return { title, detail: error.trim() };
+  }
+  return { title };
 }

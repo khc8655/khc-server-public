@@ -58,11 +58,13 @@ import {
   type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { DomainListCell } from '../../patterns/IdentityCells';
 import {
   daysUntil,
   formatAbsoluteTime,
   formatExpiry,
 } from '../../i18n/format';
+import { expiryTone, isExpiringSoon } from '../../registry/thresholds';
 
 type CertMode = 'cf-dns01' | 'selfsigned' | 'manual';
 
@@ -125,12 +127,8 @@ function defaultForm(mode: CertMode, scopeNodeId?: string): IssueForm {
   };
 }
 
-function expiryTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral' {
-  const days = daysUntil(notAfter);
-  if (days === null) return 'neutral';
-  if (days < 0 || days <= 3) return 'danger';
-  if (days <= 14) return 'warn';
-  return 'ok';
+function certTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral' {
+  return expiryTone(daysUntil(notAfter));
 }
 
 export default function CertificatesPage({
@@ -247,7 +245,7 @@ export default function CertificatesPage({
 
   const expiryWarnings = certs.filter((cert) => {
     const days = daysUntil(cert.notAfter);
-    return days !== null && days <= 14;
+    return isExpiringSoon(days);
   }).length;
 
   // 节点作用域：读 Agent 自身的 TLS 状态，展示控制通道证书是否已生效/何时到期。
@@ -357,7 +355,6 @@ export default function CertificatesPage({
     } catch (error) {
       const text = message(error, zh.certs.bindFailed);
       setBindError(text);
-      toast.show({ message: text });
     } finally {
       setBindBusy(false);
     }
@@ -569,13 +566,14 @@ export default function CertificatesPage({
       type: 'name',
       header: zh.certs.colName,
       value: (cert) => cert.name,
-      dot: (cert) => expiryTone(cert.notAfter),
+      dot: (cert) => certTone(cert.notAfter),
     },
     {
       key: 'domains',
       type: 'mono',
       header: zh.certs.colDomains,
       value: (cert) => cert.domains.join(', '),
+      render: (cert) => <DomainListCell domains={cert.domains} />,
     },
     {
       key: 'issuer',
@@ -599,7 +597,7 @@ export default function CertificatesPage({
       status: (cert) => {
         const days = daysUntil(cert.notAfter);
         return {
-          tone: expiryTone(cert.notAfter),
+          tone: certTone(cert.notAfter),
           label:
             days === null
               ? zh.certs.noExpiry

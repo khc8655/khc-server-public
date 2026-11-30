@@ -19,6 +19,39 @@
   border: 0;
 }
 
+/* ============================== 文字辅助 ============================== */
+/* 页面侧语义类（DS-01）：与 global.css 的 .t3 / .xs / .mono 取值一致。新代码优先用这些 ui-* 名。 */
+
+.ui-muted,
+.ui-text-muted,
+.ui-cell-muted {
+  color: var(--text-3);
+}
+
+.ui-text-caption {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.ui-text-mono {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+}
+
+.ui-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.ui-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
 /* ============================== 按钮 ============================== */
 
 .ui-btn {
@@ -560,6 +593,12 @@
   color: var(--ok);
 }
 
+/* 表格名称旁的复制按钮（render #7：指纹缩略显示，完整值走复制） */
+.ui-cell-copy {
+  display: inline-flex;
+  flex: none;
+}
+
 /* ============================== 表格 ============================== */
 
 .ui-table-toolbar {
@@ -610,6 +649,15 @@
   white-space: nowrap;
   overflow: hidden;
   vertical-align: middle;
+}
+
+/* 双行单元格（URL + 证书来源、进程名 + 用途）：行高随内容，上下留白（render.md #13）。
+   表格单元格的 height 即最小高度，仍不低于 --h-row。 */
+.ui-td:has(.ui-cell-sub),
+.ui-td:has(.ui-site-url-sub) {
+  height: var(--h-row);
+  max-height: none;
+  padding-block: var(--s2);
 }
 
 .ui-tr:last-child .ui-td {
@@ -734,7 +782,7 @@
 .ui-cell-sub {
   display: block;
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
@@ -746,6 +794,42 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-2);
+}
+
+/* 关键标识不截断（render.md #8）：IP:端口整体保留，只截断前面的说明。 */
+.ui-cell-endpoint,
+.ui-cell-domains {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s1);
+}
+
+.ui-cell-endpoint-label {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ui-cell-endpoint-label > .ui-truncate {
+  display: block;
+}
+
+.ui-cell-endpoint-addr,
+.ui-cell-endpoint-after,
+.ui-cell-domains-extra {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ui-cell-domains-first {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-cell-domains-extra {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .ui-cell-number,
@@ -883,11 +967,13 @@
     color: var(--text-3);
   }
 
-  /* 窄屏不靠 hover：标题与摘要允许换行，避免整行被截成「…」看不到内容。 */
+  /* 窄屏不靠 hover：标题与摘要允许换行，避免整行被截成「…」看不到内容。
+   * 无空格长串（指纹、哈希）也要能断行，不撑破卡片（render #7）。 */
   .ui-list-title > .ui-truncate {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 
   .ui-list-meta {
@@ -1721,6 +1807,10 @@
   animation: ui-drawer-in var(--t-base) var(--ease);
 }
 
+.ui-drawer[data-size="wide"] {
+  width: min(760px, 100vw);
+}
+
 .ui-drawer-h {
   display: flex;
   align-items: flex-start;
@@ -2018,6 +2108,92 @@
   border-radius: var(--r-xs);
 }
 
+/* 全局错误提示（S-04）：持久、可关闭；Toast 只承载成功 */
+.ui-notice-host {
+  position: fixed;
+  right: var(--s6);
+  bottom: var(--s6);
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: min(420px, calc(100vw - 2 * var(--s4)));
+}
+
+.ui-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-overlay);
+  animation: ui-toast-in var(--t-base) var(--ease);
+}
+
+.ui-notice-icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+}
+
+.ui-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-notice-title {
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.ui-notice-detail {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.ui-notice-detail > summary {
+  cursor: pointer;
+}
+
+.ui-notice-detail > pre {
+  margin: var(--s1) 0 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ui-notice-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--size-icon-md);
+  height: var(--size-icon-md);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+@media (max-width: 639px) {
+  .ui-notice-host {
+    left: var(--s4);
+    right: var(--s4);
+    bottom: var(--s4);
+    width: auto;
+  }
+}
+
 .ui-banner {
   display: flex;
   align-items: flex-start;
@@ -2052,6 +2228,15 @@
   color: var(--text-2);
 }
 
+/* 危险 / 警告提示必须完整可读：允许换行，禁止省略号（render #2） */
+.ui-banner-warn .ui-banner-title,
+.ui-banner-danger .ui-banner-title {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .ui-banner-warn {
   background: var(--warn-soft);
   color: var(--warn);
@@ -2077,10 +2262,56 @@
   flex: none;
 }
 
+.ui-banner-detail {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.ui-banner-detail > summary {
+  cursor: pointer;
+}
+
+.ui-banner-detail > pre {
+  margin: var(--s1) 0 0;
+  max-height: 120px;
+  overflow: auto;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 壳层节点离线横幅与页标题之间留白（render #6） */
+.ui-hub-notice {
+  margin-bottom: var(--s5);
+}
+
 .ui-inline-error {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--danger);
+}
+
+.ui-inline-error-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.ui-inline-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ui-inline-error-code {
+  margin-left: var(--s15);
+  color: var(--text-3);
+}
+
+/* 控制面不可达（S-01）：外壳顶部一行 InlineError + [重试] */
+.ui-shell-conn-error {
+  margin-bottom: var(--s4);
 }
 
 /* 抽屉内未保存修改提示（ui-guidelines §8.3：不叠 Dialog） */
@@ -3841,7 +4072,7 @@
 .ui-node-card-main {
   display: flex;
   flex-direction: column;
-  gap: var(--s-1);
+  gap: var(--s1);
   min-width: 0;
 }
 
@@ -4460,6 +4691,24 @@
   border-color: var(--border-strong);
 }
 
+/* render #10：长域名在 chip 内省略而不是溢出；箭头统一固定在最右 */
+.ui-triage-chip > .ui-triage-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-triage-chip > .ui-triage-desc {
+  flex: none;
+}
+
+.ui-triage-chip > .ui-triage-arrow {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+}
+
 /* ============================== Hub 工作区单行清爽栏 ============================== */
 .ui-hubbar {
   position: sticky;
@@ -4695,14 +4944,15 @@
     overflow: hidden;
   }
 
-  .ui-triage-desc {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
+  .ui-triage-chip > .ui-triage-name {
+    flex: 1 1 auto;
   }
 
-  .ui-triage-desc {
-    flex: 1;
+  .ui-triage-chip > .ui-triage-desc {
+    flex: 0 1 auto;
+    max-width: 40%;
+    min-width: 0;
+    overflow: hidden;
     text-align: right;
   }
 
@@ -5277,5 +5527,149 @@ button.ui-statusbar-tile:hover {
 
 .ui-site-url-sub {
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
+  line-height: 1.3;
+}
+
+/* ============================== 行内二次确认（抽屉内） ============================== */
+/* DS-04：抽屉内不弹 Dialog，危险确认就地展开（§8.3 / §8.11）。 */
+
+.ui-inline-confirm {
+  padding: var(--s3);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+}
+
+.ui-inline-confirm-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.ui-inline-confirm-icon {
+  display: inline-flex;
+  color: var(--danger);
+  padding-top: var(--s05);
+}
+
+.ui-inline-confirm-warn .ui-inline-confirm-icon {
+  color: var(--warn);
+}
+
+.ui-inline-confirm-title {
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.ui-inline-confirm-desc {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  white-space: normal;
+}
+
+/* 诊断问题列表：抽屉内单列（render #9） */
+.ui-issue-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.ui-issue-list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.ui-issue-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  width: 100%;
+  min-width: 0;
+  padding: var(--s25) var(--s3);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-issue-row:hover {
+  background: var(--surface-2);
+}
+
+.ui-issue-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.ui-issue-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.ui-issue-title {
+  min-width: 0;
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.ui-issue-head > .ui-badge {
+  flex: none;
+}
+
+.ui-issue-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+/* 节点工作区窄屏页头与状态带（render #12）：
+   节点名已在节点条常驻，页头的节点 chip 隐藏，副标题允许换行；
+   主机运维状态带的「诊断」入口并入状态格末尾，不再单独占一行。 */
+@media (max-width: 639px) {
+  .ui-hub-content .ui-page-sub {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .ui-hub-content .ui-page-sub .ui-scope {
+    display: none;
+  }
+
+  .ui-hub-content .ui-page-summary,
+  .ui-hub-content .ui-page-summary .ui-truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .ui-statusbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+  }
+
+  .ui-statusbar-tiles {
+    display: contents;
+  }
+
+  .ui-statusbar-action {
+    justify-content: stretch;
+    min-width: 0;
+  }
+
+  .ui-statusbar-action > .ui-btn {
+    width: 100%;
+    height: 100%;
+  }
 }

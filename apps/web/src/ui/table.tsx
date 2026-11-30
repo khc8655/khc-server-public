@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone } from './primitives';
+import { useEffect, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone, type TruncateMode } from './primitives';
 import { EmptyState, Skeleton } from './feedback';
+import { CopyIcon } from './card';
 import { SearchInput, FilterChip } from './forms';
 import { MenuButton } from './overlays';
 import type { IconName } from './icons';
@@ -23,6 +24,8 @@ export interface ColumnDef<T> {
   value?: (row: T) => string | number | null | undefined;
   /** name 列左侧状态点 */
   dot?: (row: T) => Tone | undefined;
+  /** name 列：名称旁放复制按钮，复制完整值（显示值可被缩略，如指纹中段省略）。 */
+  copy?: (row: T) => string | null | undefined;
   /** status 列的徽章 */
   status?: (row: T) => { tone: Tone; label: string };
   /** sync 列的同步状态 */
@@ -36,6 +39,8 @@ export interface ColumnDef<T> {
   /** 固定表格布局下的列宽（如 '30%' / '260px'）；不填则均分。 */
   width?: string;
   priority?: 'high' | 'low';
+  /** mono 列的截断方式：默认超过 24 字符中段省略；命令行等用 'end'（render.md #8）。 */
+  truncate?: TruncateMode;
 }
 
 export interface TableFilter {
@@ -213,6 +218,8 @@ export function Table<T>({
                       onKeyDown={
                         onRowOpen
                           ? (event) => {
+                                // 只响应行本身的键盘事件：行内 ⋯ / 按钮上的 Enter 不能冒泡成「打开行」（DS-02）。
+                              if (event.target !== event.currentTarget) return;
                               if (event.key === 'Enter' || event.key === ' ') {
                                 event.preventDefault();
                                 onRowOpen(row);
@@ -229,6 +236,7 @@ export function Table<T>({
                             actions={actions}
                             onRowAction={onRowAction}
                             rowActionDisabled={rowActionDisabled}
+                            nested={Boolean(onRowOpen)}
                           />
                         </td>
                       ))}
@@ -339,6 +347,7 @@ function MobileRow<T>({
       onKeyDown={
         onRowOpen
           ? (event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 onRowOpen(row);
@@ -350,7 +359,8 @@ function MobileRow<T>({
       <div className="ui-list-main">
         <div className="ui-list-title">
           {dot ? <span className={`ui-dot ui-dot-${dot}`} aria-hidden="true" /> : null}
-          <Truncate text={String(nameColumn?.value?.(row) ?? '—')} />
+          <Truncate text={String(nameColumn?.value?.(row) ?? '—')} focusable={!onRowOpen} />
+          <CopyCell value={nameColumn?.copy?.(row)} />
         </div>
         <div className="ui-list-meta">{meta || '—'}</div>
         {narrow ? <div className="ui-list-meta ui-list-meta-narrow">{narrow}</div> : null}
@@ -358,7 +368,7 @@ function MobileRow<T>({
       <div className="ui-list-side">
         {statusNode}
         {actions.length > 0 ? (
-          <span onClick={(event) => event.stopPropagation()}>
+          <span onClick={(event) => event.stopPropagation()} onKeyDown={stopActivationKeys}>
             <MenuButton
               label={zh.common.more}
               items={buildMenuItems(actions, row, rowActionDisabled)}
@@ -372,6 +382,21 @@ function MobileRow<T>({
       </div>
     </div>
   );
+}
+
+/** 名称旁的复制按钮：点击不触发行打开。 */
+function CopyCell({ value }: { value: string | null | undefined }) {
+  if (!value) return null;
+  return (
+    <span className="ui-cell-copy" onClick={(event) => event.stopPropagation()} onKeyDown={stopActivationKeys}>
+      <CopyIcon value={value} />
+    </span>
+  );
+}
+
+/** 行内控件上的 Enter/Space 不冒泡到可点击的行（Esc 照常冒泡给浮层栈）。 */
+function stopActivationKeys(event: ReactKeyboardEvent) {
+  if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
 }
 
 function buildMenuItems<T>(
@@ -408,12 +433,15 @@ function Cell<T>({
   actions,
   onRowAction,
   rowActionDisabled,
+  nested = false,
 }: {
   column: ColumnDef<T>;
   row: T;
   actions: ActionRef[];
   onRowAction?: (action: ActionRef, row: T) => void;
   rowActionDisabled?: (action: ActionRef, row: T) => string | null | undefined;
+  /** 行本身可聚焦（可点击）时，单元格里的 Truncate 不再单独进 Tab 序列（DS-09） */
+  nested?: boolean;
 }) {
   if (column.render) return <>{column.render(row)}</>;
   switch (column.type) {
@@ -427,8 +455,9 @@ function Cell<T>({
               <span className={`ui-dot ui-dot-${dot}`} aria-hidden="true" />
             ) : null}
             <span className="ui-cell-name">
-              <Truncate text={String(column.value?.(row) ?? '—')} />
+              <Truncate text={String(column.value?.(row) ?? '—')} focusable={!nested} />
             </span>
+            <CopyCell value={column.copy?.(row)} />
           </span>
           {narrow ? <span className="ui-cell-narrow">{narrow}</span> : null}
         </span>
@@ -443,7 +472,11 @@ function Cell<T>({
       const text = value === undefined || value === null || value === '' ? '—' : String(value);
       return (
         <span className="ui-cell-mono mono">
-          <Truncate text={text} mode={text.length > 24 ? 'middle' : 'none'} />
+          <Truncate
+            text={text}
+            mode={column.truncate ?? (text.length > 24 ? 'middle' : 'none')}
+            focusable={!nested}
+          />
         </span>
       );
     }
@@ -470,11 +503,15 @@ function Cell<T>({
     case 'text': {
       const value = column.value?.(row);
       const text = value === undefined || value === null || value === '' ? '—' : String(value);
-      return <span className="ui-cell-text">{text === '—' ? <span className="ui-cell-empty">—</span> : <Truncate text={text} />}</span>;
+      return <span className="ui-cell-text">{text === '—' ? <span className="ui-cell-empty">—</span> : <Truncate text={text} focusable={!nested} />}</span>;
     }
     case 'actions':
       return (
-        <span className="ui-cell-actions" onClick={(event) => event.stopPropagation()}>
+        <span
+          className="ui-cell-actions"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={stopActivationKeys}
+        >
           {actions.length > 0 ? (
             <MenuButton
               label={zh.common.more}

@@ -221,11 +221,15 @@ describe('InstalledAppsCard 已安装的托管应用（V4）', () => {
     expect(within(drawer).queryByRole('button', { name: '重启' })).toBeNull();
     expect(within(drawer).queryByRole('button', { name: /升级到/ })).toBeNull();
 
-    // 抽屉内行内确认卸载（不叠第二个 Dialog）
+    // 抽屉内行内 L3 确认卸载（不叠第二个 Dialog）：非默认实例需输入实例名才解锁
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     const confirmBtns = within(drawer).getAllByRole('button', { name: '卸载' });
-    await userEvent.click(confirmBtns[confirmBtns.length - 1]!);
+    const confirmBtn = confirmBtns[confirmBtns.length - 1] as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(drawer).getByLabelText('输入 custom 确认卸载'), 'custom');
+    expect(confirmBtn.disabled).toBe(false);
+    await userEvent.click(confirmBtn);
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(screen.queryByText('已安装的托管应用')).toBeNull());
@@ -358,6 +362,7 @@ describe('InstalledAppsCard 已安装的托管应用（V4）', () => {
 
     // 卸载遇到 hook_failed → 二次确认强制卸载带 skipHooks: true
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
+    await userEvent.type(within(drawer).getByLabelText('输入 demo-v2 确认卸载'), 'demo-v2');
     const uninstBtns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(uninstBtns[uninstBtns.length - 1]!);
 

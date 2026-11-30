@@ -480,6 +480,16 @@ export interface HostOpsTaskOptions {
   pollIntervalMs?: number;
   /** 默认 120s；测试可缩短 */
   timeoutMs?: number;
+  /**
+   * 进度回执：拿到 taskId 后、每次轮询到状态时各回调一次，供界面显示「执行中 · 已 N 秒 · 任务 ID」。
+   * 只是把已有轮询结果转交给界面，不额外发请求。
+   */
+  onProgress?: (progress: HostOpsTaskProgress) => void;
+}
+
+export interface HostOpsTaskProgress {
+  taskId: string;
+  state: string;
 }
 
 function taskErrorResult<T>(
@@ -590,6 +600,7 @@ async function runHostOpsTaskAction<T = unknown>(
   if (!taskId) {
     return taskErrorResult<T>('E_TASK_NO_ID', '任务提交成功但未返回 taskId');
   }
+  options.onProgress?.({ taskId, state: 'queued' });
 
   const deadline = Date.now() + timeoutMs;
   let delay = pollIntervalMs;
@@ -618,6 +629,7 @@ async function runHostOpsTaskAction<T = unknown>(
       );
     }
     if (signal?.aborted) throw abortError();
+    options.onProgress?.({ taskId, state: task.state });
 
     if (task.state === 'done') return taskResultFromValue<T>(task.result);
     if (task.state === 'error') return taskFailure<T>(task, '任务执行失败');
@@ -967,6 +979,27 @@ function normalizeFirewallAutoRules(value: unknown): HostOpsFirewallAutoRule[] {
 export function normalizeFirewallToken(data: unknown): string | null {
   const record = asRecord(data);
   return asString(record.token) || asString(record.confirmToken) || null;
+}
+
+export interface HostOpsFirewallApplyResult {
+  token: string;
+  /** 应用后的规则版本；回读时用它判断「被确认」还是「已回滚」。 */
+  rev: string | null;
+  /** 服务端给出的确认期（秒）；旧 Agent 不返回时为 null。 */
+  expiresInSeconds: number | null;
+}
+
+/** fw.apply 结果：token + rev + 服务端确认期（khc_host.fw_apply_verb 返回 expiresInSeconds）。 */
+export function normalizeFirewallApply(data: unknown): HostOpsFirewallApplyResult | null {
+  const token = normalizeFirewallToken(data);
+  if (!token) return null;
+  const record = asRecord(data);
+  const expires = asNumber(record.expiresInSeconds);
+  return {
+    token,
+    rev: asString(record.rev) || null,
+    expiresInSeconds: expires !== null && expires > 0 ? expires : null,
+  };
 }
 
 export function normalizeKillResult(data: unknown): string | null {

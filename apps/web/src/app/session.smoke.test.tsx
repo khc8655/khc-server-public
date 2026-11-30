@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
+import { createAppRouter } from './router';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+let meStatus = 200;
+let nodesStatus = 200;
+
+beforeEach(() => {
+  window.scrollTo = vi.fn();
+  meStatus = 200;
+  nodesStatus = 200;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/me') {
+        if (meStatus === 0) throw new TypeError('Failed to fetch');
+        if (meStatus !== 200) return json({ error: { code: 'unauthorized', message: '请先登录' } }, meStatus);
+        return json({ user: { name: 'admin' } });
+      }
+      if (url === '/api/v1/nodes') {
+        if (nodesStatus === 401) return json({ error: { code: 'unauthorized', message: '会话已过期，请重新登录' } }, 401);
+        return json({ nodes: [] });
+      }
+      if (url === '/api/v1/nodes/probe') return json({ probedAt: 1, nodes: [], expiringCerts: [] });
+      return json({});
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function renderRoute(path: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [path] }));
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { router, queryClient };
+}
+
+describe('会话过期回到登录页（S-01）', () => {
+  it('首次未登录：跳 /login 带 redirect，但不提示「已过期」', async () => {
+    meStatus = 401;
+    const { router } = await renderRoute('/settings?tab=certs');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+    expect((router.state.location.search as { redirect?: string }).redirect).toBe('/settings?tab=certs');
+    expect(screen.queryByText('登录已过期')).toBeNull();
+  });
+
+  it('已登录后任意请求 401：跳 /login，带原页面 redirect 与「登录已过期」提示', async () => {
+    nodesStatus = 401;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { router } = await renderRoute('/settings?tab=certs');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+    const search = router.state.location.search as { redirect?: string; expired?: boolean };
+    expect(search.redirect).toBe('/settings?tab=certs');
+    expect(search.expired).toBe(true);
+    expect(await screen.findByText('登录已过期')).toBeTruthy();
+    // 跳转过程中旧页面不能脱离外壳 Provider 渲染（否则 useToast 抛错）。
+    const providerErrors = consoleError.mock.calls.filter((call) => String(call[0]).includes('ToastProvider missing'));
+    expect(providerErrors).toEqual([]);
+    consoleError.mockRestore();
+  });
+
+  it('控制面网络故障不当作未登录：留在原页并提示「无法连接控制面」+ 重试', async () => {
+    meStatus = 0;
+    const { router } = await renderRoute('/hubs');
+    expect(await screen.findByText(/无法连接控制面/)).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/hubs');
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });
+});

@@ -8,7 +8,8 @@
  * 3. **只有三种用户可见状态**：探测中 / 在线 / 离线。
  *    - 从未探测、租约过期、以及"探测还没返回"一律呈现为「探测中…」，不再是「未探测」；
  *    - 探测请求整体失败（控制面/网络问题）时才落到「未知」，并在页面顶部给错误横幅；
- * 4. **15 秒内复用结果**：概览 ↔ 列表来回切换不会重复打请求；
+ * 4. **30 秒内复用结果**：概览 ↔ 列表来回切换不会重复打请求；站点/Peer/转发/托管应用/组件
+ *    写操作后由 `refreshHubRuntime` 清掉缓存，回首页强制重探；
  * 5. **离线才复核**：探测出不可达节点时按 60s/120s/240s 最多自动再探 3 次，
  *    全部在线或手动刷新即停；不做常驻轮询。
  *
@@ -26,14 +27,15 @@ import type {
 } from '@khc/contracts';
 import { fmt, zh } from '../i18n/zh';
 import { probeHubs } from './hubs';
-import { hubsQueryOptions } from './queries';
+import { HUB_PROBE_CACHE_KEY, hubsQueryOptions } from './queries';
+import { isAgentNotInstalled } from './channels';
 
 /** 探测阶段：进行中 / 已拿到结论 / 请求本身失败 */
 export type HubProbePhase = 'probing' | 'done' | 'failed';
 
 /** 结果复用窗口：避免概览与列表来回切换时重复探测 */
-const PROBE_TTL_MS = 30_000;
-const PROBE_CACHE_KEY = ['hub-probe'] as const;
+export const PROBE_TTL_MS = 30_000;
+const PROBE_CACHE_KEY = HUB_PROBE_CACHE_KEY;
 
 /**
  * 离线节点的有节制自动复核：60s → 120s → 240s，最多 3 次。
@@ -59,6 +61,25 @@ export interface HubView extends Node {
   apps?: NodeProbeApp[];
   /** 首页与 VM 概况同源的投影（应用/Peer/转发/证书与接入证书结论） */
   projection?: NodeProbeProjection;
+  /** 本次探测的错误原文（不可达时） */
+  probeError?: string | null;
+}
+
+/** S-03：本次探测确认不可达、从未上线且不是鉴权错误 → 待接入（未安装 Agent），中性状态，不算离线。 */
+export function hubNotInstalled(hub: HubView): boolean {
+  return (
+    hub.probed &&
+    isAgentNotInstalled({
+      reachable: hub.status === 'online' ? true : hub.status === 'offline' ? false : null,
+      lastSeenAt: hub.lastSeenAt,
+      error: hub.probeError,
+    })
+  );
+}
+
+/** 确认离线（有过上线记录的不可达节点）；待接入节点不算。 */
+export function hubConfirmedOffline(hub: HubView): boolean {
+  return hub.probed && hub.status === 'offline' && !hubNotInstalled(hub);
 }
 
 export interface HubStatusView {
@@ -104,6 +125,7 @@ export function hubStatusView(
       : { tone: 'neutral', label: zh.status.probing };
   }
   if (hub.status === 'online') return { tone: 'ok', label: zh.status.online };
+  if (hubNotInstalled(hub)) return { tone: 'neutral', label: zh.status.notInstalledAgent };
   const outage = hubOutageLabel(hub, nowMs);
   return { tone: 'danger', label: outage ? `${zh.status.offline} · ${outage}` : zh.status.offline };
 }
@@ -251,6 +273,7 @@ export function useHubProbe() {
         status: hit.reachable ? ('online' as const) : ('offline' as const),
         lastSeenAt: hit.lastSeenAt ?? (hit.reachable ? result!.probedAt : node.lastSeenAt),
         probed: true,
+        probeError: hit.error,
         apps: hit.apps,
         ...(hit.projection ? { projection: hit.projection } : {}),
       };
@@ -259,8 +282,9 @@ export function useHubProbe() {
 
   const counts = useMemo(() => {
     const online = hubs.filter((hub) => hub.status === 'online').length;
-    const offline = hubs.filter((hub) => hub.status === 'offline').length;
-    return { online, offline, total: hubs.length };
+    const offline = hubs.filter(hubConfirmedOffline).length;
+    const notInstalled = hubs.filter(hubNotInstalled).length;
+    return { online, offline, notInstalled, total: hubs.length };
   }, [hubs]);
 
   // 列表里出现本轮 probe 没覆盖的节点（最常见：刚创建节点、列表先刷新）时补一次探测，

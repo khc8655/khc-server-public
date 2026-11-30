@@ -155,6 +155,24 @@ export type SiteField =
   | 'ips';
 export type SiteErrors = Partial<Record<SiteField, string>>;
 
+/** 站点抽屉「高级」折叠区里的字段：有错时折叠区自动展开（ui-audit A-04）。 */
+export const SITE_ADVANCED_FIELDS: readonly SiteField[] = ['pathRoutes', 'basic', 'headers', 'ips'];
+
+/** 站点抽屉不渲染的字段：不参与抽屉保存的阻断校验，避免「保存失败却看不到错在哪」。 */
+export const SITE_DRAWER_HIDDEN_FIELDS: readonly SiteField[] = ['maxBodyBytes'];
+
+/** 抽屉保存时真正阻断的错误：去掉抽屉里没有渲染位置的字段。 */
+export function drawerBlockingErrors(errors: SiteErrors): SiteErrors {
+  const next: SiteErrors = { ...errors };
+  for (const field of SITE_DRAWER_HIDDEN_FIELDS) delete next[field];
+  return next;
+}
+
+/** 「高级」折叠区内是否有字段校验失败。 */
+export function advancedSectionHasError(errors: SiteErrors): boolean {
+  return SITE_ADVANCED_FIELDS.some((field) => Boolean(errors[field]));
+}
+
 export interface PathRouteRow {
   path: string;
   upstreams: string;

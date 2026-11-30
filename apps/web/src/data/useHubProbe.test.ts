@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   hubOutageDays,
   hubOutageLabel,
+  hubConfirmedOffline,
+  hubNotInstalled,
   hubStatusView,
   nextProbeRetryDelay,
   type HubView,
@@ -53,10 +55,14 @@ describe('离线节点失联口径', () => {
     expect(hubStatusView(halfDay, 'done', NOW_MS)).toEqual({ tone: 'danger', label: '离线' });
 
     expect(hubOutageLabel(hub({ lastSeenAt: null }), NOW_MS)).toBeNull();
+    // S-03：从未上线且非鉴权错误 → 待接入（中性），不再报红色离线
     expect(hubStatusView(hub({ lastSeenAt: null }), 'done', NOW_MS)).toEqual({
-      tone: 'danger',
-      label: '离线',
+      tone: 'neutral',
+      label: '待接入 · 未安装 Agent',
     });
+    expect(
+      hubStatusView(hub({ lastSeenAt: null, probeError: 'HTTP 401' }), 'done', NOW_MS),
+    ).toEqual({ tone: 'danger', label: '离线' });
   });
 
   it('在线、未探测、探测整体失败分别显示 在线 / 探测中… / 未知', () => {
@@ -81,5 +87,17 @@ describe('离线自动复核节奏', () => {
     expect(nextProbeRetryDelay(1)).toBe(120_000);
     expect(nextProbeRetryDelay(2)).toBe(240_000);
     expect(nextProbeRetryDelay(3)).toBeNull();
+  });
+});
+
+describe('S-03 待接入判定', () => {
+  it('hubNotInstalled 只认本次探测不可达、从未上线、非鉴权错误', () => {
+    expect(hubNotInstalled(hub({ lastSeenAt: null }))).toBe(true);
+    expect(hubConfirmedOffline(hub({ lastSeenAt: null }))).toBe(false);
+    expect(hubNotInstalled(hub({ lastSeenAt: null, probed: false }))).toBe(false);
+    expect(hubNotInstalled(hub({ lastSeenAt: null, status: 'online' }))).toBe(false);
+    expect(hubNotInstalled(hub({ lastSeenAt: 1 }))).toBe(false);
+    expect(hubConfirmedOffline(hub({ lastSeenAt: 1 }))).toBe(true);
+    expect(hubNotInstalled(hub({ lastSeenAt: null, probeError: '鉴权失败' }))).toBe(false);
   });
 });

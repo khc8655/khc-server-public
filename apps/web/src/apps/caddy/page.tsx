@@ -82,11 +82,14 @@ import {
   type Tone,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { daysUntil, formatAbsoluteTime, formatExpiry } from '../../i18n/format';
 import { SiteDrawer } from './SiteDrawer';
 import { InstallAndPublishDrawer } from './InstallAndPublishDrawer';
 import { diagnoseSiteIssues } from './siteDiagnostics';
 import { InstalledAppDrawer } from '../hosted-apps/InstalledAppDrawer';
+import { useRefetchStaleSiteHealth } from '../../data/siteHealthFreshness';
+import { DomainListCell, EndpointText } from '../../patterns/IdentityCells';
 import { appManifestsQueryOptions } from '../../data/appManifests';
 import {
   appStatus,
@@ -110,10 +113,13 @@ import {
   siteTarget,
   uniqueSiteName,
   validateSite,
+  drawerBlockingErrors,
   type SiteErrors,
   type SiteFormState,
   type SiteRow,
 } from './siteForm';
+import { expiryTone } from '../../registry/thresholds';
+import { statusTone } from '../../registry/statusTone';
 
 type UnifiedAppRow =
   | {
@@ -278,11 +284,7 @@ function certIssuerLabel(issuer: string | null): string {
 }
 
 function certExpiryTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral' {
-  const days = daysUntil(notAfter);
-  if (days === null) return 'neutral';
-  if (days < 0) return 'danger';
-  if (days <= 30) return 'warn';
-  return 'ok';
+  return expiryTone(daysUntil(notAfter));
 }
 
 const certColumns: ColumnDef<Certificate>[] = [
@@ -298,6 +300,7 @@ const certColumns: ColumnDef<Certificate>[] = [
     type: 'mono',
     header: zh.certs.colDomains,
     value: (cert) => cert.domains.join(', '),
+    render: (cert) => <DomainListCell domains={cert.domains} />,
   },
   {
     key: 'issuer',
@@ -403,6 +406,8 @@ export default function SitesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）：不自动消失，下次操作或手动关闭时清除
+  const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as {
     drawer?: string;
     upstream?: string;
@@ -425,7 +430,21 @@ export default function SitesPage() {
 
   const configState = caddyQuery.data;
   const config = configState?.config ?? emptyCaddyConfig();
-  const { channels, stateQuery } = useHubChannelsContext();
+  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
+  // 应用表状态点按控制面健康结论（verdict）着色（render #11）：适配器自报「已同步」不代表能访问（502 站点不再是绿点）
+  const verdictBySite = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of overviewQuery.data?.overview.apps.items ?? []) map.set(item.name, item.verdict);
+    return map;
+  }, [overviewQuery.data]);
+  const siteDotTone = (row: Pick<SiteRow, 'site' | 'health'>): Tone => {
+    if (!row.site.enabled) return statusTone('disabled');
+    const verdict = verdictBySite.get(row.site.name);
+    if (verdict === 'issue') return statusTone('issue');
+    if (row.health?.state === 'down') return statusTone('down');
+    if (verdict === 'online') return statusTone(row.health?.state === 'warn' ? 'degraded' : 'online');
+    return healthBadge(row).tone;
+  };
   const liveState = stateQuery.data?.state as
     | { adapters?: { name: string; status?: Record<string, unknown> }[] }
     | undefined;
@@ -434,6 +453,12 @@ export default function SitesPage() {
     ? { reachable: true, error: null, status: parseCaddyStatus(liveState.adapters ?? []) }
     : null;
   const status = runtime?.status ?? null;
+  // SWR 旧结果（checkedAt 早于 60 秒）：等 Agent 后台重探后自动强制重取一次。
+  useRefetchStaleSiteHealth(
+    hubId,
+    status?.siteHealth,
+    (stateQuery.data?.state as { agent?: { serverTime?: number } } | undefined)?.agent?.serverTime,
+  );
   // 站点表「后端」列：只复用本页已拉取的 /state（WireGuard 运行态），零新增请求。
   const wgRuntime = parseWireGuardStatus(liveState?.adapters);
   const backendContext = {
@@ -616,15 +641,15 @@ export default function SitesPage() {
   const handleImportRowAction = (ref: ActionRef, row: ImportRow) => {
     if (ref.id !== 'site.takeover') return;
     if (!row.block.supported) {
-      toast.show({ message: row.block.reason ?? zh.sites.importUnsupported });
+      setActionError(row.block.reason ?? zh.sites.importUnsupported);
       return;
     }
     if (row.conflict) {
-      toast.show({ message: row.conflict });
+      setActionError(row.conflict);
       return;
     }
     if (unapplied) {
-      toast.show({ message: zh.sites.importDisabledUnapplied });
+      setActionError(zh.sites.importDisabledUnapplied);
       return;
     }
     // 先看影子预览（将生成什么 / 会摘除什么 / 整树能否通过校验），再确认接管。
@@ -896,13 +921,14 @@ export default function SitesPage() {
 
   const takeoverExternal = async (block: ExternalSiteBlock) => {
     setImportTakeover(null);
+    setActionError(null);
     setImportBusy(true);
     let backupPath: string | null = null;
     let saved = false;
     const site = externalBlockToSite(config, block);
     if (!site) {
       setImportBusy(false);
-      toast.show({ message: zh.sites.importTakeoverBuildFailed });
+      setActionError(zh.sites.importTakeoverBuildFailed);
       return;
     }
     const siteName = site.name;
@@ -923,7 +949,7 @@ export default function SitesPage() {
         message: fmt(zh.sites.importTakeoverDone, { domain: site.domains[0] ?? site.name }),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : zh.sites.importTakeoverFailed;
+      const message = toErrorText(error, zh.sites.importTakeoverFailed);
       if (backupPath) {
         // 站点块已从主 Caddyfile 摘除：保留面板站点并提供「重试应用 / 恢复 Caddyfile」。
         setImportPending({ backupPath, siteName, reason: message });
@@ -937,7 +963,7 @@ export default function SitesPage() {
             // 回滚失败时保留错误提示，由用户手动处理。
           }
         }
-        toast.show({ message });
+        setActionError(message);
       }
     } finally {
       setImportBusy(false);
@@ -964,6 +990,7 @@ export default function SitesPage() {
     const pending = importPending;
     if (!pending) return;
     setImportRestoreConfirm(false);
+    setActionError(null);
     setImportBusy(true);
     try {
       // 顺序很重要：先撤掉面板站点并生效（此时主 Caddyfile 已无旧块），
@@ -980,7 +1007,7 @@ export default function SitesPage() {
       setImportPending(null);
       toast.show({ message: zh.sites.importRestored });
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.importRestoreFailed });
+      setActionError(toErrorText(error, zh.sites.importRestoreFailed));
     } finally {
       setImportBusy(false);
     }
@@ -988,6 +1015,7 @@ export default function SitesPage() {
 
   const submitInstall = async () => {
     setInstallConfirm(false);
+    setActionError(null);
     setInstallBusy(true);
     try {
       const envelope = await runCaddyAction(hubId, 'install');
@@ -1000,7 +1028,7 @@ export default function SitesPage() {
       }
       toast.show({ message: zh.sites.installSubmitted });
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.installFailed });
+      setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -1016,7 +1044,7 @@ export default function SitesPage() {
         await Promise.all([invalidateState(), invalidateConfig()]);
       }
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.installFailed });
+      setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -1047,12 +1075,14 @@ export default function SitesPage() {
 
   const save = async (apply: boolean) => {
     if (!form) return;
-    const nextErrors = validateSite(form, {
-      sites: config.sites,
-      certIds: certs.map((cert) => cert.id),
-      certsLoaded: certsQuery.isSuccess,
-      nodeAgentPort: parseEndpointPort(hubQuery.data?.endpoint),
-    });
+    const nextErrors = drawerBlockingErrors(
+      validateSite(form, {
+        sites: config.sites,
+        certIds: certs.map((cert) => cert.id),
+        certsLoaded: certsQuery.isSuccess,
+        nodeAgentPort: parseEndpointPort(hubQuery.data?.endpoint),
+      }),
+    );
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
     setSaving(true);
@@ -1214,10 +1244,8 @@ export default function SitesPage() {
       setServiceValidate(result);
       if (result.ok) toast.show({ message: zh.sites.serviceValidateSuccess });
       else {
-        toast.show({ message: zh.sites.serviceValidateFailedToast });
-        if (result.message) {
-          setServiceError({ message: result.message, details: null });
-        }
+        // 失败留在服务抽屉里（DS-05：Toast 只用于成功）
+        setServiceError({ message: result.message || zh.sites.serviceValidateFailedToast, details: null });
       }
     } catch (error) {
       setServiceError({
@@ -1428,7 +1456,7 @@ export default function SitesPage() {
         row.site.kind === 'proxy'
           ? row.site.name
           : `${row.site.name}（${zh.sites[kindLabelKey(row.site.kind)]}）`,
-      dot: (row) => healthBadge(row).tone,
+      dot: (row) => siteDotTone(row),
       // <1024 时指向目标列（low）隐藏，并入名称列第二段，保证窄屏不丢目标地址。
       narrow: (row) => targetColText(row.site),
     },
@@ -1487,6 +1515,7 @@ export default function SitesPage() {
       width: '26%',
       value: (row) => targetColText(row.site),
       priority: 'low',
+      render: (row) => <EndpointText text={targetColText(row.site)} />,
     },
     {
       key: 'sync',
@@ -1494,6 +1523,13 @@ export default function SitesPage() {
       header: zh.sites.colStatus,
       width: '12%',
       sync: (row): SyncStatusProps => siteSyncProps(row),
+      // 停用站点不显示「已同步」，给灰色「停用」（render #11）
+      render: (row) =>
+        row.site.enabled ? (
+          <SyncStatus {...siteSyncProps(row)} />
+        ) : (
+          <Badge tone={statusTone('disabled')} label={zh.sites.statusDisabled} />
+        ),
     },
     { key: 'actions', type: 'actions', header: '' },
   ];
@@ -1524,13 +1560,12 @@ export default function SitesPage() {
         if (row.kind === 'installed') {
           return appStatus(row.installed, installedCatalog).tone;
         }
-        if (row.health?.state === 'down') return 'danger';
-        if (row.installed) {
+        if (row.installed && row.site.enabled) {
           const instTone = appStatus(row.installed, installedCatalog).tone;
           if (instTone === 'danger') return 'danger';
-          if (!row.health) return instTone;
+          if (!row.health && !verdictBySite.has(row.site.name)) return instTone;
         }
-        return healthBadge({ site: row.site, health: row.health }).tone;
+        return siteDotTone({ site: row.site, health: row.health });
       },
       narrow: (row) => {
         const targetText =
@@ -1609,6 +1644,11 @@ export default function SitesPage() {
       value: (row) =>
         row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed),
       priority: 'low',
+      render: (row) => (
+        <EndpointText
+          text={row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed)}
+        />
+      ),
     },
     {
       key: 'sync',
@@ -1616,7 +1656,11 @@ export default function SitesPage() {
       header: zh.sites.colStatus,
       render: (row) => {
         if (row.kind === 'site') {
-          return <SyncStatus {...siteSyncProps(row)} />;
+          return row.site.enabled ? (
+            <SyncStatus {...siteSyncProps(row)} />
+          ) : (
+            <Badge tone={statusTone('disabled')} label={zh.sites.statusDisabled} />
+          );
         }
         const st = appStatus(row.installed, installedCatalog);
         return <Badge dot tone={st.tone} label={st.label} />;
@@ -1777,17 +1821,7 @@ export default function SitesPage() {
       priority: 0,
     });
   }
-  // 只有「明确离线」才提示节点不可达；探测中/请求失败属于未确认，交给按钮的
-  // writeDisabledReason 提示「暂时无法确认节点连接」，避免误报离线。
-  if (nodeOffline) {
-    banners.push({
-      key: 'offline',
-      tone: 'danger',
-      title: zh.sites.offlineTitle,
-      description: runtime?.error ?? zh.sites.offlineWriteReason,
-      priority: 1,
-    });
-  }
+  // S-05：离线横幅只由外壳 HubReadOnlyNotice 渲染一条（原始错误折进详情），页面不再重复。
   if (status?.validateOk === false) {
     banners.push({
       key: 'validate',
@@ -1805,7 +1839,8 @@ export default function SitesPage() {
       priority: 2,
     });
   }
-  if (adapterMissing || appsQuery.error) {
+  // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」。
+  if (channels.presence === 'managed-online' && (adapterMissing || appsQuery.error)) {
     banners.push({
       key: 'adapter',
       tone: 'warn',
@@ -1824,7 +1859,7 @@ export default function SitesPage() {
       description: zh.sites.unappliedDesc,
       action: (
         <Button
-          label="应用到节点"
+          label={zh.sites.applyToNode}
           size="sm"
           disabled={unreachable}
           disabledReason={writeDisabledReason}
@@ -2025,6 +2060,10 @@ export default function SitesPage() {
             setSegment(value === 'other' ? 'other' : value === 'certs' ? 'certs' : 'apps')
           }
         />
+      ) : null}
+
+      {actionError ? (
+        <InlineError message={actionError} onDismiss={() => setActionError(null)} />
       ) : null}
 
       {caddyQuery.error ? (
@@ -2389,7 +2428,7 @@ export default function SitesPage() {
           action={action('app.apply')}
           title={zh.sites.applyConfirmTitle}
           body={zh.sites.applyConfirmBody}
-          confirmLabel="应用到节点"
+          confirmLabel={zh.sites.applyToNode}
           onCancel={() => setApplyConfirm(null)}
           onConfirm={async () => {
             await applyActionOnly();

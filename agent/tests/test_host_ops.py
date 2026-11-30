@@ -1578,7 +1578,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.2.3")
+        self.assertEqual(self.adapter.version, "1.3.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -2555,9 +2555,9 @@ class AdapterCallTests(AdapterTestBase):
 
     # -- §3.5 能力收窄 -----------------------------------------------------
     def test_peer_high_risk_write_verbs_rejected(self) -> None:
-        """Peer（target != self）拒绝 keys.*/cron.*/fw.*/cleanup 等高危写动词。"""
+        """Peer（target != self）拒绝 cron.*/fw.*/cleanup 等高危写动词（keys.* 已于 2026-11-30 放行）。"""
         before = len(self.runner.calls)
-        for verb in ("keys.add", "keys.remove", "cron.set", "fw.apply", "fw.confirm", "cleanup"):
+        for verb in ("cron.set", "fw.apply", "fw.confirm", "cleanup", "svc.disable", "svc.enable"):
             result = self.call({"target": "a", "verb": verb, "params": {}})
             self.assertFalse(result["ok"], verb)
             self.assertEqual(result["error"]["code"], "E_PEER_FORBIDDEN", verb)
@@ -2570,7 +2570,8 @@ class AdapterCallTests(AdapterTestBase):
         allowed = (
             "version", "status", "snapshot", "processes", "fw.show",
             "keys.list", "svc.list", "svc.logs", "cron.list", "svc.restart",
-            "logs.errors",
+            "logs.errors", "tune.status", "keys.add", "keys.remove",
+            "tune.journal-vacuum", "tune.apt-clean", "tune.bbr",
         )
         for verb in allowed:
             result = self.call({"target": "a", "verb": verb, "params": {}})
@@ -2589,10 +2590,49 @@ class AdapterCallTests(AdapterTestBase):
         """call_task 与 call 共用 dispatch，异步入口同样收窄。"""
         result = self.adapter.action_call_task(
             self.ctx,
-            {"config": self.config_data, "params": {"target": "a", "verb": "keys.add", "params": {}}},
+            {"config": self.config_data, "params": {"target": "a", "verb": "fw.apply", "params": {}}},
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["code"], "E_PEER_FORBIDDEN")
+
+    def test_peer_long_task_verbs_use_task_timeout_over_ssh(self) -> None:
+        """2026-11-30：Peer 放行 tune.* 后，SSH 路径必须用长任务超时，而不是 6 秒短超时。
+
+        否则 tune.swap 在 Peer 上 6 秒就被杀掉 ssh，远端脚本随 SIGHUP 中断在半途
+        （已 swapon 未写 fstab 等半成品）。只读动词仍走短超时，坏连接要快速失败。
+        """
+
+        seen: list[tuple[str, float | None]] = []
+        original = AdapterRunner.__call__
+
+        def recording(runner, cmd, **kwargs):  # type: ignore[no-untyped-def]
+            if os.path.basename(str(cmd[0])) == "ssh":
+                seen.append((str(cmd[-1]), kwargs.get("timeout")))
+            return original(runner, cmd, **kwargs)
+
+        with mock.patch.object(AdapterRunner, "__call__", recording):
+            for verb, params in (
+                ("tune.swap", {"action": "create", "sizeGb": 2}),
+                ("tune.journal-vacuum", {"maxSizeMb": 100, "vacuumDays": 2}),
+                ("tune.apt-clean", {}),
+            ):
+                result = self.adapter.action_call_task(
+                    self.ctx,
+                    {"config": self.config_data, "params": {"target": "a", "verb": verb, "params": params}},
+                )
+                self.assertTrue(result["ok"], (verb, result))
+            self.assertTrue(self.call({"target": "a", "verb": "svc.list", "params": {}})["ok"])
+
+        timeouts = dict(seen)
+        self.assertEqual(timeouts["tune.swap"], ADAPTER_MODULE._VERB_TASK_TIMEOUTS["tune.swap"])
+        self.assertEqual(timeouts["tune.journal-vacuum"], ADAPTER_MODULE.TASK_TIMEOUT)
+        self.assertEqual(timeouts["tune.apt-clean"], ADAPTER_MODULE.TASK_TIMEOUT)
+        self.assertEqual(timeouts["svc.list"], ADAPTER_MODULE.SSH_TIMEOUT)
+        # 脚本侧单步超时之和（dd 4G ≈ 341s + 其余步骤）须落在 Peer SSH 预算内
+        self.assertGreaterEqual(
+            ADAPTER_MODULE._VERB_TASK_TIMEOUTS["tune.swap"],
+            HOST_SCRIPT._swap_dd_timeout(4 * 1024) + 60 + 15 + 30 + 60 + 20 + 10,
+        )
 
     def test_peer_forbidden_reset_failed(self) -> None:
         """N-2：`svc.reset-failed` 只对 Hub 自身开放。
@@ -4640,10 +4680,10 @@ class SnapshotProcessOrderTests(ScriptTestBase):
         self.assertFalse(denied["ok"])
         self.assertEqual(denied["error"]["code"], "E_NO_PRIV")
 
-        # 适配器侧：全部 write tune.* 均需写锁、拒绝 Peer，call_task 用 TASK_TIMEOUT
+        # 适配器侧：全部 write tune.* 均需写锁、Peer 放行（2026-11-30），call_task 用 TASK_TIMEOUT
         adapter = HostOps()
         for verb in ("tune.swap", "tune.bbr", "tune.journal-vacuum", "tune.apt-clean"):
-            self.assertNotIn(verb, PEER_SAFE_WRITE_VERBS)
+            self.assertIn(verb, PEER_SAFE_WRITE_VERBS)
             self.assertTrue(adapter.is_write("call_task", {"params": {"verb": verb}}, {"write": True}))
         self.assertFalse(adapter.is_write("call", {"params": {"verb": "tune.status"}}, {"write": True}))
 
@@ -4668,8 +4708,8 @@ class SnapshotProcessOrderTests(ScriptTestBase):
                 ctx,
                 {"params": {"target": "p1", "verb": "tune.swap", "params": {"action": "create"}}, "config": peer_cfg},
             )
-            self.assertFalse(out["ok"])
-            self.assertEqual(out["error"]["code"], "E_PEER_FORBIDDEN")
+            # 2026-11-30 起 Peer 放行 tune.*：不应再被 Hub 侧收窄拒绝（是否成功取决于 Peer 侧执行）
+            self.assertNotEqual((out.get("error") or {}).get("code"), "E_PEER_FORBIDDEN")
 
         # TUNE_USE_SYSTEMD_RUN=True 时走 systemd-run 沙箱逃逸
         HOST_SCRIPT.TUNE_USE_SYSTEMD_RUN = True

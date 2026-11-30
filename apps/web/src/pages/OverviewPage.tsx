@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { hubOutageDays, useHubProbe } from '../data/useHubProbe';
+import { hubNotInstalled, hubOutageDays, useHubProbe } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
@@ -19,7 +19,9 @@ import {
   Row,
   Skeleton,
   Stack,
+  InlineError,
 } from '../ui';
+import { expiryTone, isExpiringSoon } from '../registry/thresholds';
 
 interface KpiItem {
   key: string;
@@ -45,7 +47,7 @@ export function OverviewPage() {
     expiringCerts,
   } = useHubProbe();
   useAutoRenewCerts(expiringCerts);
-  const visibleExpiringCerts = expiringCerts.filter((cert) => cert.daysLeft <= 14);
+  const visibleExpiringCerts = expiringCerts.filter((cert) => isExpiringSoon(cert.daysLeft));
   const probing = phase === 'probing';
   const runProbe = () => void probe({ force: true });
 
@@ -56,6 +58,8 @@ export function OverviewPage() {
   let offlinePeerCount = 0;
 
   for (const hub of hubs) {
+    // S-03：待接入（未安装 Agent）是中性状态，不进「需要处理」，卡片上给安装入口。
+    if (hubNotInstalled(hub)) continue;
     if (hub.probed && hub.status === 'offline') {
       offlineNodeCount += 1;
       const outageDays = hubOutageDays(hub);
@@ -124,11 +128,11 @@ export function OverviewPage() {
   let expiringNodeCount = 0;
   for (const hub of hubs) {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-    if (expiryDaysLeft === null || expiryDaysLeft > 14) continue;
+    if (!isExpiringSoon(expiryDaysLeft)) continue;
     expiringNodeCount += 1;
     todos.push({
       id: `node-expiry:${hub.id}`,
-      tone: expiryDaysLeft <= 0 ? 'danger' : 'warn',
+      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: hub.name,
@@ -147,11 +151,16 @@ export function OverviewPage() {
   const kpis: KpiItem[] = [];
 
   if (hubs.length > 0) {
-    const nodeMetric = formatRatioMetric({
-      online: probedCount > 0 ? counts.online : null,
-      total: hubs.length,
-      reachable: probedCount > 0 ? true : null,
-    });
+    // 待接入节点不计入「在线 / 总数」比例，否则新建节点会让首页报「全部离线」。
+    const managedTotal = hubs.length - counts.notInstalled;
+    const nodeMetric =
+      managedTotal > 0
+        ? formatRatioMetric({
+            online: probedCount > 0 ? counts.online : null,
+            total: managedTotal,
+            reachable: probedCount > 0 ? true : null,
+          })
+        : formatRatioMetric({ online: null, total: hubs.length, reachable: null });
     kpis.push({
       key: 'nodes',
       label: probedCount === 0 ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
@@ -293,7 +302,9 @@ export function OverviewPage() {
   const summaryParts =
     phase === 'probing' && probedCount === 0
       ? [zh.overview.summaryProbing]
-      : hubs.length === 0
+      : hubsQuery.isError && !hubsQuery.data
+        ? []
+        : hubs.length === 0
         ? [zh.overview.summaryEmpty]
         : [
             fmt(zh.overview.summaryOnlineNodes, { count: counts.online }),
@@ -310,17 +321,10 @@ export function OverviewPage() {
       </PageHeader>
 
       {hubsQuery.isError ? (
-        <Banner
-          tone="danger"
-          title={zh.hubs.loadError}
-          action={
-            <Button
-              variant="default"
-              size="sm"
-              label={zh.common.retry}
-              onClick={() => void hubsQuery.refetch()}
-            />
-          }
+        // S-02：出错只显示 InlineError + [重试]；没有旧数据时它就占据节点区位置，不再接「还没有节点」空态。
+        <InlineError
+          message={zh.hubs.loadError}
+          onRetry={() => void hubsQuery.refetch()}
         />
       ) : null}
 
@@ -363,7 +367,7 @@ export function OverviewPage() {
           <Skeleton height={152} />
           <Skeleton height={152} />
         </Grid>
-      ) : hubs.length === 0 ? (
+      ) : hubsQuery.isError && !hubsQuery.data ? null : hubs.length === 0 ? (
         <Card>
           <EmptyState
             icon="server"
@@ -403,7 +407,7 @@ export function OverviewPage() {
             {hubs.map((hub) => {
               const expiryDaysLeft =
                 hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-              const expiryWarn = expiryDaysLeft !== null && expiryDaysLeft <= 14;
+              const expiryWarn = isExpiringSoon(expiryDaysLeft);
               return (
                 <HubCard
                   key={hub.id}
@@ -415,7 +419,13 @@ export function OverviewPage() {
                       <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />
                     ) : undefined
                   }
-                  onOpen={() => goTo(paths.hub(hub.id))}
+                  onOpen={() =>
+                    goTo(
+                      hubNotInstalled(hub)
+                        ? `${paths.hubSection(hub.id, 'settings')}?action=install`
+                        : paths.hub(hub.id),
+                    )
+                  }
                 />
               );
             })}

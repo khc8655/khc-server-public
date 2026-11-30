@@ -11,7 +11,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { Node } from '@khc/contracts';
 import { SiteDrawer } from './SiteDrawer';
-import { createForm, type SiteFormState } from './siteForm';
+import {
+  advancedSectionHasError,
+  createForm,
+  drawerBlockingErrors,
+  type SiteErrors,
+  type SiteFormState,
+} from './siteForm';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -103,6 +109,7 @@ function Harness({
   certificates = [],
   existingDomains = [],
   saveError = null,
+  errors = {},
 }: {
   initial?: Partial<SiteFormState>;
   nodeOverride?: Node;
@@ -110,12 +117,13 @@ function Harness({
   certificates?: { id: string; name: string; domains: string[]; notAfter: number | null }[];
   existingDomains?: string[];
   saveError?: string | { message: string; details?: string | null; hint?: string | null } | null;
+  errors?: SiteErrors;
 }) {
   const [form, setForm] = useState<SiteFormState>(() => ({ ...createForm(), ...initial }));
   return (
     <SiteDrawer
       form={form}
-      errors={{}}
+      errors={errors}
       saveError={saveError}
       saving={false}
       hubId="hub-1"
@@ -141,6 +149,7 @@ function renderDrawer(
     certificates?: { id: string; name: string; domains: string[]; notAfter: number | null }[];
     existingDomains?: string[];
     saveError?: string | { message: string; details?: string | null; hint?: string | null } | null;
+    errors?: SiteErrors;
   },
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -153,6 +162,7 @@ function renderDrawer(
         certificates={options?.certificates}
         existingDomains={options?.existingDomains}
         saveError={options?.saveError}
+        errors={options?.errors}
       />
     </QueryClientProvider>,
   );
@@ -312,5 +322,38 @@ describe('站点抽屉上游配置（精简版）', () => {
     expect(screen.getByText('应用失败，已自动回滚：caddy reload 失败')).toBeTruthy();
     expect(screen.getByText(/caddy\.service is not active, cannot reload\./)).toBeTruthy();
     expect(screen.getByText(/节点上的 Caddy 服务当前未启动/)).toBeTruthy();
+  });
+});
+
+describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
+  beforeEach(stubApi);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('高级区字段有错：自动展开、字段显示错误、给出汇总并聚焦第一个错误字段', async () => {
+    renderDrawer(
+      { basicUser: '', basicPassword: 'secret' },
+      { errors: { basic: '请填写用户名' } },
+    );
+    const toggle = screen.getByRole('button', { name: '高级' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('请填写用户名')).toBeTruthy();
+    expect(screen.getByText('有 1 处需要修改，已定位到第一处')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.id).toBe('site-basic-user'));
+  });
+
+  it('没有错误时高级区保持收起、不显示汇总', () => {
+    renderDrawer();
+    expect(screen.getByRole('button', { name: '高级' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText(/处需要修改/)).toBeNull();
+  });
+
+  it('抽屉不渲染的字段（maxBodyBytes）不参与阻断；高级区字段集合判定', () => {
+    expect(drawerBlockingErrors({ maxBodyBytes: 'x', name: 'y' })).toEqual({ name: 'y' });
+    expect(advancedSectionHasError({ ips: 'bad' })).toBe(true);
+    expect(advancedSectionHasError({ headers: 'bad' })).toBe(true);
+    expect(advancedSectionHasError({ name: 'bad', upstreams: 'bad' })).toBe(false);
   });
 });

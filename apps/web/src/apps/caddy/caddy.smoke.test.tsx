@@ -48,6 +48,7 @@ let scanBlocks: Record<string, unknown>[] = [];
 let applyError: string | null = null;
 let applyFailure: { status?: number; message: string; details?: Record<string, unknown> } | null = null;
 let requests: { url: string; init?: RequestInit }[] = [];
+let nodeOfflineMode = false;
 
 function appConfig() {
   return {
@@ -118,6 +119,9 @@ function mockApi(
       if (url === '/api/v1/settings') return json({ settings: [] });
       if (url === '/api/v1/app-manifests') return json({ appManifests: options.appManifests ?? [] });
       if (url === '/api/v1/nodes/tyo-1/apps') {
+        if (nodeOfflineMode) {
+          return json({ error: { code: 'hub_unreachable', message: 'Hub 不可达' } }, 502);
+        }
         return json({
           apps: [appConfig()],
           adapters: [
@@ -182,10 +186,10 @@ function mockApi(
       if (url === '/api/v1/nodes/tyo-1/overview') {
         return json({
           node: { ...currentNode, caddyMode: caddyInstalled ? 'installed' : 'none' },
-          reachable: true,
+          reachable: !nodeOfflineMode,
           route: 'direct',
           via: 'fetch',
-          error: null,
+          error: nodeOfflineMode ? 'connect timeout' : null,
           state: {
             host: { hostname: 'tyo-1' },
             ops: {
@@ -232,6 +236,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  nodeOfflineMode = false;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -336,7 +341,7 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     expect(caddySites.map((item) => item.name)).toEqual(['blog']);
   });
 
-  it('仅保存草稿时新增行标「待应用」、未改动运行行保持「已同步」，顶部横幅按钮为「应用到节点」', async () => {
+  it('仅保存草稿时新增行标「待生效」、未改动运行行保持「已同步」，顶部横幅按钮为「立即生效」', async () => {
     await renderRoute('/hubs/tyo-1/sites');
     await screen.findAllByText(/https:\/\/blog\.example\.dev/);
 
@@ -348,11 +353,11 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     await userEvent.type(targetPort, '9100');
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
 
-    expect(await screen.findByRole('button', { name: '应用到节点' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '立即生效' })).toBeTruthy();
     expect((await screen.findAllByText('已同步')).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText('待应用')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('待生效')).length).toBeGreaterThan(0);
 
-    await userEvent.click(screen.getByRole('button', { name: '应用到节点' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
     const confirm = await screen.findByRole('dialog');
     expect(confirm).toBeTruthy();
     await userEvent.click(confirm.querySelector('.ui-btn-primary') as HTMLButtonElement);
@@ -440,6 +445,16 @@ describe('应用页分段与本机监听端口（U3）', () => {
     expect((await screen.findAllByText('blog-cert')).length).toBeGreaterThan(0);
     expect(screen.getByText('管理全局证书库')).toBeTruthy();
     expect(screen.getByText('仅统计证书库中的证书，Caddy 自动签发的不计。')).toBeTruthy();
+  });
+
+  it('S-05：节点离线只出 1 条壳层横幅（含详情），不误报适配器缺失', async () => {
+    nodeOfflineMode = true;
+    mockApi({ nodeOverride: { ...node, status: 'offline' } });
+    await renderRoute('/hubs/tyo-1/sites');
+    expect(await screen.findByText(/^节点离线/)).toBeTruthy();
+    expect(document.querySelectorAll('.ui-banner-danger')).toHaveLength(1);
+    expect(screen.getByText('详情')).toBeTruthy();
+    expect(screen.queryByText('节点未上报 Caddy 站点适配器')).toBeNull();
   });
 
   it('反代列表为空时保留 P-5「添加站点」引导', async () => {

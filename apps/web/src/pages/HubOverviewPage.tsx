@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useHubChannelsContext } from '../app/HubChannelsProvider';
+import { isAuthErrorText } from '../data/channels';
 import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agent';
 import { ApiError } from '../data/client';
 import { pickFailedUnits } from '../data/failedUnits';
 import { splitFailedUnits } from '../data/managedUnits';
-import { formatBytes, formatRelativeTime } from '../i18n/format';
+import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
 import {
   NodeAccessLine,
@@ -28,21 +29,12 @@ import {
   Stack,
   StatusDot,
 } from '../ui';
+import { expiryTone, isExpiringSoon, resourceTone } from '../registry/thresholds';
 
-function formatUptime(seconds: number | null | undefined): string | null {
-  if (!seconds || seconds <= 0) return null;
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
-  return `${minutes} 分钟`;
-}
-
-function meterTone(pct: number): 'normal' | 'warn' | 'danger' {
-  if (pct >= 90) return 'danger';
-  if (pct >= 75) return 'warn';
-  return 'normal';
+function meterTone(kind: string, pct: number): 'normal' | 'warn' | 'danger' {
+  if (kind !== 'cpu' && kind !== 'mem' && kind !== 'disk') return 'normal';
+  const tone = resourceTone(kind, pct);
+  return tone === 'neutral' ? 'normal' : tone;
 }
 
 export default function HubOverviewPage() {
@@ -103,9 +95,7 @@ export default function HubOverviewPage() {
   const agentVersion = snapshot?.agent?.version ?? overview.host?.agentVersion ?? null;
   const newerAgent = latestNewerAgentRelease(releasesQuery.data, agentVersion);
 
-  const authError = Boolean(
-    data.error && /鉴权失败|HTTP 40[13]|unauthorized|invalid token/i.test(data.error),
-  );
+  const authError = isAuthErrorText(data.error);
 
   // 「需要处理」只收面板受管 failed 单元；系统自带单元仅在主机卡保留灰色入口（PR #96/#97）。
   const failedUnitsOrNull =
@@ -168,10 +158,10 @@ export default function HubOverviewPage() {
   }
 
   const expiryDaysLeft = overview.expiresDaysLeft ?? daysLeftFromDate(node.expiresAt);
-  if (expiryDaysLeft !== null && expiryDaysLeft <= 14) {
+  if (isExpiringSoon(expiryDaysLeft)) {
     todos.push({
       id: `node-expiry:${node.id}`,
-      tone: expiryDaysLeft <= 0 ? 'danger' : 'warn',
+      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: node.name,
@@ -214,6 +204,12 @@ export default function HubOverviewPage() {
       : null;
   const certMetric = formatCertMetric(overview.certs);
 
+  // render #5：离线时在线数没有意义，只显示总数并标注缓存时间（节点最近一次上线）。
+  const cachedHint =
+    !reachable && node.lastSeenAt
+      ? fmt(zh.overview.kpiCachedAgo, { time: formatRelativeTime(node.lastSeenAt) })
+      : null;
+
   const kpis: Array<{
     key: string;
     label: string;
@@ -235,9 +231,9 @@ export default function HubOverviewPage() {
       .join(' · ');
     kpis.push({
       key: 'apps',
-      label: zh.overview.metricApps,
+      label: appsMetric.kind === 'total-only' ? zh.overview.kpiAppsTotal : zh.overview.metricApps,
       value: <span className="num">{appsMetric.text}</span>,
-      hint: appHint || undefined,
+      hint: [appHint, cachedHint].filter(Boolean).join(' · ') || undefined,
       tone: appsMetric.tone === 'ok' ? 'neutral' : appsMetric.tone,
     });
   }
@@ -251,9 +247,9 @@ export default function HubOverviewPage() {
       .join(' · ');
     kpis.push({
       key: 'peers',
-      label: zh.overview.metricPeers,
+      label: peersMetric.kind === 'total-only' ? zh.overview.metricPeersTotal : zh.overview.metricPeers,
       value: <span className="num">{peersMetric.text}</span>,
-      hint: peerHint || undefined,
+      hint: [peerHint, cachedHint].filter(Boolean).join(' · ') || undefined,
       tone: peersMetric.tone === 'ok' ? 'neutral' : peersMetric.tone,
     });
   }
@@ -332,7 +328,8 @@ export default function HubOverviewPage() {
   const sysInfo = [hostStatic?.hostname, hostStatic?.os, hostStatic?.kernel]
     .filter((item): item is string => Boolean(item && item.trim()))
     .join(' · ');
-  const uptimeText = formatUptime(hostStatic?.uptime);
+  const uptimeText =
+    hostStatic?.uptime && hostStatic.uptime > 0 ? formatDuration(hostStatic.uptime, { precision: 2 }) : null;
   const services =
     snapshot?.ops?.services?.services && snapshot.ops.services.services.length > 0
       ? snapshot.ops.services.services
@@ -350,9 +347,8 @@ export default function HubOverviewPage() {
         {meters.length > 0 ? (
           <div className="ui-host-meters">
             {meters.map((meter) => {
-              const tone = meterTone(meter.pct);
-              const pctText =
-                meter.key === 'cpu' ? `${meter.pct.toFixed(1)}%` : `${meter.pct.toFixed(0)}%`;
+              const tone = meterTone(meter.key, meter.pct);
+              const pctText = formatPercent(meter.pct);
               return (
                 <div className="ui-meter" key={meter.key}>
                   <div className="ui-meter-head">
@@ -491,7 +487,8 @@ export default function HubOverviewPage() {
       {kpis.length > 0 ? (
         <div
           className="ui-kpi-strip"
-          data-cols={Math.min(kpis.length, 4)}
+          // 栅格固定 4 列（窄屏 2 列）：离线 / 指标少时也不让一张卡占满整行（render #5）。
+          data-cols={4}
           role="region"
           aria-label={zh.nav.hubOverview}
         >

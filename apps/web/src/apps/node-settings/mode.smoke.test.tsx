@@ -319,6 +319,21 @@ describe('节点模式 UI', () => {
     expect(await screen.findByText('错误码 MODE_APPLY_FAILED')).toBeTruthy();
     expect(screen.getByRole('link', { name: '查看诊断' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认切换 · Caddy 网关' })).toBeTruthy();
+    // 保存成功、应用失败：说明「已保存未生效」的半状态与恢复办法（#11）
+    expect(screen.getByText(/配置已保存但未生效/)).toBeTruthy();
+    expect(screen.queryByText('可以重试；失败时保留原配置，不会删除密钥或证书。')).toBeNull();
+  });
+
+  it('多条影响警告全部列出，一个勾选覆盖整体（#11）', async () => {
+    warnings = [
+      { code: 'MODE_WARN_IMPACT', message: '切换后：2 个客户端会断开（其中 1 个在线）。' },
+      { code: 'MODE_WARN_FORWARD', message: '1 条端口转发会停止。' },
+    ];
+    await renderRoute('/hubs/tyo-1/settings');
+    await openSwitchDrawer();
+    expect(await screen.findByText('切换后：2 个客户端会断开（其中 1 个在线）。')).toBeTruthy();
+    expect(screen.getByText('1 条端口转发会停止。')).toBeTruthy();
+    expect(screen.getAllByRole('checkbox', { name: '我已了解以上影响' })).toHaveLength(1);
   });
 
   it('unknown 模式展示提示并隐藏无效切换按钮', async () => {
@@ -338,7 +353,7 @@ describe('节点模式 UI', () => {
     await renderRoute('/hubs/tyo-1/wireguard');
     expect(await screen.findByText('当前是 Caddy 网关模式，WireGuard 已停用')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '添加客户端' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '应用配置' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '立即生效' })).toBeNull();
   });
 
   it('caddy 模式下端口转发卡保持可用且不再被模式锁死', async () => {

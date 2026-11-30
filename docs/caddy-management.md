@@ -82,11 +82,13 @@
   "lastReloadAt": "...",
   "siteHealth": [
     { "name": "blog", "domain": "blog.example.com", "state": "ok|warn|down|unknown",
-      "status": 200, "latencyMs": 42, "error": null, "upstreams": ["..."] }
+      "status": 200, "latencyMs": 42, "error": null, "upstreams": ["..."],
+      "checkedAt": 1767225600 }
   ]
 }
 ```
 
+- 探测结果走 SWR 缓存（新鲜 15 秒、陈旧最多 300 秒，陈旧时先返回旧结果并后台重探）。每条带 `checkedAt`（探测完成的 Unix 秒，探测中的占位为 `null`）；面板收到 `checkedAt` 早于 60 秒的结果时自动强制重取一次概况。
 - 探测方式：对站点 `healthUri`（未配置时 `https://domain/`，或 http/端口）发起 HEAD/GET，3 秒超时；TLS 校验失败仅记为 warn（自签/internal）。前端匹配 `siteHealth` 时优先按 `site.name` 精确命中、未命中再回退 `site.domain`（与概览口径一致），避免同域名多端口站点互相遮蔽健康状态。
 - 站点端口（`listenPort`，默认 443）以 `release=True` 声明，apply 后由 Agent 内核自动放行主机 iptables 入站；无需手工规则。
 - 只读，不写配置；不做高频探测（随 `/state` 调用）。

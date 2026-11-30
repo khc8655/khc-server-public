@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import type { TaskResponse } from '@khc/contracts';
-import { ApiError } from '../../data/client';
-import { fetchTask, friendlyAgentError } from '../../data/apps';
+import { fetchTask } from '../../data/apps';
+import { toErrorText } from '../../i18n/errors';
 import { CADDY_SITE_APP, envelopeErrorText, parseCaddyStatus, runCaddyAction } from '../../data/sites';
 import { WIREGUARD_APP, parseWireGuardStatus, runWireGuardAction } from '../../data/wireguard';
 import { PORT_FORWARD_APP, normalizeForwardStatus, runForwardAction } from '../../data/forwards';
@@ -14,6 +14,7 @@ import { paths } from '../../registry/routes';
 import { ConfirmAction } from '../../patterns';
 import {
   Banner,
+  InlineError,
   Button,
   Card,
   Row,
@@ -52,6 +53,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 安装/卸载失败的就地错误（DS-05）
+  const [actionError, setActionError] = useState<string | null>(null);
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const { channels, overviewQuery, stateQuery } = useHubChannelsContext();
   const adapters = (stateQuery.data?.state?.adapters ?? []) as {
@@ -143,14 +146,12 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         await refreshComponentState();
       }
     } catch (error) {
-      const raw = error instanceof ApiError ? error.message : error instanceof Error ? error.message : '';
-      toast.show({
-        message:
-          friendlyAgentError(raw) ??
-          (componentTask.kind === 'uninstall'
-            ? zh.nodeSettings.componentUninstallFailed
-            : zh.sites.installFailed),
-      });
+      setActionError(
+        toErrorText(
+          error,
+          componentTask.kind === 'uninstall' ? zh.nodeSettings.componentUninstallFailed : zh.sites.installFailed,
+        ),
+      );
     } finally {
       setComponentBusy(false);
     }
@@ -158,6 +159,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
 
   const runInstall = async (row: BuiltinRow) => {
     setInstallTarget(null);
+    setActionError(null);
     setComponentBusy(true);
     try {
       const envelope =
@@ -177,8 +179,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       toast.show({ message: zh.sites.installSubmitted });
     } catch (error) {
-      const raw = error instanceof ApiError ? error.message : error instanceof Error ? error.message : '';
-      toast.show({ message: friendlyAgentError(raw) ?? zh.sites.installFailed });
+      setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
       setComponentBusy(false);
     }
@@ -186,6 +187,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
 
   const runWgUninstall = async (row: BuiltinRow) => {
     setUninstallTarget(null);
+    setActionError(null);
     setComponentBusy(true);
     try {
       const envelope = await runWireGuardAction(hubId, 'uninstall', { purge: true });
@@ -200,8 +202,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       toast.show({ message: zh.nodeSettings.componentUninstallSubmitted });
     } catch (error) {
-      const raw = error instanceof ApiError ? error.message : error instanceof Error ? error.message : '';
-      toast.show({ message: friendlyAgentError(raw) ?? zh.nodeSettings.componentUninstallFailed });
+      setActionError(toErrorText(error, zh.nodeSettings.componentUninstallFailed));
     } finally {
       setComponentBusy(false);
     }
@@ -274,6 +275,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   return (
     <>
       <Stack gap={4}>
+        {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
         {componentTask ? (
           <Banner
             tone="info"

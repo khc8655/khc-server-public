@@ -45,6 +45,18 @@ const agentState = {
       mem: { total: 1000, used: 400, percent: 40 },
       disks: [{ total: 1000, used: 300, percent: 30 }],
       services: { services: [{ name: 'caddy', state: 'active' }], failedUnits: [] },
+      network: {
+        listening: {
+          count: 5,
+          items: [
+            { proto: 'tcp', address: '0.0.0.0', port: 22, process: 'sshd' },
+            { proto: 'tcp', address: '0.0.0.0', port: 443, process: 'caddy' },
+            { proto: 'tcp', address: '127.0.0.1', port: 2019, process: 'caddy' },
+            { proto: 'tcp', address: '0.0.0.0', port: 8388, process: 'sing-box' },
+            { proto: 'tcp6', address: '::', port: 8880, process: 'python3' },
+          ],
+        },
+      },
     },
   },
 };
@@ -99,6 +111,15 @@ let versionNftReason: string | null = null;
 let fwShowUnsupported = false;
 let fwModeState: 'open' | 'allowlist' = 'open';
 let fwClosePublicSshState = false;
+/** fw.apply 成功后 fw.show 回读的 pending（模拟服务端回滚计时）；null = 不返回 pending。 */
+let fwPendingSecondsLeft: number | null = null;
+let fwPendingActive = false;
+/** fw.confirm 返回 E_CONFLICT（确认期已过、服务端已回滚）。 */
+let fwConfirmConflict = false;
+/** 异步任务 error 的错误码（默认受保护规则拦截）。 */
+let taskErrorCode = 'E_PROTECTED';
+/** /overview 返回节点不可达（离线四态）。 */
+let overviewOffline = false;
 let tuneErrorMode = false;
 let slimServicesMock: Array<{
   id: string;
@@ -154,6 +175,10 @@ let tuneAptState = {
   cacheBytes: 180 * 1024 * 1024,
 };
 let lastCallTaskVerb = '';
+/** Peer snapshot 是否 root（false 时 Peer 写入口应整体禁用）。 */
+let peerSnapshotRoot = true;
+/** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
+let hubOffline = false;
 
 const logsErrorsPayload = {
   windowHours: 24,
@@ -223,6 +248,8 @@ function mockApi() {
   slimServicesMock = [];
   extraProcessesMock = [];
   lastCallTaskVerb = '';
+  peerSnapshotRoot = true;
+  hubOffline = false;
   tuneSwapState = {
     active: false,
     managed: false,
@@ -258,9 +285,24 @@ function mockApi() {
       const url = String(input);
       requests.push({ url, init });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
-      if (url === '/api/v1/nodes') return json({ nodes: [node] });
-      if (url === '/api/v1/nodes/tyo-1') return json({ node });
+      const currentNode = hubOffline ? { ...node, status: 'offline' } : node;
+      if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
+      if (url === '/api/v1/nodes/tyo-1') return json({ node: currentNode });
       if (url === '/api/v1/nodes/tyo-1/overview') {
+        if (overviewOffline) {
+          return json({
+            node,
+            reachable: false,
+            route: null,
+            via: null,
+            error: 'connect timeout',
+            state: null,
+            overview: emptyOverview,
+          });
+        }
+        if (hubOffline) {
+          return json({ node: currentNode, reachable: false, route: 'direct', via: 'fetch', error: 'timeout', state: null, overview: emptyOverview });
+        }
         return json({ node, ...agentState, overview: emptyOverview });
       }
       if (url === '/api/v1/diagnostics/hints') {
@@ -354,6 +396,9 @@ function mockApi() {
           params?: { verb?: string; params?: Record<string, unknown> };
         };
         lastCallTaskVerb = body.params?.verb ?? '';
+        if (lastCallTaskVerb === 'fw.apply' && taskState === 'done' && fwPendingSecondsLeft !== null) {
+          fwPendingActive = true;
+        }
         if (lastCallTaskVerb === 'tune.swap' && body.params?.params?.action === 'create') {
           const sizeGb = Number(body.params.params.sizeGb ?? 2);
           tuneSwapState = {
@@ -396,7 +441,7 @@ function mockApi() {
             ? { swap: tuneSwapState }
             : lastCallTaskVerb === 'tune.journal-vacuum'
               ? { freedBytes: tuneJournalFreedBytes, journal: tuneJournalState }
-              : { token: 'fw-token-1' };
+              : { token: 'fw-token-1', rev: 'fw-rev-2', expiresInSeconds: 60 };
         return json({
           ok: true,
           task: {
@@ -412,7 +457,7 @@ function mockApi() {
                 : null,
             error:
               taskState === 'error'
-                ? { code: 'E_PROTECTED', message: '规则被保护' }
+                ? { code: taskErrorCode, message: '规则被保护' }
                 : null,
           },
         });
@@ -476,7 +521,7 @@ function mockApi() {
               version: '1.4.0',
               scriptVersion: '1.4.0',
               python: '3.11',
-              root: true,
+              root: peerSnapshotRoot,
               nft: true,
               hostname: 'peer-1',
               uptime: NOW - 100,
@@ -523,7 +568,10 @@ function mockApi() {
           return json({
             ok: true,
             data: {
-              baseRev: 'fw-rev-1',
+              baseRev: fwPendingActive ? 'fw-rev-2' : 'fw-rev-1',
+              pending: fwPendingActive
+                ? { token: 'fw-token-1', expiresAt: NOW + 60, secondsLeft: fwPendingSecondsLeft }
+                : null,
               mode: fwModeState,
               closePublicSsh: fwClosePublicSshState,
               appPorts: [
@@ -544,6 +592,14 @@ function mockApi() {
           return json({ ok: true, data: { token: 'fw-token-1' } });
         }
         if (verb === 'fw.confirm') {
+          if (fwConfirmConflict) {
+            fwPendingActive = false;
+            return json({
+              ok: false,
+              error: { code: 'E_CONFLICT', message: '没有等待确认的防火墙变更（可能已回滚或已确认）' },
+            });
+          }
+          fwPendingActive = false;
           return json({ ok: true, data: { confirmed: true } });
         }
         if (verb === 'keys.list') {
@@ -650,6 +706,11 @@ beforeEach(() => {
   fwShowUnsupported = false;
   fwModeState = 'open';
   fwClosePublicSshState = false;
+  fwPendingSecondsLeft = null;
+  fwPendingActive = false;
+  fwConfirmConflict = false;
+  taskErrorCode = 'E_PROTECTED';
+  overviewOffline = false;
   mockApi();
 });
 
@@ -666,6 +727,23 @@ async function renderRoute(path: string) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+}
+
+/** fw.apply 走注册表 L2：点「应用」后在页面级确认框里核对变更摘要再下发（#06）。 */
+async function confirmFirewallApply(user: { click: (element: Element) => Promise<void> } = userEvent) {
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText('将防火墙变更下发到 tyo-1？')).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: '立即生效' }));
+}
+
+/** 打开防火墙编辑抽屉，追加一条端口为 port 的规则并保存为草稿。 */
+async function saveDraftWithPort(port: string, user: { click: (element: Element) => Promise<void>; type: (element: Element, text: string) => Promise<void> } = userEvent) {
+  await user.click(screen.getByRole('button', { name: '编辑' }));
+  const drawer = await screen.findByRole('dialog');
+  await user.click(within(drawer).getByRole('button', { name: '添加规则' }));
+  const portInputs = within(drawer).getAllByLabelText('端口');
+  await user.type(portInputs[portInputs.length - 1] as HTMLElement, port);
+  await user.click(within(drawer).getByRole('button', { name: '保存' }));
 }
 
 describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯一抽屉）', () => {
@@ -818,9 +896,10 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     await userEvent.type(portInputs[portInputs.length - 1] as HTMLElement, '8080');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
 
-    expect(await screen.findByText('有未应用的规则修改')).toBeTruthy();
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
+    await confirmFirewallApply();
     expect(await screen.findByText(/请在 \d+ 秒内确认连接/)).toBeTruthy();
     expect(requests.some((item) => item.url.endsWith('/apps/host-ops/call_task'))).toBe(true);
     expect(requests.some((item) => item.url.includes('/tasks/task-1'))).toBe(true);
@@ -869,8 +948,12 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     const portInputs = within(drawer).getAllByLabelText('端口');
     await userEvent.type(portInputs[portInputs.length - 1] as HTMLElement, '8081');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
-    await userEvent.click(await screen.findByRole('button', { name: '应用' }));
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
+    await confirmFirewallApply();
     expect(await screen.findByText('该操作被保护规则拦截。')).toBeTruthy();
+    // 受保护规则拦截：重试必然再失败，不给「重试」；草稿仍保留。
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    expect(screen.getByText('有未生效的规则修改')).toBeTruthy();
   });
 
   it('任务超时显示错误并停止轮询', async () => {
@@ -887,10 +970,19 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
       const portInputs = within(drawer).getAllByLabelText('端口');
       await user.type(portInputs[portInputs.length - 1] as HTMLElement, '8082');
       await user.click(screen.getByRole('button', { name: '保存' }));
-      await user.click(await screen.findByRole('button', { name: '应用' }));
+      await user.click(await screen.findByRole('button', { name: '立即生效' }));
+      await confirmFirewallApply(user);
+      // 执行中显示已耗时与任务 ID（#07）
+      expect(await screen.findByText(/执行中 · 已 \d+ 秒 · 任务 task-1/)).toBeTruthy();
 
       await vi.advanceTimersByTimeAsync(121_000);
-      expect(await screen.findByText('操作失败，请稍后重试。')).toBeTruthy();
+      // 超时 ≠ 失败：提示结果未知、勿重复提交；只给「刷新查看结果」，不给会重复下发的「重试」（#07）
+      expect(
+        await screen.findByText('任务仍在执行或状态未知，请稍后刷新查看结果，勿重复提交。'),
+      ).toBeTruthy();
+      expect(screen.getByText(/任务 ID：task-1/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+      expect(screen.getByRole('button', { name: '刷新查看结果' })).toBeTruthy();
       const taskPolls = requests.filter((item) => item.url.includes('/tasks/task-1'));
       expect(taskPolls.length).toBeGreaterThan(1);
       expect(taskPolls.length).toBeLessThan(130);
@@ -1034,11 +1126,48 @@ describe('服务分段内的系统错误折叠区（批次 2 修正：5 个分�
   });
 });
 
-describe('Peer 运维（内网穿透页，不受本次重组影响）', () => {
+function onboardPeer() {
+  hostOpsConfig = {
+    peers: {
+      'peer-1': { enabled: true, host: '10.99.0.2', port: 22, user: 'khcops', hostKey: 'ssh-ed25519 PEERHOSTKEY' },
+    },
+  };
+  hostOpsConfigExists = true;
+}
+
+function hostOpsCalls(verb: string, target?: string): { verb: string; target: string; params: Record<string, unknown> }[] {
+  return requests
+    .filter((item) => /\/apps\/host-ops\/call(_task)?$/.test(item.url) && item.init?.body)
+    .map((item) => {
+      const body = JSON.parse(String(item.init?.body)) as {
+        params?: { target?: string; verb?: string; params?: Record<string, unknown> };
+      };
+      return {
+        verb: body.params?.verb ?? '',
+        target: body.params?.target ?? '',
+        params: body.params?.params ?? {},
+      };
+    })
+    .filter((call) => call.verb === verb && (target === undefined || call.target === target));
+}
+
+async function openPeerOps() {
+  await renderRoute('/hubs/tyo-1/wireguard?drawer=peer:peer-1');
+  await userEvent.click(await screen.findByRole('tab', { name: '运维' }));
+}
+
+function rowOf(text: string): HTMLTableRowElement {
+  const row = screen
+    .getAllByText(text)
+    .map((element) => element.closest('tr'))
+    .find((element): element is HTMLTableRowElement => element !== null);
+  if (!row) throw new Error(`missing row ${text}`);
+  return row;
+}
+
+describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () => {
   it('Peer 运维标签完成未接入向导并自动获取状态', async () => {
-    await renderRoute('/hubs/tyo-1/wireguard?drawer=peer:peer-1');
-    const tab = await screen.findByRole('tab', { name: '运维' });
-    await userEvent.click(tab);
+    await openPeerOps();
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '生成接入命令' }));
@@ -1048,10 +1177,134 @@ describe('Peer 运维（内网穿透页，不受本次重组影响）', () => {
     expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: '确认指纹' }));
-    expect(await screen.findByRole('button', { name: '获取状态' })).toBeTruthy();
-    expect(await screen.findByText('10.99.0.2:22')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '刷新' })).toBeTruthy();
     await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
     expect(screen.getByRole('button', { name: '进程' })).toBeTruthy();
+    // 接入成功后只自动拉一次状态（不因 onboarded 翻转 + 手动调用而双发）
+    expect(hostOpsCalls('snapshot', 'peer-1').filter((call) => !call.params.processes)).toHaveLength(1);
+  });
+
+  it('已接入：四段渲染，不出现防火墙/定时任务/服务精简；打开只拉一次状态，顶部唯一刷新重拉状态与当前分段', async () => {
+    onboardPeer();
+    await openPeerOps();
+
+    await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
+    for (const name of ['服务', '进程', '清理与优化', 'SSH 公钥']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
+    expect(screen.queryByRole('button', { name: '防火墙' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '定时任务' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '可精简系统服务' })).toBeNull();
+    expect(screen.getByText(/脚本 1\.4\.0 · 状态更新于/)).toBeTruthy();
+    // 只有一个「刷新」（分段自带刷新隐藏）
+    expect(await screen.findAllByText('caddy.service')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '刷新' })).toHaveLength(1);
+    expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('svc.slim-list')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(2));
+    await waitFor(() => expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(2));
+
+    // 服务：只有日志 + 重启（无清除失败状态）；重启在抽屉内原地确认，不叠 Dialog
+    const caddyRow = rowOf('caddy.service');
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '清除失败状态' })).toBeNull();
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重启' }));
+    const confirm = await screen.findByRole('group', { name: '重启服务 caddy.service？' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '重启' }));
+    await waitFor(() => expect(hostOpsCalls('svc.restart', 'peer-1')).toHaveLength(1));
+    // 写后按 target 失效服务清单 + 刷新 Peer 状态带
+    await waitFor(() => expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(3));
+    await waitFor(() => expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(3));
+  });
+
+  it('进程段只取内存前 10，点行在叠加抽屉看只读详情（无结束进程）', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: '进程' }));
+    expect(await screen.findByText('内存占用前 10 个进程 · 只读，点行查看详情')).toBeTruthy();
+    const calls = hostOpsCalls('snapshot', 'peer-1').filter((call) => call.params.processes);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.params).toMatchObject({ processes: true, sort: 'mem', limit: 10 });
+    expect(screen.queryByRole('button', { name: '按 CPU' })).toBeNull();
+
+    await userEvent.click((await screen.findAllByText('php-fpm'))[0]!);
+    const detail = await screen.findByRole('dialog', { name: /php-fpm（PID 43）/ });
+    expect(within(detail).getByText('进程列表只读，面板不提供结束进程操作。')).toBeTruthy();
+    expect(within(detail).getAllByText('php-fpm').length).toBeGreaterThan(1);
+    expect(within(detail).queryByRole('button', { name: /结束/ })).toBeNull();
+  });
+
+  it('清理与优化：Swap 开启在抽屉内 L2 确认后才执行（target = Peer）', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: '清理与优化' }));
+    await screen.findAllByText('Swap 交换空间');
+    await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
+    await userEvent.click(await screen.findByRole('button', { name: '开启 2G Swap' }));
+    const confirm = await screen.findByRole('group', { name: '开启 2G Swap？' });
+    expect(hostOpsCalls('tune.swap')).toHaveLength(0);
+    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+    await userEvent.click(within(confirm).getByRole('button', { name: '开启 2G Swap' }));
+    await waitFor(() => expect(hostOpsCalls('tune.swap', 'peer-1')).toHaveLength(1));
+  });
+
+  it('SSH 公钥：添加后按 Peer target 刷新公钥列表', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
+    expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '添加公钥' }));
+    const field = await screen.findByLabelText('公钥');
+    await userEvent.type(field, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeer peer@pc');
+    const buttons = screen.getAllByRole('button', { name: '添加公钥' });
+    await userEvent.click(buttons[buttons.length - 1]!);
+    await waitFor(() => expect(hostOpsCalls('keys.add', 'peer-1')).toHaveLength(1));
+    await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(2));
+  });
+
+  it('无 root 权限时四段写按钮全部禁用并给出原因，读查询照常', async () => {
+    onboardPeer();
+    peerSnapshotRoot = false;
+    await openPeerOps();
+    expect(await screen.findByText('该主机没有管理员权限，仅可查看。')).toBeTruthy();
+
+    await screen.findAllByText('caddy.service');
+    const caddyRow = rowOf('caddy.service');
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+    const restart = await screen.findByRole('menuitem', { name: '重启' });
+    expect((restart as HTMLButtonElement).disabled).toBe(true);
+    expect(restart.getAttribute('title')).toBe('该主机没有管理员权限，仅可查看。');
+    // 再点一次「更多操作」收起菜单（Esc 会连同 Peer 抽屉一起关掉）
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+
+    await userEvent.click(screen.getByRole('button', { name: '清理与优化' }));
+    const enable2g = await screen.findByRole('button', { name: '开启 2G' });
+    expect((enable2g as HTMLButtonElement).disabled).toBe(true);
+    expect(enable2g.getAttribute('title')).toBe('该主机没有管理员权限，仅可查看。');
+
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    const add = await screen.findByRole('button', { name: '添加公钥' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('Hub 离线时写入口与刷新禁用并显示原因，不发起 host-ops 请求', async () => {
+    onboardPeer();
+    hubOffline = true;
+    await openPeerOps();
+    const banners = await screen.findAllByText('节点离线，暂时不能执行该操作');
+    expect(banners.length).toBeGreaterThan(0);
+    const refresh = screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    const add = screen.getByRole('button', { name: '添加公钥' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('title')).toBe('节点离线，暂时不能执行该操作');
+    expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(0);
   });
 });
 
@@ -1156,11 +1409,11 @@ describe('防火墙 nftables 一键安装与白名单模式（批次 2/3）', ()
     expect(screen.getByText('TCP/9000 · port-forward')).toBeTruthy();
 
     await userEvent.click(screen.getByLabelText(/关闭公网 SSH 22 端口/));
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('关闭节点 tyo-1 的公网 SSH 22 端口？')).toBeTruthy();
-    const confirmBtn = within(dialog).getByRole('button', { name: '确认应用并关闭公网 SSH' });
+    const confirmBtn = within(dialog).getByRole('button', { name: '确认生效并关闭公网 SSH' });
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
 
     const nameInput = within(dialog).getByLabelText('输入节点名 tyo-1 以确认关闭公网 SSH');
@@ -1168,6 +1421,8 @@ describe('防火墙 nftables 一键安装与白名单模式（批次 2/3）', ()
     // 未勾选 VNC 可用确认时仍禁用
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
 
+    // L3 强确认里同样带变更摘要（#06）
+    expect(within(dialog).getByText('访问模式：宽松放行（默认） → 仅开面板应用')).toBeTruthy();
     await userEvent.click(within(dialog).getByLabelText(/我已确认云厂商 VNC 控制台可用/));
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(false);
     await userEvent.click(confirmBtn);
@@ -1222,10 +1477,51 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
     expect(await screen.findByRole('button', { name: '4G' })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '4G' }));
     await userEvent.click(screen.getByRole('button', { name: '开启 4G Swap' }));
+    // 审计 02（P0）：抽屉内先 L2 确认（换内容不换壳，不叠 Dialog），确认前不提交任务
+    const confirm = await screen.findByRole('group', { name: '开启 4G Swap？' });
+    expect(lastCallTaskVerb).toBe('');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '开启 4G Swap' }));
 
     await waitFor(() => {
       expect(screen.getAllByText('已开启 · 4.0 GiB').length).toBeGreaterThan(0);
     });
+  });
+
+  it('Swap 抽屉「关闭」先在抽屉内确认，文案写明 OOM 风险、内存余量校验与恢复办法；取消不执行', async () => {
+    tuneSwapState = {
+      ...tuneSwapState,
+      active: true,
+      managed: true,
+      external: false,
+      totalBytes: 2 * 1024 * 1024 * 1024,
+      sources: ['/swapfile'],
+    };
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await screen.findAllByText('Swap 交换空间');
+    await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
+    const drawer = await screen.findByRole('dialog');
+    const dangerClose = () =>
+      within(drawer)
+        .getAllByRole('button', { name: '关闭' })
+        .find((button) => button.className.includes('danger'));
+    await waitFor(() => expect(dangerClose()).toBeTruthy());
+    await userEvent.click(dangerClose()!);
+
+    let confirm = await screen.findByRole('group', { name: '关闭并删除 Swap？' });
+    expect(within(confirm).getByText(/OOM/)).toBeTruthy();
+    expect(within(confirm).getByText(/校验可用内存余量/)).toBeTruthy();
+    expect(within(confirm).getByText(/随时重新开启/)).toBeTruthy();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '取消' }));
+    expect(lastCallTaskVerb).toBe('');
+
+    await userEvent.click(dangerClose()!);
+    confirm = await screen.findByRole('group', { name: '关闭并删除 Swap？' });
+    await userEvent.click(within(confirm).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(lastCallTaskVerb).toBe('tune.swap'));
+    await waitFor(() => expect(screen.getAllByText('未开启').length).toBeGreaterThan(0));
   });
 
   it('外部自带 Swap 隐藏操作按钮；内核不支持 BBR 时展示「内核不支持」并禁用开启', async () => {
@@ -1261,8 +1557,11 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
     await renderRoute('/hubs/tyo-1/ops');
     await userEvent.click(await screen.findByRole('button', { name: '优化' }));
 
-    expect(await screen.findByText('读取系统调优状态失败')).toBeTruthy();
+    // 统一走 HostOpsErrorBanner：中文标题，Agent 原文收进详情（#07）
+    expect(await screen.findByText('读取优化状态失败')).toBeTruthy();
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    expect(await screen.findByText(/读取系统调优状态失败/)).toBeTruthy();
   });
 
   it('journald 已设 100M 上限时按钮切为「清理归档」，支持 2 天归档轮转清理与释放反馈', async () => {
@@ -1409,5 +1708,181 @@ describe('保守白名单服务精简与进程中文说明（P1）', () => {
     await userEvent.click(goBtn);
 
     expect(await screen.findByRole('button', { name: '停用' })).toBeTruthy();
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * 审计 apps-ops P1（#03 #04 #05 #06 #08）：防火墙草稿、确认倒计时、应用确认与离线四态。
+ * ------------------------------------------------------------------------- */
+
+describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
+  it('#03 抽屉文案统一为草稿语义；非法端口在抽屉内逐字段红字，抽屉不关闭', async () => {
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    await screen.findByText('web');
+    await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).queryByText(/保存后会立即应用/)).toBeNull();
+    expect(within(drawer).getByText(/这里只修改草稿/)).toBeTruthy();
+
+    await userEvent.click(within(drawer).getByRole('button', { name: '添加规则' }));
+    const portInputs = within(drawer).getAllByLabelText('端口');
+    await userEvent.type(portInputs[portInputs.length - 1] as HTMLElement, '70000');
+    await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
+
+    // 错误在抽屉内：汇总 + 字段级红字（指明是「端口」）
+    expect(await within(drawer).findByText('有 1 处输入不正确，请按红字修改后再保存')).toBeTruthy();
+    expect(within(drawer).getByText('端口：端口格式不正确（示例：22 或 8000-8100）')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBe(drawer);
+
+    // 改正后字段红字消失，保存成功关闭抽屉
+    const fixed = within(drawer).getAllByLabelText('端口');
+    const last = fixed[fixed.length - 1] as HTMLInputElement;
+    await userEvent.clear(last);
+    expect(within(drawer).queryByText(/端口：端口格式不正确/)).toBeNull();
+    await userEvent.type(last, '8443');
+    await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('#04 草稿在切换分段后保留；apply 可重试失败点「重试」重新提交 apply 而不是覆盖草稿', async () => {
+    taskState = 'error';
+    taskErrorCode = 'E_BUSY';
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    await screen.findByText('web');
+    await saveDraftWithPort('8080');
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
+
+    // 切到服务分段再切回：回读只刷新只读部分，草稿仍在
+    await userEvent.click(screen.getByRole('button', { name: '服务' }));
+    await userEvent.click(screen.getByRole('button', { name: '防火墙' }));
+    await waitFor(() =>
+      expect(
+        requests.filter((item) => String(item.init?.body ?? '').includes('"verb":"fw.show"')).length,
+      ).toBeGreaterThan(1),
+    );
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
+    expect(screen.getAllByText('8080').length).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
+    await confirmFirewallApply();
+    expect(await screen.findByText('节点正在执行另一个写操作，请稍后重试。')).toBeTruthy();
+    const applyCalls = () =>
+      requests.filter((item) => item.url.endsWith('/apps/host-ops/call_task')).length;
+    const before = applyCalls();
+    taskState = 'done';
+    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText(/请在 \d+ 秒内确认连接/)).toBeTruthy();
+    expect(applyCalls()).toBe(before + 1);
+  });
+
+  it('#04 apply 冲突（E_CONFLICT）不给重试，提示先放弃修改', async () => {
+    taskState = 'error';
+    taskErrorCode = 'E_CONFLICT';
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    await screen.findByText('web');
+    await saveDraftWithPort('8090');
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
+    await confirmFirewallApply();
+    expect(
+      await screen.findByText('防火墙已被其他操作修改：请先「放弃修改」载入最新规则，再重新编辑'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  });
+
+  it('#05 倒计时以服务端 pending.secondsLeft 为准；过期确认给出「确认已超时，规则已回滚」并保留草稿', async () => {
+    fwPendingSecondsLeft = 12;
+    fwConfirmConflict = true;
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    await screen.findByText('web');
+    await saveDraftWithPort('8085');
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
+    await confirmFirewallApply();
+
+    const waiting = await screen.findByText(/请在 \d+ 秒内确认连接/);
+    const seconds = Number(/请在 (\d+) 秒/.exec(waiting.textContent ?? '')?.[1]);
+    expect(seconds).toBeLessThanOrEqual(12);
+    expect(seconds).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '确认连接' }));
+    expect(await screen.findByText('确认已超时，规则已回滚')).toBeTruthy();
+    // 没有落到通用的「操作与当前状态冲突」
+    expect(screen.queryByText('操作与当前状态冲突，请刷新后重试。')).toBeNull();
+    // 修改保留为草稿，可检查后重新应用
+    expect(screen.getByText('有未生效的规则修改')).toBeTruthy();
+  });
+
+  it('#05 倒计时归零后先回读主机状态，核实无 pending 才显示「已自动回滚」', async () => {
+    fwPendingSecondsLeft = 2;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    try {
+      await renderRoute('/hubs/tyo-1/ops');
+      await user.click(await screen.findByRole('button', { name: '防火墙' }));
+      await screen.findByText('web');
+      await saveDraftWithPort('8086', user);
+      await user.click(await screen.findByRole('button', { name: '立即生效' }));
+      await confirmFirewallApply(user);
+      expect(await screen.findByText(/请在 [12] 秒内确认连接/)).toBeTruthy();
+
+      const showCalls = () =>
+        requests.filter((item) => String(item.init?.body ?? '').includes('"verb":"fw.show"')).length;
+      const before = showCalls();
+      fwPendingActive = false; // 服务端已回滚
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await screen.findByText('未在 60 秒内确认，已自动回滚')).toBeTruthy();
+      expect(showCalls()).toBeGreaterThan(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#06 应用前 L2 确认展示变更摘要；切到「仅开面板应用」时列出将被拦截的监听端口', async () => {
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    await screen.findByText('web');
+    await userEvent.click(screen.getByRole('button', { name: '仅开面板应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('将防火墙变更下发到 tyo-1？')).toBeTruthy();
+    expect(within(dialog).getByText('访问模式：宽松放行（默认） → 仅开面板应用')).toBeTruthy();
+    expect(within(dialog).getByText('规则：无变化')).toBeTruthy();
+    expect(within(dialog).getByText('以下 TCP 监听端口未在面板登记，切换后将被拦截')).toBeTruthy();
+    // sing-box 8388 未登记 → 列出；SSH 22、面板应用 443、回环 2019、Agent 入口 8880 不列
+    expect(within(dialog).getByText('TCP/8388 · sing-box')).toBeTruthy();
+    expect(within(dialog).queryByText(/TCP\/22\b/)).toBeNull();
+    expect(within(dialog).queryByText(/TCP\/443\b/)).toBeNull();
+    expect(within(dialog).queryByText(/TCP\/2019\b/)).toBeNull();
+    expect(within(dialog).queryByText(/TCP\/8880\b/)).toBeNull();
+
+    // 取消则不下发
+    await userEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(requests.some((item) => item.url.endsWith('/apps/host-ops/call_task'))).toBe(false);
+  });
+});
+
+describe('离线四态（审计 apps-ops #08 / render #3）', () => {
+  it('离线且无缓存：服务表显示「节点离线，无法读取…」+ 重试连接，而不是永久骨架', async () => {
+    overviewOffline = true;
+    await renderRoute('/hubs/tyo-1/ops');
+    expect(await screen.findByText('节点离线，无法读取服务')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '重试连接' }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/以下为缓存状态/)).toBeNull();
+    // 不调用 host-ops 读接口
+    expect(requests.some((item) => item.url.endsWith('/apps/host-ops/call'))).toBe(false);
+  });
+
+  it('离线且无缓存：防火墙分段不展示默认「宽松放行 / 没有规则」假状态', async () => {
+    overviewOffline = true;
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
+    expect(await screen.findByText('节点离线，无法读取防火墙')).toBeTruthy();
+    expect(screen.queryByText('还没有本系统管理的规则')).toBeNull();
+    expect(screen.queryByRole('button', { name: '仅开面板应用' })).toBeNull();
   });
 });

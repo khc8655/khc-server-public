@@ -1,5 +1,6 @@
 import { apiErrorSchema } from '@khc/contracts';
 import { assertHubWriteAllowed } from './writeGuard';
+import { isSessionExpiredResponse, notifySessionExpired } from './session';
 
 export class ApiError extends Error {
   constructor(
@@ -49,6 +50,8 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   if (!res.ok) {
     const parsed = apiErrorSchema.safeParse(data);
+    const code = parsed.success ? parsed.data.error.code : 'http_error';
+    if (isSessionExpiredResponse(path, res.status, code)) notifySessionExpired();
     if (parsed.success) {
       const rawDetails = (data as { error?: { details?: unknown } } | null)?.error?.details;
       const details =

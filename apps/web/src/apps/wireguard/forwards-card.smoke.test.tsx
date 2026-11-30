@@ -295,7 +295,7 @@ describe('网络页 · 端口转发卡', () => {
     expect((await screen.findAllByText('生效')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('失败')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('停用')).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText('待应用')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('待生效')).length).toBeGreaterThan(0);
   });
 
   it('缺 socat：中性说明 + 安装入口，不是告警横幅', async () => {
@@ -339,7 +339,7 @@ describe('网络页 · 端口转发卡', () => {
     await userEvent.click(within(drawer).getByRole('button', { name: '保存并生效' }));
 
     const dialogs = await screen.findAllByRole('dialog');
-    const confirm = dialogs.find((dialog) => dialog.textContent?.includes('应用转发配置？'));
+    const confirm = dialogs.find((dialog) => dialog.textContent?.includes('下发转发配置？'));
     if (!confirm) throw new Error('missing apply confirm');
     await userEvent.click(within(confirm).getByRole('button', { name: '保存并生效' }));
 
@@ -407,7 +407,7 @@ describe('网络页 · 端口转发卡', () => {
     await userEvent.click((await screen.findAllByRole('button', { name: '保存并生效' }))[0] as HTMLElement);
 
     const dialogs = await screen.findAllByRole('dialog');
-    const confirm = dialogs.find((dialog) => dialog.textContent?.includes('应用转发配置？'));
+    const confirm = dialogs.find((dialog) => dialog.textContent?.includes('下发转发配置？'));
     if (!confirm) throw new Error('missing apply confirm');
     await userEvent.click(within(confirm).getByRole('button', { name: '保存并生效' }));
 

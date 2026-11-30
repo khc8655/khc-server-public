@@ -41,6 +41,20 @@ describe('Hub 单控制面通道状态派生', () => {
     expect(channels.readSource).toBe('forward');
   });
 
+  it('S-03：从未上线且非鉴权错误 → not-installed；有上线记录或鉴权失败仍为 offline', () => {
+    const live = { status: 'fallback' as const, snapshot: null, error: null, mode: 'forward' as const };
+    const fresh = deriveHubChannels({ controlReachable: false, controlError: 'Hub 不可达', live, lastSeenAt: null });
+    expect(fresh.presence).toBe('not-installed');
+    expect(fresh.canApply).toBe(false);
+    expect(fresh.canSave).toBe(true);
+    expect(deriveHubChannels({ controlReachable: false, live, lastSeenAt: 1_700_000_000 }).presence).toBe('offline');
+    expect(
+      deriveHubChannels({ controlReachable: false, controlError: '鉴权失败', live, lastSeenAt: null }).presence,
+    ).toBe('offline');
+    // lastSeenAt 未知时不推断
+    expect(deriveHubChannels({ controlReachable: false, live }).presence).toBe('offline');
+  });
+
   it('探测中保持 unknown，不提前宣称在线', () => {
     const channels = deriveHubChannels({
       controlReachable: null,

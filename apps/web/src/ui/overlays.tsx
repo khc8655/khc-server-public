@@ -13,11 +13,16 @@ import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
 import { Button, Icon, type ButtonVariant, type ControlSize } from './primitives';
 import { zh } from '../i18n/zh';
+import { isTopLayer, useOverlayLayer } from './overlayStack';
 
 /* ------------------------------------------------------------- FocusTrap */
 
 /** 浮层公共行为（ui-spec §6.3）：Tab 在容器内循环，关闭后焦点归还触发元素。 */
-function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, open: boolean) {
+function useFocusTrap<T extends HTMLElement>(
+  containerRef: RefObject<T | null>,
+  open: boolean,
+  layer: { current: number },
+) {
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -30,6 +35,8 @@ function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, 
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
+      // 叠了多层时只有栈顶浮层接管 Tab（DS-03）。
+      if (!isTopLayer(layer.current)) return;
       const container = containerRef.current;
       if (!container) return;
       const focusables = container.querySelectorAll<HTMLElement>(
@@ -52,7 +59,7 @@ function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, 
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [containerRef, open]);
+  }, [containerRef, open, layer]);
 }
 
 
@@ -66,16 +73,15 @@ export interface DrawerProps {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  size?: 'default' | 'wide';
 }
 
 /** 右侧抽屉：宽 480（手机全屏）；脏状态关闭时先确认（ui-spec §4.21 / §5.3）。 */
-export function Drawer({ open, title, context, dirty = false, onClose, children, footer }: DrawerProps) {
+export function Drawer({ open, title, context, dirty = false, onClose, children, footer, size = 'default' }: DrawerProps) {
   const [dirtyNotice, setDirtyNotice] = useState(false);
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
-
-  useFocusTrap(panelRef, open);
 
   const requestClose = useCallback(() => {
     if (dirty) {
@@ -85,20 +91,16 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
     }
     onClose();
   }, [dirty, onClose]);
-  const requestCloseRef = useRef(requestClose);
-  requestCloseRef.current = requestClose;
+  // Esc 只关栈顶浮层（DS-03）：抽屉里开着菜单/对话框时，Esc 先关它们。
+  const layer = useOverlayLayer(open, requestClose);
+  useFocusTrap(panelRef, open, layer);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestCloseRef.current();
-    };
-    window.addEventListener('keydown', onKey);
     const first = bodyRef.current?.querySelector<HTMLElement>(
       'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
     );
     first?.focus();
-    return () => window.removeEventListener('keydown', onKey);
     // 只在 open 变 true 时聚焦首个输入；父组件重渲染不能把焦点抢回顶部。
   }, [open]);
 
@@ -107,7 +109,7 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
   return createPortal(
     <>
       <div className="ui-scrim" onClick={requestClose} aria-hidden="true" />
-      <aside className="ui-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
+      <aside className="ui-drawer" data-size={size} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
         <header className="ui-drawer-h">
           <div className="ui-drawer-title-wrap">
             <h2 className="ui-drawer-title" id={titleId}>
@@ -166,22 +168,15 @@ export function Dialog({ open, title, children, footer, onClose, labelledBy }: D
   const titleId = useId();
   const ref = useRef<HTMLDivElement | null>(null);
 
-  useFocusTrap(ref, open);
-
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const layer = useOverlayLayer(open, onClose);
+  useFocusTrap(ref, open, layer);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current();
-    };
-    window.addEventListener('keydown', onKey);
     const focusTarget =
       ref.current?.querySelector<HTMLElement>('[data-autofocus]') ??
       ref.current?.querySelector<HTMLElement>('input, button');
     focusTarget?.focus();
-    return () => window.removeEventListener('keydown', onKey);
     // 只在 open 变 true 时聚焦；避免父组件每次渲染重置光标。
   }, [open]);
 
@@ -378,17 +373,10 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
     };
   }, [open, anchor, align]);
 
-  useEffect(() => {
-    if (!open || !anchor) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        anchor.focus();
-        onCloseRef.current();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, anchor]);
+  useOverlayLayer(open && Boolean(anchor), () => {
+    anchor?.focus();
+    onCloseRef.current();
+  });
 
   if (!open || !anchor) return null;
 

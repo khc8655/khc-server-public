@@ -271,8 +271,12 @@ export default function AppPage() {
       <Tabs items={tabs} active={tab} onChange={setTab} />
 
       {tab === 'config' ? (
-        <Card title={zh.apps.configTitle}>
-          {configQuery.isLoading ? (
+        // Tab 已叫「配置」，卡片不再重复标题（render.md #1）；拿到配置并回填 form 前不渲染表单，
+        // 避免首帧 `{}` 被当成真实配置展示或保存。
+        <Card>
+          {configQuery.isError && !initialized ? (
+            <p className="ui-text-caption">{zh.apps.loadError}</p>
+          ) : configQuery.isLoading || !initialized ? (
             <Stack gap={3}>
               <Skeleton height={32} />
               <Skeleton height={32} />

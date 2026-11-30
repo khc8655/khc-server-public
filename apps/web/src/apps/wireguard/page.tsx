@@ -51,7 +51,7 @@ import {
 } from '../../data/peerNetwork';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { paths } from '../../registry/routes';
-import { AdvancedSection, ConfirmAction } from '../../patterns';
+import { AdvancedSection, ConfirmAction, InlineConfirm } from '../../patterns';
 import {
   Banner,
   Button,
@@ -60,6 +60,7 @@ import {
   Tabs,
   Drawer,
   Field,
+  InlineError,
   KeyValue,
   Link,
   NumberInput,
@@ -80,6 +81,7 @@ import {
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime, formatRelativeTime, shortFingerprint } from '../../i18n/format';
+import { toErrorText } from '../../i18n/errors';
 import { PeerOpsPanel } from '../host-ops/PeerOpsPanel';
 import { installTaskText } from '../installTaskText';
 import { ForwardsCard } from './ForwardsCard';
@@ -95,9 +97,7 @@ const EXT_IFACE_RE = /^[A-Za-z0-9_.:-]{1,32}$/;
 const ENDPOINT_RE = /^(\[[0-9A-Fa-f:.%]+\]|[A-Za-z0-9_.-]+):\d{1,5}$/;
 
 function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error && error.message) return error.message;
-  return fallback;
+  return toErrorText(error, fallback);
 }
 
 function primaryPeerIp(peer: { allowedIps: string[] }): string {
@@ -332,6 +332,8 @@ export default function WireGuardPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）：不自动消失，下次操作或手动关闭时清除
+  const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { drawer?: string };
 
   const hubQuery = useQuery(hubQueryOptions(hubId));
@@ -460,6 +462,7 @@ export default function WireGuardPage() {
 
   const submitInstall = async () => {
     setInstallConfirm(false);
+    setActionError(null);
     setInstallBusy(true);
     try {
       const envelope = await runWireGuardAction(hubId, 'install');
@@ -472,7 +475,7 @@ export default function WireGuardPage() {
       }
       toast.show({ message: zh.wireguard.installSubmitted });
     } catch (error) {
-      toast.show({ message: errorMessage(error, zh.wireguard.installFailed) });
+      setActionError(errorMessage(error, zh.wireguard.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -488,7 +491,7 @@ export default function WireGuardPage() {
         await Promise.all([invalidateConfig(), invalidateState()]);
       }
     } catch (error) {
-      toast.show({ message: errorMessage(error, zh.wireguard.installFailed) });
+      setActionError(errorMessage(error, zh.wireguard.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -624,7 +627,7 @@ export default function WireGuardPage() {
           const app = await fetchAppConfig(hubId, CADDY_SITE_APP);
           caddyConfig = normalizeCaddyConfig((app?.config ?? {}) as Record<string, unknown>);
         } catch {
-          toast.show({ message: zh.wireguard.syncSitesReadFailed });
+          setActionError(zh.wireguard.syncSitesReadFailed);
         }
         const impacts = caddyConfig ? findSitesImpactedByPeer(caddyConfig, existing) : [];
         if (caddyConfig && impacts.length > 0) {
@@ -699,16 +702,14 @@ export default function WireGuardPage() {
           });
         }
         if (result.skipped.length > 0) {
-          toast.show({
-            message: fmt(zh.wireguard.syncSitesSkipped, { count: result.skipped.length }),
-          });
+          setActionError(fmt(zh.wireguard.syncSitesSkipped, { count: result.skipped.length }));
         }
       } catch (error) {
-        toast.show({
-          message: fmt(zh.wireguard.syncSitesFailed, {
+        setActionError(
+          fmt(zh.wireguard.syncSitesFailed, {
             error: errorMessage(error, zh.wireguard.applyFailed),
           }),
-        });
+        );
       }
     }
     // 两个写请求（Peer 配置、受影响站点上游）都发出后再统一重拉配置：
@@ -1159,7 +1160,7 @@ export default function WireGuardPage() {
   const handlePageAction = (ref: ActionRef) => {
     if (caddyMode) return;
     if (!channels.canApply) {
-      toast.show({ message: zh.channels.controlUnavailableDesc });
+      setActionError(zh.channels.controlUnavailableDesc);
       return;
     }
     if (ref.id === 'peer.create') {
@@ -1261,17 +1262,7 @@ export default function WireGuardPage() {
       priority: 0,
     });
   }
-  // 只有「明确离线」才提示节点不可达；探测中/请求失败属于未确认，交给按钮的
-  // writeDisabledReason 提示「暂时无法确认节点连接」，避免误报离线。
-  if (nodeOffline) {
-    banners.push({
-      key: 'offline',
-      tone: 'danger',
-      title: zh.wireguard.offlineTitle,
-      description: runtime?.error ?? zh.wireguard.offlineDesc,
-      priority: 1,
-    });
-  }
+  // S-05：离线横幅只由外壳 HubReadOnlyNotice 渲染一条（原始错误折进详情），页面不再重复。
   if (!hidePeers) {
     for (const rotation of rotations) {
       if (rotation.state === 'finalized') continue; // 等待下一次 apply 自动清理，无需提示
@@ -1332,7 +1323,8 @@ export default function WireGuardPage() {
         priority: rotation.state === 'cutover' ? 2 : 3,
       });
     }
-    if (adapterMissing || appsQuery.error) {
+    // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」。
+    if (channels.presence === 'managed-online' && (adapterMissing || appsQuery.error)) {
       banners.push({
         key: 'adapter',
         tone: 'warn',
@@ -1444,6 +1436,8 @@ export default function WireGuardPage() {
         actionsDisabledReason={zh.channels.controlUnavailableDesc}
         onAction={handlePageAction}
       />
+
+      {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
 
       {!hidePeers && configQuery.error ? (
         <Banner
@@ -1787,8 +1781,9 @@ function PeerDrawer({
   const showTabs = form.mode === 'edit' && Boolean(peer);
   return (
     <Drawer
+      size={tab === 'ops' ? 'wide' : 'default'}
       open
-      title={form.mode === 'create' ? zh.wireguard.addTitle : zh.wireguard.editTitle}
+      title={form.mode === 'create' ? zh.wireguard.addTitle : (peer?.name ?? zh.wireguard.editTitle)}
       context={fmt(zh.wireguard.peerContext, { hub: hubName })}
       dirty={dirty}
       onClose={onClose}
@@ -1896,19 +1891,17 @@ function PeerDrawer({
                     <p className="ui-field-help">{zh.wireguard.network.noOtherPeers}</p>
                   ) : (
                     peerOptions.map((option) => (
-                      <label key={option.value} className="ui-check-item">
-                        <input
-                          type="checkbox"
-                          checked={form.reachPeers.includes(option.value)}
-                          onChange={(event) => {
-                            const next = event.target.checked
-                              ? [...form.reachPeers, option.value]
-                              : form.reachPeers.filter((item) => item !== option.value);
-                            onChange({ reachPeers: next });
-                          }}
-                        />
-                        <span>{option.label}</span>
-                      </label>
+                      <Checkbox
+                        key={option.value}
+                        checked={form.reachPeers.includes(option.value)}
+                        label={option.label}
+                        onChange={(checked) => {
+                          const next = checked
+                            ? [...form.reachPeers, option.value]
+                            : form.reachPeers.filter((item) => item !== option.value);
+                          onChange({ reachPeers: next });
+                        }}
+                      />
                     ))
                   )}
                 </div>
@@ -1941,7 +1934,45 @@ function PeerDrawer({
               />
             </Field>
             {form.egress === 'all' ? (
-              <Banner tone="danger" title={zh.wireguard.network.egressAllBanner} />
+              <Banner
+                tone="danger"
+                title={zh.wireguard.network.egressAllBanner}
+                description={zh.wireguard.network.egressAllBannerDesc}
+              />
+            ) : null}
+            {/*
+              「全部流量走 Hub」二次确认（U3）：抽屉内行内确认，不再叠 Dialog（§8.3 / §8.11）。
+              必须勾选「我已了解」才能继续；取消退回安全值。
+            */}
+            {egressWarning ? (
+              <InlineConfirm
+                title={zh.wireguard.network.egressWarnTitle}
+                body={[
+                  zh.wireguard.network.egressWarnBody1,
+                  zh.wireguard.network.egressWarnBody2,
+                  zh.wireguard.network.egressWarnBody3,
+                  zh.wireguard.network.egressWarnBody4,
+                ]}
+                confirmLabel={zh.wireguard.network.egressWarnConfirm}
+                cancelLabel={zh.wireguard.network.egressWarnCancel}
+                confirmDisabled={!riskAcknowledged}
+                onCancel={() => {
+                  onChange({ egress: 'internal' });
+                  setEgressWarning(false);
+                  setRiskAcknowledged(false);
+                }}
+                onConfirm={() => {
+                  if (!riskAcknowledged) return;
+                  setEgressWarning(false);
+                  setRiskAcknowledged(false);
+                }}
+              >
+                <Checkbox
+                  checked={riskAcknowledged}
+                  onChange={setRiskAcknowledged}
+                  label={zh.wireguard.network.egressWarnAck}
+                />
+              </InlineConfirm>
             ) : null}
 
             <AdvancedSection title={zh.common.advancedSection}>
@@ -2000,49 +2031,6 @@ function PeerDrawer({
           </>
         )}
       </Stack>
-
-      {/*
-        「全部流量走 Hub」的二次确认（U3）。这是唯一会让 VM 当场失联的选项，
-        所以必须勾选才能继续 —— 单纯一个「确定」按钮不够，用户会习惯性点过去。
-        风险文案用确定语气（实测确认「会断开」，不是「可能」）。
-      */}
-      {egressWarning ? (
-        <ConfirmAction
-          open
-          action={action('wg.apply')}
-          title={zh.wireguard.network.egressWarnTitle}
-          body={[
-            zh.wireguard.network.egressWarnBody1,
-            zh.wireguard.network.egressWarnBody2,
-            zh.wireguard.network.egressWarnBody3,
-            zh.wireguard.network.egressWarnBody4,
-          ].join('\n')}
-          confirmLabel={zh.wireguard.network.egressWarnConfirm}
-          confirmDisabled={!riskAcknowledged}
-          targetName={form.name}
-          onCancel={() => {
-            // 取消就退回安全值，避免用户点了确认框外又留着危险配置
-            onChange({ egress: 'internal' });
-            setEgressWarning(false);
-            setRiskAcknowledged(false);
-          }}
-          onConfirm={async () => {
-            if (!riskAcknowledged) return;
-            setEgressWarning(false);
-            setRiskAcknowledged(false);
-          }}
-        >
-          {/* 勾选确认：没勾就点不动「仍然保存」，逼用户真的读一遍风险 */}
-          <label className="ui-check-item">
-            <input
-              type="checkbox"
-              checked={riskAcknowledged}
-              onChange={(event) => setRiskAcknowledged(event.target.checked)}
-            />
-            <span>{zh.wireguard.network.egressWarnAck}</span>
-          </label>
-        </ConfirmAction>
-      ) : null}
     </Drawer>
   );
 }

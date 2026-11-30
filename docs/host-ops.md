@@ -1,6 +1,6 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-11-26 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2026-11-30 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
@@ -17,7 +17,8 @@
   - `cron.set` 可写任意 crontab 行 → 带外升级为任意命令执行；
   - `fw.apply` 可改动 Peer 防火墙（`E_LOCKOUT` 护栏与 60s 回滚只防误锁死，拦不住故意放行）。
 - **本设计的真实价值**：无守护进程、无交互式 shell、动作全审计、脚本与公钥不可被 Hub 远程覆盖——攻击成本与留痕显著高于 B1（免安装 SSH = 完整 shell）；**不是**把"Hub 失陷"降为无害。
-- **待办（本批不实现，仅列档）**：`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件（Hub 不可远程覆盖）作为接入前置条件；等主人拍板后另行实施。
+- **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。`cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 仍只限 Hub `self`（见 §4.3）。
+- 原「`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件」待办**撤销**（2026-11-30），不再实施。
 
 ## 1. 背景与需求
 
@@ -27,7 +28,7 @@
 |---|---|---|
 | R1 | 查看系统配置与状态（CPU/内存/磁盘/网络/服务/Top 20 进程） | Hub（已实现，实时）、Peer（本设计，按需） |
 | R2 | 查看进程（只读；不提供远程结束） | Hub、Peer |
-| R3 | 修改防火墙端口策略 | Hub、Peer |
+| R3 | 修改防火墙端口策略 | Hub（Peer 不提供，见 §4.3） |
 | R4 | 管理 SSH 公钥 | Hub、Peer |
 
 非目标：Web Shell、任意命令执行、持续监控/告警、Peer 守护进程、批量下发到多台主机。
@@ -114,7 +115,7 @@ sudoers：`<ssh-user> ALL=(root) NOPASSWD: /usr/local/sbin/khc-host`。
 
 `user` 默认 `root`；仅允许 `/etc/passwd` 中存在且有家目录的用户。
 
-Peer 放行 `PUBLIC_VERBS` 中除 `WRITE_VERBS` 外的全部只读动词（含 `logs.errors`）与 `svc.restart`；其余写动词在 `target != self` 时返回 `E_PEER_FORBIDDEN`。
+Peer 放行 `PUBLIC_VERBS` 中除 `WRITE_VERBS` 外的全部只读动词（含 `logs.errors`）与 `PEER_SAFE_WRITE_VERBS`（见 §4.3）；其余写动词在 `target != self` 时返回 `E_PEER_FORBIDDEN`。
 
 ### 4.1 进程只读
 
@@ -137,6 +138,25 @@ Peer 放行 `PUBLIC_VERBS` 中除 `WRITE_VERBS` 外的全部只读动词（含 `
 - **拒绝 `@reboot` / `@daily` 等快捷表达式**（开机自启请用 systemd / `svc.*`）；
 - 拒绝 shell 分隔符 `;`、`&&`、`||`、`|`、反引号、`$(`，避免一行注入多条命令；
 - 最多 100 行、单行 ≤512 字符、不允许控制字符。
+
+
+### 4.3 Peer 能力矩阵（2026-11-30 主人定，Agent 0.13.0 / host-ops 适配器 1.3.0）
+
+Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化 / SSH 公钥」四段，复用 Hub 运维页组件（`target = <peerId>`）。顶部只有一个「刷新」（重拉状态并失效该 Peer 的全部 host-ops 查询）；打开标签只自动拉一次状态。
+
+| 能力 | Peer | 动词 | 说明 |
+|---|---|---|---|
+| 状态（CPU/内存/磁盘/服务/运行时长） | 只读 | `snapshot` | 状态带；内存 → 进程段，磁盘 → 清理与优化，服务 → 服务段 |
+| 进程 | 只读 | `snapshot{processes,sort:"mem",limit:10}` | 只看内存占用前 10；点行看详情（名称、PID、用户、CPU、内存、启动时间、完整命令）；不提供结束进程 |
+| 服务 | 看日志 + 重启 | `svc.list` / `svc.logs` / `logs.errors` / `svc.restart` | 无精简、停用/启用、清除失败状态 |
+| 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |
+| 优化 | 写 | `tune.swap` / `tune.bbr` | Swap 开启/关闭走 L2 确认（关闭前 Peer 脚本侧校验可用内存余量，不足 `E_CONFLICT`）；`call_task` 经 SSH 时沿用长任务超时（`tune.swap` 900s，其余 180s） |
+| SSH 公钥 | 增删 | `keys.list` / `keys.add` / `keys.remove` | Hub 运维公钥受保护；风险见 §0.1 |
+| 脚本版本 | 只读 + 过旧提示 | `snapshot`（`v`） | 过旧时给更新命令，写按钮禁用 |
+| 防火墙 / 定时任务 / 服务精简 | 不提供 | — | Agent 返回 `E_PEER_FORBIDDEN` |
+
+- 写按钮禁用并显示原因：节点离线 / 控制面只读 → 无 root（`E_NO_PRIV`）→ 脚本过旧。
+- 二级内容（日志、进程详情、添加公钥、Swap）在 Peer 抽屉上叠一层 Drawer；L2 确认在抽屉内原地展开，不再叠 Dialog（ui-guidelines §8.3）。
 
 ## 5. 防火墙（nftables）
 
@@ -184,7 +204,7 @@ Hub 本机（`target=self`）同样走这套流程，确认动作由 Worker 再�
 agent/adapters/host_ops.py            适配器：配置渲染、SSH 调用、动作
 agent/adapters/host_ops/khc_host.py   脚本动词实现（与 ops.py 一起打包成单文件 khc-host）
 agent/tests/test_host_ops.py          假 SSH runner + fixture /proc
-apps/web/src/pages/hostops/          VM 卡片动作 + Peer「运维」Tab + 三个抽屉（不新增路由）
+apps/web/src/apps/host-ops/          Hub 运维页分段组件 + Peer「运维」Tab（PeerOpsPanel，复用同一组分段，不新增路由）
 ```
 
 验收：`git diff --stat` 不出现 `apps/api/`、`migrations/`、`packages/contracts/`、`agent/khc/`。若前端需要类型，在 `apps/web/src/apps/host-ops/` 内本地定义 zod，`status` 复用已有 `agentOpsSchema`。
@@ -244,8 +264,9 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 | `E_CONFLICT` | 防火墙已被他处修改 | 刷新后重试 |
 | `E_UNSUPPORTED` | 无 nft | 防火墙功能不可用 |
 | `E_COMMAND_TOO_LONG` | 接入命令超过单参数上限 | 升级 Hub 的 Agent 后重新生成 |
+| `E_PEER_FORBIDDEN` | Peer 目标调用了仅限 Hub `self` 的动词（防火墙、定时任务、服务精简、清除失败状态等） | 说明该操作仅限 Hub 本机；Peer 面板本就不提供入口（§4.3） |
 
-`fw.apply` 可能超过 6 秒：走既有 `call_task`（mode=task），UI 轮询任务结果（见 `docs/host-ops-async.md`）。
+`fw.apply` 与 `tune.swap` / `tune.journal-vacuum` / `tune.apt-clean` 可能超过 6 秒：走既有 `call_task`（mode=task），UI 轮询任务结果（见 `docs/host-ops-async.md`）。
 
 ## 9. 首次接入流程（每台 Peer 一次）
 

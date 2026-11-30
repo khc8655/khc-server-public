@@ -5,6 +5,7 @@
  * 节点栏只展示三态：在线 / 离线 / 探测中。
  */
 import type { HubChannels } from '../../data/channels';
+import { zh } from '../../i18n/zh';
 
 export type ConnectionTone = 'ok' | 'warn' | 'neutral' | 'danger';
 
@@ -12,8 +13,8 @@ export interface ConnectionState {
   /** 指示上的短文案 */
   label: string;
   tone: ConnectionTone;
-  /** 三态归类：在线 / 离线 / 未确认 */
-  kind: 'online' | 'offline' | 'unknown';
+  /** 归类：在线 / 离线 / 未安装 Agent（中性）/ 未确认 */
+  kind: 'online' | 'offline' | 'not-installed' | 'unknown';
 }
 
 export interface ChannelRow {
@@ -31,6 +32,9 @@ export function connectionState(
 ): ConnectionState {
   if (channels.presence === 'offline') {
     return { label: '离线', tone: 'danger', kind: 'offline' };
+  }
+  if (channels.presence === 'not-installed') {
+    return { label: zh.status.notInstalled, tone: 'neutral', kind: 'not-installed' };
   }
   if (channels.presence === 'managed-online') {
     return { label: '在线', tone: 'ok', kind: 'online' };

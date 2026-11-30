@@ -3,23 +3,18 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../data/client';
 import { login } from '../data/auth';
-import { LoginShell } from '../ui';
+import { Banner, LoginShell, Stack } from '../ui';
+import { safeRedirectTarget } from '../data/session';
 import { zh } from '../i18n/zh';
 import { LoginForm } from './login/LoginForm';
 
 export default function LoginPage() {
   const router = useRouter();
-  const search = useSearch({ strict: false }) as { redirect?: string };
+  const search = useSearch({ strict: false }) as { redirect?: string; expired?: boolean };
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
-  const safeRedirect =
-    typeof search.redirect === 'string' &&
-    search.redirect.startsWith('/') &&
-    !search.redirect.startsWith('//') &&
-    !search.redirect.startsWith('/login')
-      ? search.redirect
-      : '/';
+  const safeRedirect = safeRedirectTarget(search.redirect) ?? '/';
 
   const mutation = useMutation({
     mutationFn: login,
@@ -34,14 +29,19 @@ export default function LoginPage() {
 
   return (
     <LoginShell brand={zh.app.name} title={zh.login.title} subtitle={zh.login.subtitle}>
-      <LoginForm
-        onSubmit={(password) => {
-          setError(null);
-          mutation.mutate(password);
-        }}
-        pending={mutation.isPending}
-        error={error}
-      />
+      <Stack gap={4}>
+        {search.expired ? (
+          <Banner tone="warn" title={zh.errors.sessionTitle} description={zh.login.expiredHint} />
+        ) : null}
+        <LoginForm
+          onSubmit={(password) => {
+            setError(null);
+            mutation.mutate(password);
+          }}
+          pending={mutation.isPending}
+          error={error}
+        />
+      </Stack>
     </LoginShell>
   );
 }

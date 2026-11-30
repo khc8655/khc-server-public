@@ -3,6 +3,12 @@
  * + 远程升级（发布清单 → POST /agent/upgrade，Agent 拉取式自重启，替换升级命令）。
  */
 import { useEffect, useState } from 'react';
+import {
+  dispatchCooldownSeconds,
+  readAgentDispatch,
+  writeAgentDispatch,
+  type AgentDispatch,
+} from './agentDispatch';
 import { useQuery } from '@tanstack/react-query';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import {
@@ -59,8 +65,16 @@ export function AgentCard({
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeConfirm, setUpgradeConfirm] = useState(false);
   const [rollbackConfirm, setRollbackConfirm] = useState(false);
-  const [dispatched, setDispatched] = useState(false);
+  // 已下发的升级/回滚（#10）：按 hubId 存 sessionStorage，切页回来仍保持节流与提示。
+  const [dispatched, setDispatchedState] = useState<AgentDispatch | null>(() => readAgentDispatch(hubId));
+  const [now, setNow] = useState(() => Date.now());
+  const [recheckCount, setRecheckCount] = useState(0);
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const setDispatched = (next: AgentDispatch | null) => {
+    writeAgentDispatch(hubId, next);
+    setDispatchedState(next);
+    setRecheckCount(0);
+  };
   const agent = stateQuery.data?.state?.agent;
   const version = agent?.version ?? null;
   const releases = releasesQuery.data ?? null;
@@ -72,9 +86,33 @@ export function AgentCard({
   const newerRelease = latestNewerAgentRelease(releases, version);
   // ADR-0019：清单第 2 条是上一版；仅当节点正跑最新版时才提供回滚入口。
   const previous = rollbackTarget(releases, version);
+  const cooldownSeconds = dispatchCooldownSeconds(dispatched, now);
+  const dispatchDone = Boolean(dispatched && version && dispatched.target === version);
+
+  // 冷却倒计时：只在 60 秒节流窗口内每秒刷新一次显示。
+  useEffect(() => {
+    if (!dispatched || cooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [dispatched, cooldownSeconds]);
+
+  // 下发后约 60 秒、120 秒各自动复查一次版本（Agent 自重启需要时间）；到达目标版本后不再复查。
+  useEffect(() => {
+    if (!dispatched || dispatchDone) return;
+    const timers = [60_000, 120_000].map((offset, index) => {
+      const delay = Math.max(0, dispatched.at + offset - Date.now());
+      return window.setTimeout(() => {
+        void refreshRuntime({ force: true }).finally(() =>
+          setRecheckCount((count) => Math.max(count, index + 1)),
+        );
+      }, delay);
+    });
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatched, dispatchDone]);
 
   const confirmRemoteUpgrade = async () => {
-    if (!latest) return;
+    if (!latest || !newerRelease || dispatchCooldownSeconds(dispatched, Date.now()) > 0) return;
     try {
       await upgradeAgentRemote(hubId, { packageUrl: latest.url, sha256: latest.sha256 });
     } catch (error) {
@@ -89,12 +127,13 @@ export function AgentCard({
     }
     setUpgradeOpen(false);
     setUpgradeError(null);
-    setDispatched(true);
+    setNow(Date.now());
+    setDispatched({ kind: 'upgrade', target: latest.version, at: Date.now() });
     toast.show({ message: zh.agent.remoteUpgradeDispatched });
   };
 
   const confirmRollback = async () => {
-    if (!previous) return;
+    if (!previous || dispatchCooldownSeconds(dispatched, Date.now()) > 0) return;
     try {
       await upgradeAgentRemote(hubId, { packageUrl: previous.url, sha256: previous.sha256 });
     } catch (error) {
@@ -108,7 +147,8 @@ export function AgentCard({
       throw error;
     }
     setUpgradeError(null);
-    setDispatched(true);
+    setNow(Date.now());
+    setDispatched({ kind: 'rollback', target: previous.version, at: Date.now() });
     toast.show({ message: zh.agent.rollbackDispatched });
   };
 
@@ -124,7 +164,7 @@ export function AgentCard({
         action={
           agent ? (
             <Row gap={2} wrap>
-              <Badge tone="ok" label={version ? `v${version}` : zh.agent.notReported} />
+              <Badge tone="neutral" label={version ? `v${version}` : zh.agent.notReported} />
               {newerRelease ? (
                 <Badge
                   tone="warn"
@@ -176,8 +216,28 @@ export function AgentCard({
             <Banner tone="neutral" title={zh.agent.noAgentHint} />
           ) : null}
 
-          {dispatched && version !== latest?.version ? (
-            <Banner tone="info" title={zh.agent.remoteUpgradeDispatched} />
+          {dispatched && !dispatchDone ? (
+            <Banner
+              tone="info"
+              title={fmt(
+                dispatched.kind === 'rollback' ? zh.agent.rollbackPending : zh.agent.upgradePending,
+                { version: dispatched.target },
+              )}
+              description={
+                recheckCount >= 2 && version
+                  ? fmt(zh.agent.dispatchStillPending, { current: version })
+                  : undefined
+              }
+            />
+          ) : null}
+          {dispatched && dispatchDone ? (
+            <Banner
+              tone="ok"
+              title={fmt(
+                dispatched.kind === 'rollback' ? zh.agent.rollbackDone : zh.agent.upgradeDone,
+                { version: dispatched.target },
+              )}
+            />
           ) : null}
           {upgradeError ? <Banner tone="danger" title={upgradeError} /> : null}
 
@@ -196,7 +256,9 @@ export function AgentCard({
               icon="refresh"
               size="sm"
               variant={newerRelease ? 'primary' : 'default'}
-              disabled={stateOffline || !latest || authFailed}
+              disabled={
+                stateOffline || !latest || authFailed || !newerRelease || cooldownSeconds > 0
+              }
               disabledReason={
                 authFailed
                   ? zh.agent.remoteUpgradeAuthFailed
@@ -204,7 +266,13 @@ export function AgentCard({
                     ? zh.agent.disabledOffline
                     : !latest
                       ? zh.agent.remoteUpgradeNoRelease
-                      : undefined
+                      : cooldownSeconds > 0
+                        ? fmt(zh.agent.upgradeCooldown, { seconds: String(cooldownSeconds) })
+                        : !version
+                          ? zh.agent.remoteUpgradeVersionUnknown
+                          : !newerRelease
+                            ? zh.agent.remoteUpgradeUpToDate
+                            : undefined
               }
               onClick={() => {
                 setUpgradeError(null);
@@ -216,8 +284,14 @@ export function AgentCard({
                 label={actionLabel(action('agent.rollback'))}
                 icon="refresh"
                 size="sm"
-                disabled={stateOffline}
-                disabledReason={stateOffline ? zh.agent.disabledOffline : undefined}
+                disabled={stateOffline || cooldownSeconds > 0}
+                disabledReason={
+                  stateOffline
+                    ? zh.agent.disabledOffline
+                    : cooldownSeconds > 0
+                      ? fmt(zh.agent.upgradeCooldown, { seconds: String(cooldownSeconds) })
+                      : undefined
+                }
                 onClick={() => {
                   setUpgradeError(null);
                   setRollbackConfirm(true);
@@ -251,8 +325,16 @@ export function AgentCard({
               <Button
                 label={zh.agent.remoteUpgradeConfirm}
                 variant="primary"
-                disabled={stateOffline}
-                disabledReason={stateOffline ? zh.agent.disabledOffline : undefined}
+                disabled={stateOffline || cooldownSeconds > 0 || !newerRelease}
+                disabledReason={
+                  stateOffline
+                    ? zh.agent.disabledOffline
+                    : cooldownSeconds > 0
+                      ? fmt(zh.agent.upgradeCooldown, { seconds: String(cooldownSeconds) })
+                      : !newerRelease
+                        ? zh.agent.remoteUpgradeUpToDate
+                        : undefined
+                }
                 onClick={() => {
                   // ui-guidelines §8.3：关闭抽屉 → 页面级 ConfirmAction。
                   setUpgradeOpen(false);

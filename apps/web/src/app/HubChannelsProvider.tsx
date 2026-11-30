@@ -87,6 +87,7 @@ export function HubChannelsProvider({
     controlError: overviewQuery.data?.error ?? stateQuery.data?.error ?? null,
     live,
     knownStatus,
+    lastSeenAt: overviewQuery.data?.node ? overviewQuery.data.node.lastSeenAt : undefined,
   });
 
   // D-03：控制面探测失败后，如果快照出现了新帧或请求异常恢复，有限自动补探 /overview（最多 3 次）。
@@ -138,7 +139,7 @@ export function HubChannelsProvider({
     overviewQuery.refetch,
   ]);
 
-  const { canApply, control } = channels;
+  const { canApply, control, presence } = channels;
 
   useEffect(() => {
     setHubWriteGuard(
@@ -146,12 +147,15 @@ export function HubChannelsProvider({
         ? {
             hubId,
             canMutate: false,
-            reason: zh.channels.controlFailed,
+            reason:
+              presence === 'not-installed'
+                ? zh.channels.notInstalledWriteReason
+                : zh.channels.controlFailed,
           }
         : null,
     );
     return () => setHubWriteGuard(null);
-  }, [canApply, control.reachable, hubId]);
+  }, [canApply, control.reachable, hubId, presence]);
 
   const refreshRuntime = useCallback(
     async (opts?: { force?: boolean }) => {
@@ -253,23 +257,34 @@ export function HubBarRefreshControl() {
   );
 }
 
-/** Hub 工作区顶部的只读提示；只在明确离线时出现，避免把「探测中」误报成离线。 */
+/**
+ * 节点离线横幅（S-05）：离线时全工作区只有这一条，各页面不再自己叠加离线横幅。
+ * 标题带「数据截至」时间（节点最近一次上线），控制面原始错误折进「详情」。
+ * 只在确认离线时出现：探测中不误报，待接入（未安装 Agent）由概况页的中性提示负责。
+ */
 export function HubReadOnlyNotice() {
   const { channels, overviewQuery, refreshRuntime } = useHubChannelsContext();
   if (channels.presence !== 'offline') return null;
+  const lastSeenAt = overviewQuery.data?.node?.lastSeenAt ?? null;
+  const title = lastSeenAt
+    ? fmt(zh.channels.offlineTitleAt, { time: formatStamp(lastSeenAt * 1000) })
+    : zh.channels.controlUnavailableTitle;
   return (
-    <Banner
-      tone="danger"
-      title={zh.channels.controlUnavailableTitle}
-      description={zh.channels.controlUnavailableDesc}
-      action={
-        <Button
-          label={zh.channels.retryControl}
-          size="sm"
-          loading={overviewQuery.isFetching}
-          onClick={() => void refreshRuntime()}
-        />
-      }
-    />
+    <div className="ui-hub-notice">
+      <Banner
+        tone="danger"
+        title={title}
+        description={zh.channels.controlUnavailableDesc}
+        detail={channels.control.error ?? undefined}
+        action={
+          <Button
+            label={zh.channels.retryControl}
+            size="sm"
+            loading={overviewQuery.isFetching}
+            onClick={() => void refreshRuntime()}
+          />
+        }
+      />
+    </div>
   );
 }
