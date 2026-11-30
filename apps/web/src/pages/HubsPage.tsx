@@ -42,11 +42,14 @@ import {
   type ColumnDef,
 } from '../ui';
 import { zh, fmt } from '../i18n/zh';
+import { toErrorText } from '../i18n/errors';
 
 export default function HubsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）
+  const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { create?: boolean };
   // 打开列表页即批量探测（与概览页共用 useHubProbe：一次 POST /nodes/probe 覆盖全部节点，
   // 15s 内复用结果）。此前"打开不探测、显示未探测"的分裂行为已取消。
@@ -99,11 +102,11 @@ export default function HubsPage() {
       setCreatedDomain(result.domain ?? result.record.name);
       toast.show({ message: fmt(zh.hubs.cfDnsCreated, { name: result.record.name }) });
     } catch (error) {
-      toast.show({
-        message: fmt(zh.hubs.cfDnsCreateFailed, {
-          error: error instanceof Error ? error.message : String(error),
+      setActionError(
+        fmt(zh.hubs.cfDnsCreateFailed, {
+          error: toErrorText(error, zh.common.actionFailed),
         }),
-      });
+      );
     }
   };
 
@@ -244,12 +247,11 @@ export default function HubsPage() {
     }
     await deleteHub(deleteTarget.id);
     await queryClient.invalidateQueries({ queryKey: ['hubs'] });
-    toast.show({
-      message:
-        dnsErrors.length > 0
-          ? fmt(zh.nodeSettings.dnsDeleteErrors, { items: dnsErrors.join('、') })
-          : zh.nodeSettings.deleted,
-    });
+    toast.show({ message: zh.nodeSettings.deleted });
+    // 节点已删、DNS 部分清理失败：错误留在页面上，不随 Toast 消失（DS-05）
+    setActionError(
+      dnsErrors.length > 0 ? fmt(zh.nodeSettings.dnsDeleteErrors, { items: dnsErrors.join('、') }) : null,
+    );
     setDeleteTarget(null);
     setUninstallScript({ name, command: script, error: scriptError });
   };
@@ -264,6 +266,8 @@ export default function HubsPage() {
         pendingAction={refreshing ? 'hub.statusRefresh' : undefined}
         onAction={(ref) => handleAction(ref)}
       />
+
+      {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
 
       {hubsQuery.error ? (
         <Banner

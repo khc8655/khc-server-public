@@ -34,7 +34,7 @@ import {
 import type { CaddySite } from '../../data/sites';
 import { siteAccessUrl } from '../caddy/siteForm';
 import { refreshHubRuntime } from '../../data/queries';
-import { zh } from '../../i18n/zh';
+import { fmt, zh } from '../../i18n/zh';
 import { ApiError } from '../../data/client';
 import {
   Badge,
@@ -384,17 +384,22 @@ export function InstalledAppDrawer({
         throw finalTask.task.error ?? new Error(zh.catalog.uninstallFailed);
       }
       toast.show({ message: zh.catalog.uninstallSubmitted });
+      let siteDeleteFailed = false;
       if (alsoDeleteSite && linkedSite && onDeleteLinkedSite) {
         try {
           await onDeleteLinkedSite(linkedSite);
         } catch {
-          toast.show({
-            message: `应用已卸载，但删除关联站点 ${linkedSite.name} 失败，请手动删除`,
-          });
+          siteDeleteFailed = true;
         }
       }
       await refreshHubRuntime(queryClient, hubId, { force: true });
-      if (mountedRef.current) onClose();
+      if (!mountedRef.current) return;
+      if (siteDeleteFailed && linkedSite) {
+        // 部分失败留在抽屉里，不随 Toast 消失（DS-05）
+        setActionError(new Error(fmt(zh.catalog.uninstallSiteDeleteFailed, { name: linkedSite.name })));
+        return;
+      }
+      onClose();
     } catch (cause) {
       if (!mountedRef.current) return;
       setActionError(cause);

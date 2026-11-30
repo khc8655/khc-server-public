@@ -357,7 +357,6 @@ export default function CertificatesPage({
     } catch (error) {
       const text = message(error, zh.certs.bindFailed);
       setBindError(text);
-      toast.show({ message: text });
     } finally {
       setBindBusy(false);
     }

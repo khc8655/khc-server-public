@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Banner, Button, Field, Stack, TextInput } from '../../ui';
+import { Button, Field, InlineError, Stack, TextInput } from '../../ui';
 import { zh } from '../../i18n/zh';
 
 export interface LoginFormProps {
@@ -32,7 +32,7 @@ export function LoginForm({ onSubmit, pending = false, error = null }: LoginForm
             onChange={setPassword}
           />
         </Field>
-        {error ? <Banner tone="danger" title={error} /> : null}
+        {error ? <InlineError message={error} /> : null}
         <Button
           label={pending ? zh.login.pending : zh.login.submit}
           variant="primary"

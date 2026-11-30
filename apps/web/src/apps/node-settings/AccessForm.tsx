@@ -47,6 +47,7 @@ import {
   TextInput,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { formatExpiry } from '../../i18n/format';
 
 /** 域名模式下域名的来源：选择已有解析记录，或直接手动输入。 */
@@ -657,19 +658,9 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
                 recordsQuery.isLoading ? (
                   <span className="ui-muted">{zh.access.recordsLoading}</span>
                 ) : recordsQuery.error ? (
-                  <Banner
-                    tone="danger"
-                    title={zh.access.recordsFailed}
-                    description={zh.access.recordsFailedHint}
-                    action={
-                      <button
-                        type="button"
-                        className="ui-link"
-                        onClick={() => void recordsQuery.refetch()}
-                      >
-                        {zh.common.retry}
-                      </button>
-                    }
+                  <InlineError
+                    message={`${zh.access.recordsFailed}：${zh.access.recordsFailedHint}`}
+                    onRetry={() => void recordsQuery.refetch()}
                   />
                 ) : candidates.length === 0 ? (
                   <Stack gap={2}>
@@ -872,15 +863,9 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
           {tunnelsQuery.isLoading ? (
             <span className="ui-muted">{zh.access.tunnelsLoading}</span>
           ) : tunnelsQuery.error ? (
-            <Banner
-              tone="danger"
-              title={zh.access.tunnelsFailed}
-              description={(tunnelsQuery.error as Error).message}
-              action={
-                <button type="button" className="ui-link" onClick={() => void tunnelsQuery.refetch()}>
-                  {zh.common.retry}
-                </button>
-              }
+            <InlineError
+              message={`${zh.access.tunnelsFailed}：${toErrorText(tunnelsQuery.error, zh.common.actionFailed)}`}
+              onRetry={() => void tunnelsQuery.refetch()}
             />
           ) : (tunnelsQuery.data ?? []).length === 0 ? (
             <Banner

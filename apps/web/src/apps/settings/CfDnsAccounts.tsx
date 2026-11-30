@@ -47,6 +47,7 @@ import {
   type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { formatClock } from '../../i18n/format';
 
 type DrawerState = {
@@ -61,9 +62,7 @@ type DrawerState = {
   error: string | null;
 };
 
-function errorText(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
+const errorText = toErrorText;
 
 /** 解析记录读取失败的统一文案（权限/鉴权/网络分别提示）。 */
 function recordsError(error: unknown): string {
@@ -808,6 +807,8 @@ export function CfDnsAccounts({
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）
+  const [actionError, setActionError] = useState<string | null>(null);
   const accountsQuery = useQuery({ queryKey: ['cfDns', 'accounts'], queryFn: fetchCfDnsAccounts });
   const certsQuery = useQuery({ queryKey: ['certs'], queryFn: fetchCertificates, retry: false });
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
@@ -945,14 +946,17 @@ export function CfDnsAccounts({
         return sum + (data?.records?.length ?? 0);
       }, 0);
       const failed = activeRecords.filter((query) => query.state.status === 'error').length;
-      toast.show({
-        message:
-          failed > 0
-            ? fmt(zh.cfDns.refreshRecordsFailed, { count: failed })
-            : recordTotal > 0
+      if (failed > 0) {
+        // 部分解析记录刷新失败：错误留在抽屉内（DS-05：Toast 只用于成功）
+        setDrawer((prev) => (prev ? { ...prev, error: fmt(zh.cfDns.refreshRecordsFailed, { count: failed }) } : prev));
+      } else {
+        toast.show({
+          message:
+            recordTotal > 0
               ? fmt(zh.cfDns.refreshWithRecords, { count: recordTotal })
               : fmt(zh.cfDns.refreshZonesOnly, { count: result.zones.length }),
-      });
+        });
+      }
     } catch (error) {
       setDrawer((prev) =>
         prev ? { ...prev, busy: false, error: errorText(error, zh.cfDns.loadError) } : prev,
@@ -969,6 +973,7 @@ export function CfDnsAccounts({
 
   /** 从面板移除一个域名：只取消勾选，不动 Cloudflare 上的记录。 */
   const removeDomain = async (account: CfDnsAccount, zone: CfDnsZoneRef) => {
+    setActionError(null);
     try {
       await updateCfDnsAccount(account.id, {
         enabledZoneIds: account.enabledZoneIds.filter((id) => id !== zone.id),
@@ -976,7 +981,7 @@ export function CfDnsAccounts({
       await invalidate();
       toast.show({ message: fmt(zh.cfDns.domainRemovedToast, { name: zone.name }) });
     } catch (error) {
-      toast.show({ message: errorText(error, zh.cfDns.domainRemoveError) });
+      setActionError(errorText(error, zh.cfDns.domainRemoveError));
     }
   };
 
@@ -1051,6 +1056,7 @@ export function CfDnsAccounts({
 
   return (
     <Stack gap={4}>
+      {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
       {view === 'accounts' ? (
         <Banner tone="info" title={zh.cfDns.noticeTitle} description={zh.cfDns.notice} />
       ) : null}

@@ -60,6 +60,7 @@ import {
   Tabs,
   Drawer,
   Field,
+  InlineError,
   KeyValue,
   Link,
   NumberInput,
@@ -80,6 +81,7 @@ import {
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime, formatRelativeTime, shortFingerprint } from '../../i18n/format';
+import { toErrorText } from '../../i18n/errors';
 import { PeerOpsPanel } from '../host-ops/PeerOpsPanel';
 import { installTaskText } from '../installTaskText';
 import { ForwardsCard } from './ForwardsCard';
@@ -95,9 +97,7 @@ const EXT_IFACE_RE = /^[A-Za-z0-9_.:-]{1,32}$/;
 const ENDPOINT_RE = /^(\[[0-9A-Fa-f:.%]+\]|[A-Za-z0-9_.-]+):\d{1,5}$/;
 
 function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error && error.message) return error.message;
-  return fallback;
+  return toErrorText(error, fallback);
 }
 
 function primaryPeerIp(peer: { allowedIps: string[] }): string {
@@ -332,6 +332,8 @@ export default function WireGuardPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）：不自动消失，下次操作或手动关闭时清除
+  const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { drawer?: string };
 
   const hubQuery = useQuery(hubQueryOptions(hubId));
@@ -460,6 +462,7 @@ export default function WireGuardPage() {
 
   const submitInstall = async () => {
     setInstallConfirm(false);
+    setActionError(null);
     setInstallBusy(true);
     try {
       const envelope = await runWireGuardAction(hubId, 'install');
@@ -472,7 +475,7 @@ export default function WireGuardPage() {
       }
       toast.show({ message: zh.wireguard.installSubmitted });
     } catch (error) {
-      toast.show({ message: errorMessage(error, zh.wireguard.installFailed) });
+      setActionError(errorMessage(error, zh.wireguard.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -488,7 +491,7 @@ export default function WireGuardPage() {
         await Promise.all([invalidateConfig(), invalidateState()]);
       }
     } catch (error) {
-      toast.show({ message: errorMessage(error, zh.wireguard.installFailed) });
+      setActionError(errorMessage(error, zh.wireguard.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -624,7 +627,7 @@ export default function WireGuardPage() {
           const app = await fetchAppConfig(hubId, CADDY_SITE_APP);
           caddyConfig = normalizeCaddyConfig((app?.config ?? {}) as Record<string, unknown>);
         } catch {
-          toast.show({ message: zh.wireguard.syncSitesReadFailed });
+          setActionError(zh.wireguard.syncSitesReadFailed);
         }
         const impacts = caddyConfig ? findSitesImpactedByPeer(caddyConfig, existing) : [];
         if (caddyConfig && impacts.length > 0) {
@@ -699,16 +702,14 @@ export default function WireGuardPage() {
           });
         }
         if (result.skipped.length > 0) {
-          toast.show({
-            message: fmt(zh.wireguard.syncSitesSkipped, { count: result.skipped.length }),
-          });
+          setActionError(fmt(zh.wireguard.syncSitesSkipped, { count: result.skipped.length }));
         }
       } catch (error) {
-        toast.show({
-          message: fmt(zh.wireguard.syncSitesFailed, {
+        setActionError(
+          fmt(zh.wireguard.syncSitesFailed, {
             error: errorMessage(error, zh.wireguard.applyFailed),
           }),
-        });
+        );
       }
     }
     // 两个写请求（Peer 配置、受影响站点上游）都发出后再统一重拉配置：
@@ -1159,7 +1160,7 @@ export default function WireGuardPage() {
   const handlePageAction = (ref: ActionRef) => {
     if (caddyMode) return;
     if (!channels.canApply) {
-      toast.show({ message: zh.channels.controlUnavailableDesc });
+      setActionError(zh.channels.controlUnavailableDesc);
       return;
     }
     if (ref.id === 'peer.create') {
@@ -1444,6 +1445,8 @@ export default function WireGuardPage() {
         actionsDisabledReason={zh.channels.controlUnavailableDesc}
         onAction={handlePageAction}
       />
+
+      {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
 
       {!hidePeers && configQuery.error ? (
         <Banner

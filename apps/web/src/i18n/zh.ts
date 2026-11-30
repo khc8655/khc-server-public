@@ -1372,6 +1372,7 @@ export const zh = {
     uninstall: '卸载',
     uninstallFailed: '卸载失败',
     uninstallSubmitted: '卸载任务已提交',
+    uninstallSiteDeleteFailed: '应用已卸载，但删除关联站点 {name} 失败，请到应用页手动删除',
     uninstallConfirmTitle: '卸载 {name}？',
     uninstallConfirmDesc:
       '会执行该应用的卸载脚本：停掉并删除服务、unit、二进制、配置与数据；此操作不可撤销。',

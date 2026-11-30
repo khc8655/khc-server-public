@@ -2120,6 +2120,24 @@
   color: var(--danger);
 }
 
+.ui-inline-error-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.ui-inline-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ui-inline-error-code {
+  margin-left: var(--s15);
+  color: var(--text-3);
+}
+
 /* 抽屉内未保存修改提示（ui-guidelines §8.3：不叠 Dialog） */
 .ui-drawer-dirty {
   display: flex;

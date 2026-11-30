@@ -82,6 +82,7 @@ import {
   type Tone,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { daysUntil, formatAbsoluteTime, formatExpiry } from '../../i18n/format';
 import { SiteDrawer } from './SiteDrawer';
 import { InstallAndPublishDrawer } from './InstallAndPublishDrawer';
@@ -403,6 +404,8 @@ export default function SitesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
+  // 动作失败的就地错误（DS-05）：不自动消失，下次操作或手动关闭时清除
+  const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as {
     drawer?: string;
     upstream?: string;
@@ -616,15 +619,15 @@ export default function SitesPage() {
   const handleImportRowAction = (ref: ActionRef, row: ImportRow) => {
     if (ref.id !== 'site.takeover') return;
     if (!row.block.supported) {
-      toast.show({ message: row.block.reason ?? zh.sites.importUnsupported });
+      setActionError(row.block.reason ?? zh.sites.importUnsupported);
       return;
     }
     if (row.conflict) {
-      toast.show({ message: row.conflict });
+      setActionError(row.conflict);
       return;
     }
     if (unapplied) {
-      toast.show({ message: zh.sites.importDisabledUnapplied });
+      setActionError(zh.sites.importDisabledUnapplied);
       return;
     }
     // 先看影子预览（将生成什么 / 会摘除什么 / 整树能否通过校验），再确认接管。
@@ -896,13 +899,14 @@ export default function SitesPage() {
 
   const takeoverExternal = async (block: ExternalSiteBlock) => {
     setImportTakeover(null);
+    setActionError(null);
     setImportBusy(true);
     let backupPath: string | null = null;
     let saved = false;
     const site = externalBlockToSite(config, block);
     if (!site) {
       setImportBusy(false);
-      toast.show({ message: zh.sites.importTakeoverBuildFailed });
+      setActionError(zh.sites.importTakeoverBuildFailed);
       return;
     }
     const siteName = site.name;
@@ -923,7 +927,7 @@ export default function SitesPage() {
         message: fmt(zh.sites.importTakeoverDone, { domain: site.domains[0] ?? site.name }),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : zh.sites.importTakeoverFailed;
+      const message = toErrorText(error, zh.sites.importTakeoverFailed);
       if (backupPath) {
         // 站点块已从主 Caddyfile 摘除：保留面板站点并提供「重试应用 / 恢复 Caddyfile」。
         setImportPending({ backupPath, siteName, reason: message });
@@ -937,7 +941,7 @@ export default function SitesPage() {
             // 回滚失败时保留错误提示，由用户手动处理。
           }
         }
-        toast.show({ message });
+        setActionError(message);
       }
     } finally {
       setImportBusy(false);
@@ -964,6 +968,7 @@ export default function SitesPage() {
     const pending = importPending;
     if (!pending) return;
     setImportRestoreConfirm(false);
+    setActionError(null);
     setImportBusy(true);
     try {
       // 顺序很重要：先撤掉面板站点并生效（此时主 Caddyfile 已无旧块），
@@ -980,7 +985,7 @@ export default function SitesPage() {
       setImportPending(null);
       toast.show({ message: zh.sites.importRestored });
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.importRestoreFailed });
+      setActionError(toErrorText(error, zh.sites.importRestoreFailed));
     } finally {
       setImportBusy(false);
     }
@@ -988,6 +993,7 @@ export default function SitesPage() {
 
   const submitInstall = async () => {
     setInstallConfirm(false);
+    setActionError(null);
     setInstallBusy(true);
     try {
       const envelope = await runCaddyAction(hubId, 'install');
@@ -1000,7 +1006,7 @@ export default function SitesPage() {
       }
       toast.show({ message: zh.sites.installSubmitted });
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.installFailed });
+      setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -1016,7 +1022,7 @@ export default function SitesPage() {
         await Promise.all([invalidateState(), invalidateConfig()]);
       }
     } catch (error) {
-      toast.show({ message: error instanceof Error ? error.message : zh.sites.installFailed });
+      setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
       setInstallBusy(false);
     }
@@ -1214,10 +1220,8 @@ export default function SitesPage() {
       setServiceValidate(result);
       if (result.ok) toast.show({ message: zh.sites.serviceValidateSuccess });
       else {
-        toast.show({ message: zh.sites.serviceValidateFailedToast });
-        if (result.message) {
-          setServiceError({ message: result.message, details: null });
-        }
+        // 失败留在服务抽屉里（DS-05：Toast 只用于成功）
+        setServiceError({ message: result.message || zh.sites.serviceValidateFailedToast, details: null });
       }
     } catch (error) {
       setServiceError({
@@ -2025,6 +2029,10 @@ export default function SitesPage() {
             setSegment(value === 'other' ? 'other' : value === 'certs' ? 'certs' : 'apps')
           }
         />
+      ) : null}
+
+      {actionError ? (
+        <InlineError message={actionError} onDismiss={() => setActionError(null)} />
       ) : null}
 
       {caddyQuery.error ? (

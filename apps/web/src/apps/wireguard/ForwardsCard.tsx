@@ -174,6 +174,7 @@ export function ForwardsCard({
   }, [peerDrawerActive]);
 
   const installSocat = async () => {
+    setPageError(null);
     setSocatBusy(true);
     try {
       const envelope = await runForwardAction(hubId, 'install');
@@ -184,9 +185,7 @@ export function ForwardsCard({
       }
       toast.show({ message: zh.forwards.installSocatSubmitted });
     } catch (error) {
-      toast.show({
-        message: `${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`,
-      });
+      setPageError(`${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`);
     } finally {
       setSocatBusy(false);
     }
@@ -200,9 +199,7 @@ export function ForwardsCard({
       setSocatTask(task);
       if (task.task.state === 'done') await refreshHubRuntime(queryClient, hubId);
     } catch (error) {
-      toast.show({
-        message: `${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`,
-      });
+      setPageError(`${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`);
     } finally {
       setSocatBusy(false);
     }

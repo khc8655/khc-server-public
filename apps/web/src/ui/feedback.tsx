@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { IconName } from './icons';
-import { Icon, type Tone } from './primitives';
+import { Button, Icon, type Tone } from './primitives';
+import { zh } from '../i18n/zh';
 
 /* ------------------------------------------------------------------ Toast */
 
@@ -27,7 +28,7 @@ export function Toast({
         <button
           type="button"
           className="ui-toast-close"
-          aria-label="关闭"
+          aria-label={zh.common.close}
           onClick={onDismiss}
         >
           <Icon name="x" size={14} />
@@ -108,11 +109,42 @@ export function Banner({ tone, title, description, action, icon }: BannerProps) 
 
 /* ------------------------------------------------------------- InlineError */
 
-export function InlineError({ message }: { message: string }) {
+export interface InlineErrorProps {
+  message: string;
+  /** 给了就在原因旁放「重试」按钮（§8.5 / §8.11：InlineError = 原因 + [重试]） */
+  onRetry?: () => void | Promise<void>;
+  retryLabel?: string;
+  /** 机器可读的错误码，弱化显示在原因后，便于排查 */
+  code?: string;
+  /** 给了就显示关闭按钮：动作失败的错误不自动消失，由用户关掉或下次操作时清除 */
+  onDismiss?: () => void;
+}
+
+/**
+ * 就地错误（DS-06）：失败信息留在出错的上下文里，不自动消失。
+ * Banner(danger) 只留给页面级持续状态（离线、未生效）。
+ */
+export function InlineError({ message, onRetry, retryLabel, code, onDismiss }: InlineErrorProps) {
+  if (!onRetry && !code && !onDismiss) {
+    return (
+      <p className="ui-inline-error" role="alert">
+        {message}
+      </p>
+    );
+  }
   return (
-    <p className="ui-inline-error" role="alert">
-      {message}
-    </p>
+    <div className="ui-inline-error ui-inline-error-row" role="alert">
+      <span className="ui-inline-error-text">
+        {message}
+        {code ? <span className="ui-inline-error-code mono">{code}</span> : null}
+      </span>
+      {onRetry ? (
+        <Button label={retryLabel ?? zh.common.retry} size="sm" onClick={onRetry} />
+      ) : null}
+      {onDismiss ? (
+        <Button label={zh.common.close} icon="x" iconOnly variant="ghost" size="sm" onClick={onDismiss} />
+      ) : null}
+    </div>
   );
 }
 
