@@ -715,6 +715,15 @@ export const zh = {
     hostUser: '用户',
     contextSelf: '本机 · {hub}',
     contextPeer: 'Peer · {peer}',
+    // Peer 抽屉「运维」标签（2026-11-30 精简运维：服务 / 进程 / 清理与优化 / SSH 公钥）。
+    peer: {
+      refresh: '刷新',
+      access: '接入信息',
+      accessHide: '收起接入信息',
+      tuneSegment: '清理与优化',
+      meta: '脚本 {version} · 状态更新于 {time}',
+      notRead: '未读取',
+    },
     stepRun: '在 Peer 上执行命令',
     stepCheck: '检查连接并确认指纹',
     hubPublicKey: 'Hub 运维公钥',
@@ -779,6 +788,7 @@ export const zh = {
       advice: '建议',
       goSlimService: '前往停用该服务',
       readOnly: '进程列表只读，面板不提供结束进程操作。',
+      topMemHint: '内存占用前 {count} 个进程 · 只读，点行查看详情',
     },
     firewallRules: {
       loadFailed: '读取防火墙失败',
@@ -938,7 +948,9 @@ export const zh = {
       swapCreateTitle: '开启 {size}G Swap？',
       swapCreateBody: '将创建 {size}G /swapfile 并写入开机挂载，创建耗时取决于磁盘速度。',
       swapRemoveTitle: '关闭并删除 Swap？',
-      swapRemoveBody: '将停用并删除本机 /swapfile 及 fstab 挂载项。',
+      swapRemoveBody:
+        '关闭时 Swap 里的内存页会全部搬回物理内存，内存紧张时可能触发 OOM，内核会结束占内存的进程（如 Caddy、Agent）。执行前会校验可用内存余量，不足时拒绝关闭且不做任何修改。确认后停用并删除 /swapfile 及 fstab 挂载项；需要时可随时重新开启 1G / 2G / 4G 恢复。',
+      swapTaskNote: '执行期间关闭抽屉不会中止任务，完成后会提示结果。',
       swapCreated: '已开启 {size}G Swap',
       swapRemoved: '已关闭并清理 Swap',
       bbrName: 'TCP BBR 加速',
@@ -1001,7 +1013,7 @@ export const zh = {
       E_INVALID: '规则校验失败，请检查协议、端口与来源。',
       E_UNSUPPORTED: '该主机不支持 nftables，防火墙功能不可用。',
       E_FW_VERIFY: '防火墙规则已下发但回读校验未通过，将在 60 秒内自动回滚。',
-      E_PEER_FORBIDDEN: 'Peer 仅支持查询与服务重启，高危写操作请在 Hub 本机执行。',
+      E_PEER_FORBIDDEN: 'Peer 不支持该操作：防火墙、定时任务、服务精简与清除失败状态仅限 Hub 本机。',
       pkg_manager_missing: '主机缺少受支持的包管理器，请手动安装 nftables。',
       pkg_install_failed: '安装 nftables 失败，请查看详情或稍后重试。',
       E_BAD_REQUEST: '请求参数不合法。',

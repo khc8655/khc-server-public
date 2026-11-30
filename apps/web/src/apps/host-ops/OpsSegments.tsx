@@ -54,6 +54,7 @@ import { lookupProcessGuide, lookupSlimServiceGuide } from './serviceGuide';
 import {
   HostOpsErrorBanner,
   OfflineCacheNote,
+  OpsConfirm,
   hostOpsErrorTitle,
   hostOpsOfflineEmpty,
   offlineRows,
@@ -77,6 +78,25 @@ const PROCESS_FETCH_LIMIT = 200;
 /** 表格实际展示条数。 */
 const PROCESS_DISPLAY_LIMIT = 20;
 
+/**
+ * 四个可复用分段（服务/进程/公钥/优化）在 Peer 抽屉里的共同开关（2026-11-30 Peer 精简运维）：
+ * - hideRefresh：分段自带「刷新」隐藏，由宿主顶部唯一的刷新统一失效该 target 的查询；
+ * - writeDisabledReason：写按钮禁用并给出原因（离线/无 root/脚本过旧），读查询照常；
+ * - confirmInline：L2 确认渲染为抽屉内面板，不在抽屉上再叠 Dialog（ui-guidelines §8.3）；
+ * - onAfterWrite：写成功后通知宿主刷新它自己的状态带（Peer 不触发 Hub 的 live.refresh）。
+ * Hub 运维页不传这些参数，行为不变。
+ */
+export interface OpsSegmentHostProps {
+  hideRefresh?: boolean;
+  writeDisabledReason?: string;
+  confirmInline?: boolean;
+  onAfterWrite?: () => void;
+}
+
+function writeBlockReason(disabled: boolean, writeDisabledReason?: string): string | undefined {
+  return writeDisabledReason ?? (disabled ? zh.channels.controlFailed : undefined);
+}
+
 /* ------------------------------------------------------------------ 服务段 */
 
 function serviceVerbParams(service: HostOpsService): { unit: string; user?: string } {
@@ -94,6 +114,10 @@ export function ServicesSegment({
   view,
   onViewChange,
   onOpenLogs,
+  hideRefresh = false,
+  writeDisabledReason,
+  confirmInline = false,
+  onAfterWrite,
 }: {
   hubId: string;
   target?: string;
@@ -101,7 +125,9 @@ export function ServicesSegment({
   view?: 'managed' | 'slim';
   onViewChange?: (view: 'managed' | 'slim') => void;
   onOpenLogs: (unit: string, user?: string | null) => void;
-}) {
+} & OpsSegmentHostProps) {
+  const isSelf = target === HOST_OPS_TARGET_SELF;
+  const writeBlock = writeBlockReason(disabled, writeDisabledReason);
   const [internalView, setInternalView] = useState<'managed' | 'slim'>('managed');
   const activeView = view ?? internalView;
   const setActiveView = onViewChange ?? setInternalView;
@@ -122,7 +148,7 @@ export function ServicesSegment({
   });
   const slimQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'svc.slim-list', {}),
-    enabled: !disabled && target === 'self',
+    enabled: !disabled && isSelf,
   });
 
   const services = useMemo(
@@ -133,7 +159,7 @@ export function ServicesSegment({
     () => (slimQuery.data ? normalizeSlimServices(slimQuery.data.data) : undefined),
     [slimQuery.data],
   );
-  const hasSlimServices = target === 'self' && ((slimServices?.length ?? 0) > 0 || activeView === 'slim');
+  const hasSlimServices = isSelf && ((slimServices?.length ?? 0) > 0 || activeView === 'slim');
   const error =
     actionError ??
     queryHostOpsError(activeView === 'slim' ? slimQuery.error : svcQuery.error);
@@ -147,6 +173,18 @@ export function ServicesSegment({
     if (disabled) return;
     setActionError(null);
     await (activeView === 'slim' ? slimQuery.refetch() : svcQuery.refetch());
+  };
+
+  // 写后刷新按 target 精确失效；只有 Hub 本机才需要刷新 Hub 的轻量快照（live.refresh）。
+  const afterServiceWrite = async () => {
+    if (isSelf) {
+      await refreshAfterServiceWrite(queryClient, hubId, live);
+    } else {
+      await queryClient.invalidateQueries({
+        queryKey: hostOpsQueryKey(hubId, target, 'svc.list', {}),
+      });
+    }
+    onAfterWrite?.();
   };
 
   const toggleSlim = async (service: HostOpsSlimService, enable: boolean) => {
@@ -172,7 +210,7 @@ export function ServicesSegment({
       await queryClient.invalidateQueries({
         queryKey: hostOpsQueryKey(hubId, target, 'svc.slim-list', {}),
       });
-      await refreshAfterServiceWrite(queryClient, hubId, live);
+      await afterServiceWrite();
     } finally {
       setBusySlimUnit(null);
     }
@@ -188,7 +226,7 @@ export function ServicesSegment({
     setRestartTarget(null);
     toast.show({ message: fmt(zh.hostOps.svc.restarted, { unit: service.unit }) });
     // 写成功后只刷新服务清单与轻量快照失败计数（避开 Worker 2s 去重），不重拉整份 /state。
-    await refreshAfterServiceWrite(queryClient, hubId, live);
+    await afterServiceWrite();
   };
 
   const resetFailed = async (service: HostOpsService) => {
@@ -206,7 +244,7 @@ export function ServicesSegment({
         ? fmt(zh.hostOps.svc.resetFailedStill, { unit: service.unit })
         : fmt(zh.hostOps.svc.resetFailedDone, { unit: service.unit }),
     });
-    await refreshAfterServiceWrite(queryClient, hubId, live);
+    await afterServiceWrite();
   };
 
   // 失败单元里有多少是发行版自带的（面板不管启动逻辑，只提示不改色）。
@@ -330,6 +368,7 @@ export function ServicesSegment({
 
   return (
     <Stack gap={3}>
+      {hasSlimServices || !hideRefresh ? (
       <Row justify="between" align="center" gap={2} wrap>
         {hasSlimServices ? (
           <Segmented
@@ -349,16 +388,19 @@ export function ServicesSegment({
         ) : (
           <span />
         )}
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
+        {hideRefresh ? null : (
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={loading}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void reload()}
+          />
+        )}
       </Row>
+      ) : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
       <OfflineCacheNote
         disabled={disabled}
@@ -410,10 +452,12 @@ export function ServicesSegment({
             rowActions={() => [
               action('hostOps.svcLogs'),
               action('hostOps.svcRestart'),
-              action('hostOps.svcResetFailed'),
+              // 清除失败状态只对 Hub 本机开放（Agent PEER_SAFE_WRITE_VERBS 不含 svc.reset-failed）。
+              ...(isSelf ? [action('hostOps.svcResetFailed')] : []),
             ]}
             rowActionDisabled={(ref, service) => {
               if (disabled) return zh.channels.controlFailed;
+              if (ref.id !== 'hostOps.svcLogs' && writeBlock) return writeBlock;
               if (validateServiceUnit(service.unit) === 'protected') return zh.hostOps.svc.protectedUnit;
               // 清除失败状态只对「当前确实 failed」的单元有意义；对 active 单元点了什么也不会发生。
               if (ref.id === 'hostOps.svcResetFailed' && service.active !== 'failed') {
@@ -440,13 +484,13 @@ export function ServicesSegment({
       {activeView === 'managed' ? (
         <AdvancedSection title={zh.hostOps.logsErrors.sectionTitle}>
           <p className="ui-field-help">{zh.hostOps.logsErrors.sectionHint}</p>
-          <SystemErrorsSegment hubId={hubId} target={target} disabled={disabled} />
+          <SystemErrorsSegment hubId={hubId} target={target} disabled={disabled} hideRefresh={hideRefresh} />
         </AdvancedSection>
       ) : null}
 
       {restartTarget ? (
-        <ConfirmAction
-          open
+        <OpsConfirm
+          inline={confirmInline}
           action={action('hostOps.svcRestart')}
           title={fmt(zh.hostOps.svc.restartTitle, { unit: restartTarget.unit })}
           body={fmt(zh.hostOps.svc.restartBody, { unit: restartTarget.unit })}
@@ -458,8 +502,8 @@ export function ServicesSegment({
       ) : null}
 
       {resetTarget ? (
-        <ConfirmAction
-          open
+        <OpsConfirm
+          inline={confirmInline}
           action={action('hostOps.svcResetFailed')}
           title={fmt(zh.hostOps.svc.resetFailedTitle, { unit: resetTarget.unit })}
           body={fmt(zh.hostOps.svc.resetFailedBody, { unit: resetTarget.unit })}
@@ -851,18 +895,28 @@ export function ProcessesSegment({
   hubId,
   target = HOST_OPS_TARGET_SELF,
   disabled,
-  sort,
+  sort: sortProp = 'cpu',
   onSortChange,
   onOpenProcess,
+  topByMemory,
+  hideRefresh = false,
 }: {
   hubId: string;
   target?: string;
   disabled: boolean;
-  sort: 'cpu' | 'mem';
-  onSortChange: (sort: 'cpu' | 'mem') => void;
+  sort?: 'cpu' | 'mem';
+  onSortChange?: (sort: 'cpu' | 'mem') => void;
   onOpenProcess: (process: HostOpsProcess, hostUptime: number | null) => void;
+  /**
+   * Peer 精简形态：只取内存占用前 N 个进程（固定按内存排序，不做业务/系统过滤，
+   * 不显示排序与范围切换），一次 SSH 只拉 N 条。
+   */
+  topByMemory?: number;
+  hideRefresh?: boolean;
 }) {
   const [scope, setScope] = useState<'business' | 'all'>('business');
+  const compact = topByMemory !== undefined && topByMemory > 0;
+  const sort = compact ? 'mem' : sortProp;
 
   const snapQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'snapshot', {
@@ -871,7 +925,8 @@ export function ProcessesSegment({
       // 取比展示上限更多的进程：先按 CPU/内存排序再去掉系统进程，
       // 若只取 20 条，满载机器上业务进程（如 caddy，CPU≈0）会被内核线程挤掉，
       // 「只看业务进程」于是显示「当前没有业务进程」——2026-11-20 走查在 aws-hui-us 复现。
-      limit: PROCESS_FETCH_LIMIT,
+      // Peer 精简形态不过滤系统进程，按内存前 N 直接取 N 条即可。
+      limit: compact ? topByMemory : PROCESS_FETCH_LIMIT,
     }),
     enabled: !disabled,
   });
@@ -896,11 +951,13 @@ export function ProcessesSegment({
   // 系统进程数是真实计数：业务视图下即真实隐藏数；「显示全部」时隐藏数为 0。
   const systemCount = processes ? countSystemProcesses(processes) : 0;
   const scopedProcesses = processes
-    ? scope === 'business'
-      ? businessProcesses(processes)
-      : processes
+    ? compact
+      ? processes
+      : scope === 'business'
+        ? businessProcesses(processes)
+        : processes
     : undefined;
-  const visibleProcesses = scopedProcesses?.slice(0, PROCESS_DISPLAY_LIMIT);
+  const visibleProcesses = scopedProcesses?.slice(0, compact ? topByMemory : PROCESS_DISPLAY_LIMIT);
 
   const columns: ColumnDef<HostOpsProcess>[] = [
     {
@@ -966,6 +1023,13 @@ export function ProcessesSegment({
     <Stack gap={3}>
       {readOnly ? <Banner tone="neutral" title={zh.hostOps.process.readOnly} /> : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void snapQuery.refetch()} /> : null}
+      {compact ? (
+        processes ? (
+          <p className="ui-field-help">
+            {fmt(zh.hostOps.process.topMemHint, { count: String(topByMemory) })}
+          </p>
+        ) : null
+      ) : (
       <Row gap={3} wrap>
         <Segmented
           value={sort}
@@ -974,7 +1038,7 @@ export function ProcessesSegment({
             { value: 'cpu', label: zh.hostOps.process.sortCpu },
             { value: 'mem', label: zh.hostOps.process.sortMem },
           ]}
-          onChange={(value) => onSortChange(value === 'mem' ? 'mem' : 'cpu')}
+          onChange={(value) => onSortChange?.(value === 'mem' ? 'mem' : 'cpu')}
         />
         <Segmented
           value={scope}
@@ -985,17 +1049,20 @@ export function ProcessesSegment({
           ]}
           onChange={(value) => setScope(value === 'all' ? 'all' : 'business')}
         />
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void snapQuery.refetch()}
-        />
+        {hideRefresh ? null : (
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={loading}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void snapQuery.refetch()}
+          />
+        )}
       </Row>
-      {processes ? (
+      )}
+      {processes && !compact ? (
         <p className="ui-field-help">
           {scope === 'business'
             ? fmt(zh.hostOps.process.filteredHint, { count: String(systemCount) })
@@ -1015,7 +1082,7 @@ export function ProcessesSegment({
             : {
                 icon: 'activity',
                 title:
-                  scope === 'business' && processes
+                  scope === 'business' && processes && !compact
                     ? zh.hostOps.process.emptyBusiness
                     : zh.hostOps.process.empty,
                 action: disabled ? undefined : (
@@ -1039,12 +1106,16 @@ export function KeysSegment({
   target = HOST_OPS_TARGET_SELF,
   disabled,
   onAdd,
+  hideRefresh = false,
+  writeDisabledReason,
+  confirmInline = false,
+  onAfterWrite,
 }: {
   hubId: string;
   target?: string;
   disabled: boolean;
   onAdd: () => void;
-}) {
+} & OpsSegmentHostProps) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsKey | null>(null);
   const toast = useToast();
@@ -1092,7 +1163,10 @@ export function KeysSegment({
     await queryClient.invalidateQueries({
       queryKey: hostOpsQueryKey(hubId, target, 'keys.list', {}),
     });
+    onAfterWrite?.();
   };
+
+  const addBlock = writeBlockReason(disabled, writeDisabledReason) ?? (readOnly ? zh.hostOps.noPriv : undefined);
 
   const columns: ColumnDef<HostOpsKey>[] = [
     {
@@ -1126,7 +1200,8 @@ export function KeysSegment({
   ];
 
   const rowActionDisabled = (_ref: ActionRef, key: HostOpsKey): string | undefined => {
-    if (disabled) return zh.channels.controlFailed;
+    const block = writeBlockReason(disabled, writeDisabledReason);
+    if (block) return block;
     if (readOnly) return zh.hostOps.noPriv;
     if (key.hubKey) return zh.hostOps.keys.protected;
     if (!key.managed) return zh.hostOps.keys.managedOnly;
@@ -1159,43 +1234,38 @@ export function KeysSegment({
             : {
                 icon: 'key',
                 title: zh.hostOps.keys.empty,
-                action: disabled ? undefined : (
-                  <Button
-                    label={zh.actions['hostOps.keyAdd']}
-                    size="sm"
-                    variant="primary"
-                    onClick={onAdd}
-                  />
+                action: addBlock ? undefined : (
+                  <Button label={zh.actions['hostOps.keyAdd']} size="sm" variant="primary" onClick={onAdd} />
                 ),
               }
         }
       />
       <Row gap={2}>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
+        {hideRefresh ? null : (
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={loading}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void reload()}
+          />
+        )}
         <Button
           label={zh.actions['hostOps.keyAdd']}
           icon="plus"
           size="sm"
           variant="primary"
-          disabled={disabled || readOnly}
-          disabledReason={
-            disabled ? zh.channels.controlFailed : readOnly ? zh.hostOps.noPriv : undefined
-          }
+          disabled={Boolean(addBlock)}
+          disabledReason={addBlock}
           onClick={onAdd}
         />
       </Row>
 
       {removeTarget ? (
-        <ConfirmAction
-          open
+        <OpsConfirm
+          inline={confirmInline}
           action={action('hostOps.keyRemove')}
           title={fmt(zh.hostOps.keys.removeTitle, { fingerprint: removeTarget.fingerprint })}
           body={zh.hostOps.keys.removeBody}
@@ -1225,6 +1295,7 @@ export function KeyAddForm({
   onAdded: () => void;
 }) {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const [publicKey, setPublicKey] = useState('');
   const [label, setLabel] = useState('');
   const [addError, setAddError] = useState<HostOpsError | null>(null);
@@ -1278,6 +1349,10 @@ export function KeyAddForm({
         return;
       }
       toast.show({ message: zh.hostOps.keys.added });
+      // 按 target 失效公钥列表：Peer 抽屉加完公钥回到列表即可见（不依赖宿主再刷新）。
+      void queryClient.invalidateQueries({
+        queryKey: hostOpsQueryKey(hubId, target, 'keys.list', {}),
+      });
       onAdded();
     } finally {
       setAdding(false);
@@ -1364,10 +1439,12 @@ function SystemErrorsSegment({
   hubId,
   target = HOST_OPS_TARGET_SELF,
   disabled,
+  hideRefresh = false,
 }: {
   hubId: string;
   target?: string;
   disabled: boolean;
+  hideRefresh?: boolean;
 }) {
   const logsQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'logs.errors', {}),
@@ -1447,17 +1524,19 @@ function SystemErrorsSegment({
           }
         />
       )}
-      <Row gap={2}>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
-      </Row>
+      {hideRefresh ? null : (
+        <Row gap={2}>
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={loading}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void reload()}
+          />
+        </Row>
+      )}
     </Stack>
   );
 }

@@ -1,6 +1,6 @@
 # host-ops 长耗时动作任务化（issue #17）— 并行契约
 
-> 状态：现行 ｜ 最后核验：2026-11-02 ｜ 关联：docs/host-ops.md
+> 状态：现行 ｜ 最后核验：2026-11-30 ｜ 关联：docs/host-ops.md
 > 范围：host-ops 长动作（call_task）异步化
 > 目的：`fw.apply` 可能超过 6 秒同步窗口。固定 `call_task` 契约，后端与 UI 可并行实现。
 > 2026-10-29（#50）：`kill` 动词已移除，`call_task` 只剩 `fw.apply` 使用。
@@ -23,12 +23,13 @@
 
 ## UI 使用范围
 
-- FirewallDrawer：`fw.apply` 用 `call_task`（拿到 task 后再从结果取 token，进入 60s 确认倒计时）。
+- 防火墙分段（`FirewallSegment`，仅 Hub 本机）：`fw.apply` 用 `call_task`（拿到 task 后再从结果取 token，进入 60s 确认倒计时）。
+- 优化/清理（`TuneSegment`，Hub 本机与 Peer 共用）：`tune.swap`、`tune.journal-vacuum`、`tune.apt-clean` 用 `call_task`；Peer 目标经 SSH 执行时 Agent 沿用同一长任务超时预算（`tune.swap` 900s，其余 180s）。
 - 其他动作不变。
 
 
 ## 实现记录
 
 - 后端：`agent/adapters/host_ops.py` 增加 `call_task`（task/write）+ `action_call_task`；`call` 行为不变。
-- UI：`callHostOpsTask` 提交 + 1s 轮询（120s 上限，AbortSignal）；仅 FirewallDrawer `fw.apply` 使用。
+- UI：`callHostOpsTask` 提交 + 1s 轮询（120s 上限，AbortSignal）；防火墙 `fw.apply` 与优化分段的长任务动词使用。
 - staging：`call_task fw.apply` 返回 taskId，轮询 done 得到 token，confirm 成功；测试规则已清空。

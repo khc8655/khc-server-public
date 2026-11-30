@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Banner, Button, CodeBlock, Stack, type TableEmpty } from '../../ui';
+import { useEffect, useRef, useState } from 'react';
+import { Banner, Button, Card, CodeBlock, InlineError, Row, Stack, type TableEmpty } from '../../ui';
+import { ConfirmAction } from '../../patterns';
+import { actionMeta, type ActionRef } from '../../registry/actions';
 import { zh, fmt } from '../../i18n/zh';
 import { formatStamp } from '../../i18n/format';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
@@ -155,5 +157,90 @@ export function TaskRunningNote({
         ? fmt(zh.hostOps.taskRunningWithId, { seconds: String(seconds), taskId: progress.taskId })
         : fmt(zh.hostOps.taskRunning, { seconds: String(seconds) })}
     </p>
+  );
+}
+
+export interface OpsConfirmProps {
+  action: ActionRef;
+  title: string;
+  body: string;
+  confirmLabel: string;
+  targetName?: string;
+  /** 确认按钮是否用危险色；默认按注册表 kind（delete 才危险色），与 ConfirmAction 一致。 */
+  danger?: boolean;
+  /** 为真时渲染为抽屉内面板（ui-guidelines §8.3：抽屉内不再叠 Dialog），否则用页面级 ConfirmAction。 */
+  inline?: boolean;
+  onCancel: () => void;
+  /** 失败时抛错：错误留在确认面板内，便于原地重试。 */
+  onConfirm: () => Promise<void>;
+}
+
+/**
+ * 运维写操作的 L2 确认：页面上下文用 ConfirmAction 对话框；
+ * 抽屉上下文（Peer 抽屉、Swap 抽屉）用同一份文案渲染成抽屉内确认面板（换内容不换壳）。
+ */
+export function OpsConfirm({ inline = false, danger, ...props }: OpsConfirmProps) {
+  if (!inline) {
+    return (
+      <ConfirmAction
+        open
+        action={props.action}
+        title={props.title}
+        body={props.body}
+        confirmLabel={props.confirmLabel}
+        targetName={props.targetName}
+        onCancel={props.onCancel}
+        onConfirm={props.onConfirm}
+      />
+    );
+  }
+  return <InlineOpsConfirm {...props} danger={danger} />;
+}
+
+function InlineOpsConfirm({ action, title, body, confirmLabel, danger: dangerProp, onCancel, onConfirm }: Omit<OpsConfirmProps, 'inline'>) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement | null>(null);
+  const meta = actionMeta(action);
+  const danger = dangerProp ?? meta.kind === 'delete';
+
+  useEffect(() => {
+    // 确认面板可能出现在长表格下方：挂载时滚到可见处（jsdom 没有 scrollIntoView）。
+    ref.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, []);
+
+  return (
+    <div ref={ref} role="group" aria-label={title}>
+      <Card title={title}>
+        <Stack gap={3}>
+          {body.split('\n').map((line, index) => (
+            <p key={index} className="ui-dialog-text">
+              {line}
+            </p>
+          ))}
+          {error ? <InlineError message={error} /> : null}
+          <Row gap={2} justify="end">
+            <Button label={zh.common.cancel} disabled={pending} onClick={onCancel} />
+            <Button
+              label={confirmLabel}
+              variant={danger ? 'danger' : 'primary'}
+              loading={pending}
+              disabled={pending}
+              onClick={async () => {
+                setPending(true);
+                setError(null);
+                try {
+                  await onConfirm();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setPending(false);
+                }
+              }}
+            />
+          </Row>
+        </Stack>
+      </Card>
+    </div>
   );
 }

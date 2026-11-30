@@ -175,6 +175,10 @@ let tuneAptState = {
   cacheBytes: 180 * 1024 * 1024,
 };
 let lastCallTaskVerb = '';
+/** Peer snapshot 是否 root（false 时 Peer 写入口应整体禁用）。 */
+let peerSnapshotRoot = true;
+/** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
+let hubOffline = false;
 
 const logsErrorsPayload = {
   windowHours: 24,
@@ -244,6 +248,8 @@ function mockApi() {
   slimServicesMock = [];
   extraProcessesMock = [];
   lastCallTaskVerb = '';
+  peerSnapshotRoot = true;
+  hubOffline = false;
   tuneSwapState = {
     active: false,
     managed: false,
@@ -279,8 +285,9 @@ function mockApi() {
       const url = String(input);
       requests.push({ url, init });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
-      if (url === '/api/v1/nodes') return json({ nodes: [node] });
-      if (url === '/api/v1/nodes/tyo-1') return json({ node });
+      const currentNode = hubOffline ? { ...node, status: 'offline' } : node;
+      if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
+      if (url === '/api/v1/nodes/tyo-1') return json({ node: currentNode });
       if (url === '/api/v1/nodes/tyo-1/overview') {
         if (overviewOffline) {
           return json({
@@ -292,6 +299,9 @@ function mockApi() {
             state: null,
             overview: emptyOverview,
           });
+        }
+        if (hubOffline) {
+          return json({ node: currentNode, reachable: false, route: 'direct', via: 'fetch', error: 'timeout', state: null, overview: emptyOverview });
         }
         return json({ node, ...agentState, overview: emptyOverview });
       }
@@ -511,7 +521,7 @@ function mockApi() {
               version: '1.4.0',
               scriptVersion: '1.4.0',
               python: '3.11',
-              root: true,
+              root: peerSnapshotRoot,
               nft: true,
               hostname: 'peer-1',
               uptime: NOW - 100,
@@ -1116,11 +1126,48 @@ describe('服务分段内的系统错误折叠区（批次 2 修正：5 个分�
   });
 });
 
-describe('Peer 运维（内网穿透页，不受本次重组影响）', () => {
+function onboardPeer() {
+  hostOpsConfig = {
+    peers: {
+      'peer-1': { enabled: true, host: '10.99.0.2', port: 22, user: 'khcops', hostKey: 'ssh-ed25519 PEERHOSTKEY' },
+    },
+  };
+  hostOpsConfigExists = true;
+}
+
+function hostOpsCalls(verb: string, target?: string): { verb: string; target: string; params: Record<string, unknown> }[] {
+  return requests
+    .filter((item) => /\/apps\/host-ops\/call(_task)?$/.test(item.url) && item.init?.body)
+    .map((item) => {
+      const body = JSON.parse(String(item.init?.body)) as {
+        params?: { target?: string; verb?: string; params?: Record<string, unknown> };
+      };
+      return {
+        verb: body.params?.verb ?? '',
+        target: body.params?.target ?? '',
+        params: body.params?.params ?? {},
+      };
+    })
+    .filter((call) => call.verb === verb && (target === undefined || call.target === target));
+}
+
+async function openPeerOps() {
+  await renderRoute('/hubs/tyo-1/wireguard?drawer=peer:peer-1');
+  await userEvent.click(await screen.findByRole('tab', { name: '运维' }));
+}
+
+function rowOf(text: string): HTMLTableRowElement {
+  const row = screen
+    .getAllByText(text)
+    .map((element) => element.closest('tr'))
+    .find((element): element is HTMLTableRowElement => element !== null);
+  if (!row) throw new Error(`missing row ${text}`);
+  return row;
+}
+
+describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () => {
   it('Peer 运维标签完成未接入向导并自动获取状态', async () => {
-    await renderRoute('/hubs/tyo-1/wireguard?drawer=peer:peer-1');
-    const tab = await screen.findByRole('tab', { name: '运维' });
-    await userEvent.click(tab);
+    await openPeerOps();
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '生成接入命令' }));
@@ -1130,10 +1177,134 @@ describe('Peer 运维（内网穿透页，不受本次重组影响）', () => {
     expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: '确认指纹' }));
-    expect(await screen.findByRole('button', { name: '获取状态' })).toBeTruthy();
-    expect(await screen.findByText('10.99.0.2:22')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '刷新' })).toBeTruthy();
     await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
     expect(screen.getByRole('button', { name: '进程' })).toBeTruthy();
+    // 接入成功后只自动拉一次状态（不因 onboarded 翻转 + 手动调用而双发）
+    expect(hostOpsCalls('snapshot', 'peer-1').filter((call) => !call.params.processes)).toHaveLength(1);
+  });
+
+  it('已接入：四段渲染，不出现防火墙/定时任务/服务精简；打开只拉一次状态，顶部唯一刷新重拉状态与当前分段', async () => {
+    onboardPeer();
+    await openPeerOps();
+
+    await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
+    for (const name of ['服务', '进程', '清理与优化', 'SSH 公钥']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
+    expect(screen.queryByRole('button', { name: '防火墙' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '定时任务' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '可精简系统服务' })).toBeNull();
+    expect(screen.getByText(/脚本 1\.4\.0 · 状态更新于/)).toBeTruthy();
+    // 只有一个「刷新」（分段自带刷新隐藏）
+    expect(await screen.findAllByText('caddy.service')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '刷新' })).toHaveLength(1);
+    expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('svc.slim-list')).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(2));
+    await waitFor(() => expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(2));
+
+    // 服务：只有日志 + 重启（无清除失败状态）；重启在抽屉内原地确认，不叠 Dialog
+    const caddyRow = rowOf('caddy.service');
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '清除失败状态' })).toBeNull();
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重启' }));
+    const confirm = await screen.findByRole('group', { name: '重启服务 caddy.service？' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '重启' }));
+    await waitFor(() => expect(hostOpsCalls('svc.restart', 'peer-1')).toHaveLength(1));
+    // 写后按 target 失效服务清单 + 刷新 Peer 状态带
+    await waitFor(() => expect(hostOpsCalls('svc.list', 'peer-1')).toHaveLength(3));
+    await waitFor(() => expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(3));
+  });
+
+  it('进程段只取内存前 10，点行在叠加抽屉看只读详情（无结束进程）', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: '进程' }));
+    expect(await screen.findByText('内存占用前 10 个进程 · 只读，点行查看详情')).toBeTruthy();
+    const calls = hostOpsCalls('snapshot', 'peer-1').filter((call) => call.params.processes);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.params).toMatchObject({ processes: true, sort: 'mem', limit: 10 });
+    expect(screen.queryByRole('button', { name: '按 CPU' })).toBeNull();
+
+    await userEvent.click((await screen.findAllByText('php-fpm'))[0]!);
+    const detail = await screen.findByRole('dialog', { name: /php-fpm（PID 43）/ });
+    expect(within(detail).getByText('进程列表只读，面板不提供结束进程操作。')).toBeTruthy();
+    expect(within(detail).getAllByText('php-fpm').length).toBeGreaterThan(1);
+    expect(within(detail).queryByRole('button', { name: /结束/ })).toBeNull();
+  });
+
+  it('清理与优化：Swap 开启在抽屉内 L2 确认后才执行（target = Peer）', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: '清理与优化' }));
+    await screen.findAllByText('Swap 交换空间');
+    await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
+    await userEvent.click(await screen.findByRole('button', { name: '开启 2G Swap' }));
+    const confirm = await screen.findByRole('group', { name: '开启 2G Swap？' });
+    expect(hostOpsCalls('tune.swap')).toHaveLength(0);
+    expect(screen.getAllByRole('dialog')).toHaveLength(2);
+    await userEvent.click(within(confirm).getByRole('button', { name: '开启 2G Swap' }));
+    await waitFor(() => expect(hostOpsCalls('tune.swap', 'peer-1')).toHaveLength(1));
+  });
+
+  it('SSH 公钥：添加后按 Peer target 刷新公钥列表', async () => {
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
+    expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '添加公钥' }));
+    const field = await screen.findByLabelText('公钥');
+    await userEvent.type(field, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeer peer@pc');
+    const buttons = screen.getAllByRole('button', { name: '添加公钥' });
+    await userEvent.click(buttons[buttons.length - 1]!);
+    await waitFor(() => expect(hostOpsCalls('keys.add', 'peer-1')).toHaveLength(1));
+    await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(2));
+  });
+
+  it('无 root 权限时四段写按钮全部禁用并给出原因，读查询照常', async () => {
+    onboardPeer();
+    peerSnapshotRoot = false;
+    await openPeerOps();
+    expect(await screen.findByText('该主机没有管理员权限，仅可查看。')).toBeTruthy();
+
+    await screen.findAllByText('caddy.service');
+    const caddyRow = rowOf('caddy.service');
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+    const restart = await screen.findByRole('menuitem', { name: '重启' });
+    expect((restart as HTMLButtonElement).disabled).toBe(true);
+    expect(restart.getAttribute('title')).toBe('该主机没有管理员权限，仅可查看。');
+    // 再点一次「更多操作」收起菜单（Esc 会连同 Peer 抽屉一起关掉）
+    await userEvent.click(within(caddyRow).getByRole('button', { name: '更多操作' }));
+
+    await userEvent.click(screen.getByRole('button', { name: '清理与优化' }));
+    const enable2g = await screen.findByRole('button', { name: '开启 2G' });
+    expect((enable2g as HTMLButtonElement).disabled).toBe(true);
+    expect(enable2g.getAttribute('title')).toBe('该主机没有管理员权限，仅可查看。');
+
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    const add = await screen.findByRole('button', { name: '添加公钥' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('Hub 离线时写入口与刷新禁用并显示原因，不发起 host-ops 请求', async () => {
+    onboardPeer();
+    hubOffline = true;
+    await openPeerOps();
+    const banners = await screen.findAllByText('节点不可达，暂时不能执行该操作');
+    expect(banners.length).toBeGreaterThan(0);
+    const refresh = screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    const add = screen.getByRole('button', { name: '添加公钥' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(add.getAttribute('title')).toBe('节点不可达，暂时不能执行该操作');
+    expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(0);
   });
 });
 
@@ -1306,10 +1477,51 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
     expect(await screen.findByRole('button', { name: '4G' })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '4G' }));
     await userEvent.click(screen.getByRole('button', { name: '开启 4G Swap' }));
+    // 审计 02（P0）：抽屉内先 L2 确认（换内容不换壳，不叠 Dialog），确认前不提交任务
+    const confirm = await screen.findByRole('group', { name: '开启 4G Swap？' });
+    expect(lastCallTaskVerb).toBe('');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '开启 4G Swap' }));
 
     await waitFor(() => {
       expect(screen.getAllByText('已开启 · 4.0 GiB').length).toBeGreaterThan(0);
     });
+  });
+
+  it('Swap 抽屉「关闭」先在抽屉内确认，文案写明 OOM 风险、内存余量校验与恢复办法；取消不执行', async () => {
+    tuneSwapState = {
+      ...tuneSwapState,
+      active: true,
+      managed: true,
+      external: false,
+      totalBytes: 2 * 1024 * 1024 * 1024,
+      sources: ['/swapfile'],
+    };
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await screen.findAllByText('Swap 交换空间');
+    await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
+    const drawer = await screen.findByRole('dialog');
+    const dangerClose = () =>
+      within(drawer)
+        .getAllByRole('button', { name: '关闭' })
+        .find((button) => button.className.includes('danger'));
+    await waitFor(() => expect(dangerClose()).toBeTruthy());
+    await userEvent.click(dangerClose()!);
+
+    let confirm = await screen.findByRole('group', { name: '关闭并删除 Swap？' });
+    expect(within(confirm).getByText(/OOM/)).toBeTruthy();
+    expect(within(confirm).getByText(/校验可用内存余量/)).toBeTruthy();
+    expect(within(confirm).getByText(/随时重新开启/)).toBeTruthy();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '取消' }));
+    expect(lastCallTaskVerb).toBe('');
+
+    await userEvent.click(dangerClose()!);
+    confirm = await screen.findByRole('group', { name: '关闭并删除 Swap？' });
+    await userEvent.click(within(confirm).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(lastCallTaskVerb).toBe('tune.swap'));
+    await waitFor(() => expect(screen.getAllByText('未开启').length).toBeGreaterThan(0));
   });
 
   it('外部自带 Swap 隐藏操作按钮；内核不支持 BBR 时展示「内核不支持」并禁用开启', async () => {
