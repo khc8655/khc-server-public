@@ -75,6 +75,7 @@ export function CommandPalette({ open, groups, onClose, onSelect }: CommandPalet
         onClose();
       }
     } else if (event.key === 'Escape') {
+      event.stopPropagation();
       onClose();
     }
   };

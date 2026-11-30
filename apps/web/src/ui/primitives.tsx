@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -318,6 +319,11 @@ export interface TruncateProps {
   mode?: TruncateMode;
   /** 仅用于标题等需要语义化的位置 */
   as?: 'span' | 'div';
+  /**
+   * 截断时是否允许键盘聚焦看全文。已在可交互元素里（按钮、Tab、可点击的行）时传 false，
+   * 避免「按钮套可聚焦元素」；外层获得焦点时由外层提供全文（DS-09）。
+   */
+  focusable?: boolean;
 }
 
 interface TipState {
@@ -326,14 +332,42 @@ interface TipState {
   text: string;
 }
 
+const TIP_GAP = 6;
+const TIP_MARGIN = 8;
+
+/** 把提示框限制在视口内：右侧放不下往左推，下方放不下翻到锚点上方（render #9）。 */
+export function placeTooltip(
+  anchor: { left: number; top: number; bottom: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { x: number; y: number } {
+  const maxX = viewport.width - size.width - TIP_MARGIN;
+  const x = Math.max(TIP_MARGIN, Math.min(anchor.left, maxX));
+  let y = anchor.bottom + TIP_GAP;
+  if (y + size.height > viewport.height - TIP_MARGIN) {
+    y = Math.max(TIP_MARGIN, anchor.top - size.height - TIP_GAP);
+  }
+  return { x, y };
+}
+
+function isOverflowing(node: HTMLElement | null): boolean {
+  if (!node) return false;
+  if (node.scrollWidth > node.clientWidth + 1) return true;
+  // 中段省略：头部那段被压缩才算截断
+  const head = node.querySelector<HTMLElement>('.ui-truncate-head');
+  return Boolean(head && head.scrollWidth > head.clientWidth + 1);
+}
+
 /**
  * 所有用户数据必须经 Truncate 渲染（ui-spec §4.27）：
- * 截断后悬停 300ms 或键盘聚焦显示全文，复制永远拿到全文。
+ * 真正被截断时，悬停 300ms 或键盘聚焦显示全文；没截断时不进 Tab 序列（DS-09）。复制永远拿到全文。
  */
-export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
+export function Truncate({ text, mode = 'end', as = 'span', focusable = true }: TruncateProps) {
   const ref = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<number | null>(null);
   const [tip, setTip] = useState<TipState | null>(null);
+  const [overflowed, setOverflowed] = useState(false);
 
   const clearTimer = () => {
     if (timer.current !== null) {
@@ -344,11 +378,12 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
 
   const show = (delay: number) => {
     clearTimer();
+    if (!isOverflowing(ref.current)) return;
     timer.current = window.setTimeout(() => {
       const node = ref.current;
       if (!node) return;
       const rect = node.getBoundingClientRect();
-      setTip({ x: rect.left, y: rect.bottom + 6, text });
+      setTip({ x: rect.left, y: rect.bottom + TIP_GAP, text });
     }, delay);
   };
 
@@ -359,24 +394,54 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
 
   useEffect(() => () => clearTimer(), []);
 
+  // 是否截断随容器宽度变化，ResizeObserver 不可用（旧浏览器/jsdom）时只测一次。
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || mode === 'none') return;
+    const measure = () => setOverflowed(isOverflowing(node));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, mode]);
+
+  // 提示框渲染后再按真实尺寸做边界翻转
+  useLayoutEffect(() => {
+    const node = tipRef.current;
+    const anchor = ref.current;
+    if (!tip || !node || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const next = placeTooltip(
+      rect,
+      { width: node.offsetWidth, height: node.offsetHeight },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    if (next.x !== tip.x || next.y !== tip.y) setTip({ ...tip, ...next });
+  }, [tip]);
+
   const common = {
     ref: (node: HTMLElement | null) => {
       ref.current = node;
     },
-    tabIndex: 0,
+    tabIndex: focusable && overflowed ? 0 : undefined,
     onMouseEnter: () => show(300),
     onMouseLeave: hide,
     onFocus: () => show(0),
     onBlur: hide,
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key === 'Escape') hide();
+      // 提示开着时 Esc 只收提示，不冒泡关掉外层浮层
+      if (event.key === 'Escape' && tip) {
+        event.stopPropagation();
+        hide();
+      }
     },
   };
 
   const tooltip =
     tip && typeof document !== 'undefined'
       ? createPortal(
-          <span className="ui-tooltip" role="tooltip" style={{ top: tip.y, left: tip.x }}>
+          <span className="ui-tooltip" role="tooltip" ref={tipRef} style={{ top: tip.y, left: tip.x }}>
             {tip.text}
           </span>,
           document.body,
@@ -384,12 +449,7 @@ export function Truncate({ text, mode = 'end', as = 'span' }: TruncateProps) {
       : null;
 
   if (mode === 'none') {
-    return (
-      <span className="ui-truncate-none">
-        {text}
-        {tooltip}
-      </span>
-    );
+    return <span className="ui-truncate-none">{text}</span>;
   }
 
   if (mode === 'middle' && text.length > 18) {

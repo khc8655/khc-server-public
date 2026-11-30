@@ -13,11 +13,16 @@ import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
 import { Button, Icon, type ButtonVariant, type ControlSize } from './primitives';
 import { zh } from '../i18n/zh';
+import { isTopLayer, useOverlayLayer } from './overlayStack';
 
 /* ------------------------------------------------------------- FocusTrap */
 
 /** 浮层公共行为（ui-spec §6.3）：Tab 在容器内循环，关闭后焦点归还触发元素。 */
-function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, open: boolean) {
+function useFocusTrap<T extends HTMLElement>(
+  containerRef: RefObject<T | null>,
+  open: boolean,
+  layer: { current: number },
+) {
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -30,6 +35,8 @@ function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, 
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
+      // 叠了多层时只有栈顶浮层接管 Tab（DS-03）。
+      if (!isTopLayer(layer.current)) return;
       const container = containerRef.current;
       if (!container) return;
       const focusables = container.querySelectorAll<HTMLElement>(
@@ -52,7 +59,7 @@ function useFocusTrap<T extends HTMLElement>(containerRef: RefObject<T | null>, 
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [containerRef, open]);
+  }, [containerRef, open, layer]);
 }
 
 
@@ -76,8 +83,6 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
 
-  useFocusTrap(panelRef, open);
-
   const requestClose = useCallback(() => {
     if (dirty) {
       // ui-guidelines §8.3：抽屉内不再叠 Dialog，改为在抽屉内提示未保存修改。
@@ -86,20 +91,16 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
     }
     onClose();
   }, [dirty, onClose]);
-  const requestCloseRef = useRef(requestClose);
-  requestCloseRef.current = requestClose;
+  // Esc 只关栈顶浮层（DS-03）：抽屉里开着菜单/对话框时，Esc 先关它们。
+  const layer = useOverlayLayer(open, requestClose);
+  useFocusTrap(panelRef, open, layer);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestCloseRef.current();
-    };
-    window.addEventListener('keydown', onKey);
     const first = bodyRef.current?.querySelector<HTMLElement>(
       'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
     );
     first?.focus();
-    return () => window.removeEventListener('keydown', onKey);
     // 只在 open 变 true 时聚焦首个输入；父组件重渲染不能把焦点抢回顶部。
   }, [open]);
 
@@ -167,22 +168,15 @@ export function Dialog({ open, title, children, footer, onClose, labelledBy }: D
   const titleId = useId();
   const ref = useRef<HTMLDivElement | null>(null);
 
-  useFocusTrap(ref, open);
-
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const layer = useOverlayLayer(open, onClose);
+  useFocusTrap(ref, open, layer);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current();
-    };
-    window.addEventListener('keydown', onKey);
     const focusTarget =
       ref.current?.querySelector<HTMLElement>('[data-autofocus]') ??
       ref.current?.querySelector<HTMLElement>('input, button');
     focusTarget?.focus();
-    return () => window.removeEventListener('keydown', onKey);
     // 只在 open 变 true 时聚焦；避免父组件每次渲染重置光标。
   }, [open]);
 
@@ -379,17 +373,10 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
     };
   }, [open, anchor, align]);
 
-  useEffect(() => {
-    if (!open || !anchor) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        anchor.focus();
-        onCloseRef.current();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, anchor]);
+  useOverlayLayer(open && Boolean(anchor), () => {
+    anchor?.focus();
+    onCloseRef.current();
+  });
 
   if (!open || !anchor) return null;
 

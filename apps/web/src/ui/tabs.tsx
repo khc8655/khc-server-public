@@ -28,7 +28,7 @@ export function Tabs({
           onClick={() => onChange(item.key)}
         >
           <span className="ui-tab-label">
-            <Truncate text={item.label} mode="end" />
+            <Truncate text={item.label} mode="end" focusable={false} />
           </span>
           {item.count !== undefined ? <span className="ui-tab-count">{item.count}</span> : null}
         </button>
