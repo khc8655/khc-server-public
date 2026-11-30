@@ -57,14 +57,36 @@ export function shortFingerprint(value: string): string {
   return `${value.slice(0, 4)}…${value.slice(-4)}`;
 }
 
-/** 秒级运行时长。 */
-export function formatDuration(seconds: number): string {
-  if (seconds < 60) return fmt('{n} 秒', { n: seconds });
-  const minutes = Math.floor(seconds / 60);
+/**
+ * 秒级运行时长。precision=1（默认）只给最大单位「3 天」；precision=2 再带一级「3 天 4 小时」「2 小时 5 分钟」。
+ * 节点概况的运行时间与主机页统一走这里（DS-08）。
+ */
+export function formatDuration(seconds: number, options: { precision?: 1 | 2 } = {}): string {
+  const precision = options.precision ?? 1;
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return fmt('{n} 秒', { n: total });
+  const minutes = Math.floor(total / 60);
   if (minutes < 60) return fmt('{n} 分钟', { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return fmt('{n} 小时', { n: hours });
-  return fmt('{n} 天', { n: Math.floor(hours / 24) });
+  if (hours < 24) {
+    const restMinutes = minutes % 60;
+    return precision === 2 && restMinutes > 0
+      ? fmt('{h} 小时 {m} 分钟', { h: hours, m: restMinutes })
+      : fmt('{n} 小时', { n: hours });
+  }
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return precision === 2 && restHours > 0
+    ? fmt('{d} 天 {h} 小时', { d: days, h: restHours })
+    : fmt('{n} 天', { n: days });
+}
+
+/** 本地时区日期 YYYY-MM-DD（不要用 toISOString，那是 UTC，东八区 0–8 点会差一天）。 */
+export function formatDate(unixSeconds: number | null | undefined): string {
+  if (unixSeconds === null || unixSeconds === undefined || unixSeconds <= 0) return '—';
+  const date = new Date(unixSeconds * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 
@@ -83,7 +105,10 @@ export function formatExpiry(unixSeconds: number | null | undefined, now = Date.
   return fmt('{n} 天后', { n: days });
 }
 
-/** 字节 → GiB/MiB（运维状态用）。 */
+/**
+ * 字节 → 二进制单位 B/KiB/MiB/GiB/TiB（全站唯一的字节格式化，DS-08；单位待主人拍板：规范 §8.4 写的是 MB/GB）。
+ * <100 保留 1 位小数，≥100 取整；纯字节不带小数。
+ */
 export function formatBytes(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -93,7 +118,8 @@ export function formatBytes(value: number | null | undefined): string {
     size /= 1024;
     index += 1;
   }
-  return `${size >= 100 ? Math.round(size) : size.toFixed(1)} ${units[index]}`;
+  const text = index === 0 || size >= 100 ? String(Math.round(size)) : size.toFixed(1);
+  return `${text} ${units[index]}`;
 }
 
 /** 0–100 百分比。 */

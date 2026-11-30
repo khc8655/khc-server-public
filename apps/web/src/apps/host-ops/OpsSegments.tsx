@@ -908,7 +908,7 @@ export function ProcessesSegment({
     },
     {
       key: 'cpu',
-      type: 'text',
+      type: 'number',
       header: zh.hostOps.process.cpu,
       value: (process) => formatPercent(process.cpu),
     },
@@ -926,7 +926,7 @@ export function ProcessesSegment({
     },
     {
       key: 'mem',
-      type: 'text',
+      type: 'number',
       header: zh.hostOps.process.mem,
       value: (process) =>
         process.mem === null ? '—' : formatBytes(process.mem * 1024 * 1024),

@@ -5,7 +5,7 @@ import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agen
 import { ApiError } from '../data/client';
 import { pickFailedUnits } from '../data/failedUnits';
 import { splitFailedUnits } from '../data/managedUnits';
-import { formatBytes, formatRelativeTime } from '../i18n/format';
+import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
 import {
   NodeAccessLine,
@@ -29,16 +29,6 @@ import {
   StatusDot,
 } from '../ui';
 import { expiryTone, isExpiringSoon, resourceTone } from '../registry/thresholds';
-
-function formatUptime(seconds: number | null | undefined): string | null {
-  if (!seconds || seconds <= 0) return null;
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
-  return `${minutes} 分钟`;
-}
 
 function meterTone(kind: string, pct: number): 'normal' | 'warn' | 'danger' {
   if (kind !== 'cpu' && kind !== 'mem' && kind !== 'disk') return 'normal';
@@ -333,7 +323,8 @@ export default function HubOverviewPage() {
   const sysInfo = [hostStatic?.hostname, hostStatic?.os, hostStatic?.kernel]
     .filter((item): item is string => Boolean(item && item.trim()))
     .join(' · ');
-  const uptimeText = formatUptime(hostStatic?.uptime);
+  const uptimeText =
+    hostStatic?.uptime && hostStatic.uptime > 0 ? formatDuration(hostStatic.uptime, { precision: 2 }) : null;
   const services =
     snapshot?.ops?.services?.services && snapshot.ops.services.services.length > 0
       ? snapshot.ops.services.services
@@ -352,8 +343,7 @@ export default function HubOverviewPage() {
           <div className="ui-host-meters">
             {meters.map((meter) => {
               const tone = meterTone(meter.key, meter.pct);
-              const pctText =
-                meter.key === 'cpu' ? `${meter.pct.toFixed(1)}%` : `${meter.pct.toFixed(0)}%`;
+              const pctText = formatPercent(meter.pct);
               return (
                 <div className="ui-meter" key={meter.key}>
                   <div className="ui-meter-head">

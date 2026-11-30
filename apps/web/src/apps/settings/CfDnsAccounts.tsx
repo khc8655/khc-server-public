@@ -48,7 +48,7 @@ import {
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { toErrorText } from '../../i18n/errors';
-import { formatClock } from '../../i18n/format';
+import { formatClock, formatDate } from '../../i18n/format';
 
 type DrawerState = {
   mode: 'create' | 'edit';
@@ -729,11 +729,11 @@ function buildDomainRow(
   };
   const boundNodes = nodes.filter((node) => node.domain && matches(node.domain));
   const cert = certs.find((item) => item.domains.some(matches));
-  const certValidUntil = cert?.notAfter ? new Date(cert.notAfter * 1000) : null;
+  const certValidUntil = cert?.notAfter ? formatDate(cert.notAfter) : null;
   const hasAutoNodeCert = boundNodes.some((node) => node.accessMode === 'domain');
   const certSummary = cert
     ? certValidUntil
-      ? fmt(zh.cfDns.domainCertUntil, { date: certValidUntil.toISOString().slice(0, 10) })
+      ? fmt(zh.cfDns.domainCertUntil, { date: certValidUntil })
       : zh.cfDns.domainCertPresent
     : hasAutoNodeCert
       ? '节点 Caddy 自动签发'

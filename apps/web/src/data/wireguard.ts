@@ -426,20 +426,6 @@ export function nextPeerAddress(config: WgConfig): string {
   return `${prefix}.${candidate}/32`;
 }
 
-/** 流量显示：B/KB/MB/GB，1 位小数（ui-spec §5.8）。 */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const digits = unit === 0 ? 0 : 1;
-  return `${value.toFixed(digits)} ${units[unit]}`;
-}
-
 export function splitAllowedIps(value: string): string[] {
   return value
     .split(',')
