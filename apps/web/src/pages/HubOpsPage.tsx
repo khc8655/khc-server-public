@@ -536,10 +536,7 @@ export default function HubOpsPage() {
           action={<Button label={zh.hostOps.liveReconnect} size="sm" onClick={live.reconnect} />}
         />
       ) : null}
-      {channels.control.reachable === false && channels.control.error ? (
-        <Banner tone="warn" title={channels.control.error} description={zh.channels.controlFailed} />
-      ) : null}
-      {opsDisabled ? <Banner tone="neutral" title={zh.hostOps.offlineBanner} /> : null}
+      {/* S-05：离线只由外壳 HubReadOnlyNotice 渲染一条横幅，本页不再叠加。 */}
 
       <StatusBar tiles={tiles} action={diagAction} />
 

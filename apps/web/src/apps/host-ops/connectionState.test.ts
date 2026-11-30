@@ -21,6 +21,13 @@ describe('connectionState 三态', () => {
     expect(result.tone).toBe('ok');
   });
 
+  it('从未上线的新节点 → 待接入（中性，不报离线）', () => {
+    const result = state('not-installed');
+    expect(result.kind).toBe('not-installed');
+    expect(result.label).toBe('待接入');
+    expect(result.tone).toBe('neutral');
+  });
+
   it('未确认 → 探测中（中性）', () => {
     const result = state('unknown');
     expect(result.kind).toBe('unknown');

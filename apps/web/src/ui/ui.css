@@ -2262,6 +2262,29 @@
   flex: none;
 }
 
+.ui-banner-detail {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.ui-banner-detail > summary {
+  cursor: pointer;
+}
+
+.ui-banner-detail > pre {
+  margin: var(--s1) 0 0;
+  max-height: 120px;
+  overflow: auto;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 壳层节点离线横幅与页标题之间留白（render #6） */
+.ui-hub-notice {
+  margin-bottom: var(--s5);
+}
+
 .ui-inline-error {
   margin: 0;
   font-size: var(--fs-xs);
@@ -4668,6 +4691,24 @@
   border-color: var(--border-strong);
 }
 
+/* render #10：长域名在 chip 内省略而不是溢出；箭头统一固定在最右 */
+.ui-triage-chip > .ui-triage-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-triage-chip > .ui-triage-desc {
+  flex: none;
+}
+
+.ui-triage-chip > .ui-triage-arrow {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+}
+
 /* ============================== Hub 工作区单行清爽栏 ============================== */
 .ui-hubbar {
   position: sticky;
@@ -4903,14 +4944,15 @@
     overflow: hidden;
   }
 
-  .ui-triage-desc {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
+  .ui-triage-chip > .ui-triage-name {
+    flex: 1 1 auto;
   }
 
-  .ui-triage-desc {
-    flex: 1;
+  .ui-triage-chip > .ui-triage-desc {
+    flex: 0 1 auto;
+    max-width: 40%;
+    min-width: 0;
+    overflow: hidden;
     text-align: right;
   }
 
@@ -5589,4 +5631,43 @@ button.ui-statusbar-tile:hover {
   white-space: nowrap;
   font-size: var(--fs-xs);
   color: var(--text-2);
+/* 节点工作区窄屏页头与状态带（render #12）：
+   节点名已在节点条常驻，页头的节点 chip 隐藏，副标题允许换行；
+   主机运维状态带的「诊断」入口并入状态格末尾，不再单独占一行。 */
+@media (max-width: 639px) {
+  .ui-hub-content .ui-page-sub {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .ui-hub-content .ui-page-sub .ui-scope {
+    display: none;
+  }
+
+  .ui-hub-content .ui-page-summary,
+  .ui-hub-content .ui-page-summary .ui-truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .ui-statusbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+  }
+
+  .ui-statusbar-tiles {
+    display: contents;
+  }
+
+  .ui-statusbar-action {
+    justify-content: stretch;
+    min-width: 0;
+  }
+
+  .ui-statusbar-action > .ui-btn {
+    width: 100%;
+    height: 100%;
+  }
 }

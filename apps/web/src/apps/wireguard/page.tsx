@@ -1262,17 +1262,7 @@ export default function WireGuardPage() {
       priority: 0,
     });
   }
-  // 只有「明确离线」才提示节点不可达；探测中/请求失败属于未确认，交给按钮的
-  // writeDisabledReason 提示「暂时无法确认节点连接」，避免误报离线。
-  if (nodeOffline) {
-    banners.push({
-      key: 'offline',
-      tone: 'danger',
-      title: zh.wireguard.offlineTitle,
-      description: runtime?.error ?? zh.wireguard.offlineDesc,
-      priority: 1,
-    });
-  }
+  // S-05：离线横幅只由外壳 HubReadOnlyNotice 渲染一条（原始错误折进详情），页面不再重复。
   if (!hidePeers) {
     for (const rotation of rotations) {
       if (rotation.state === 'finalized') continue; // 等待下一次 apply 自动清理，无需提示
@@ -1333,7 +1323,8 @@ export default function WireGuardPage() {
         priority: rotation.state === 'cutover' ? 2 : 3,
       });
     }
-    if (adapterMissing || appsQuery.error) {
+    // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」。
+    if (channels.presence === 'managed-online' && (adapterMissing || appsQuery.error)) {
       banners.push({
         key: 'adapter',
         tone: 'warn',

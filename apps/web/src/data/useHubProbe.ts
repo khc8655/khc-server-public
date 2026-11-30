@@ -28,6 +28,7 @@ import type {
 import { fmt, zh } from '../i18n/zh';
 import { probeHubs } from './hubs';
 import { HUB_PROBE_CACHE_KEY, hubsQueryOptions } from './queries';
+import { isAgentNotInstalled } from './channels';
 
 /** 探测阶段：进行中 / 已拿到结论 / 请求本身失败 */
 export type HubProbePhase = 'probing' | 'done' | 'failed';
@@ -60,6 +61,25 @@ export interface HubView extends Node {
   apps?: NodeProbeApp[];
   /** 首页与 VM 概况同源的投影（应用/Peer/转发/证书与接入证书结论） */
   projection?: NodeProbeProjection;
+  /** 本次探测的错误原文（不可达时） */
+  probeError?: string | null;
+}
+
+/** S-03：本次探测确认不可达、从未上线且不是鉴权错误 → 待接入（未安装 Agent），中性状态，不算离线。 */
+export function hubNotInstalled(hub: HubView): boolean {
+  return (
+    hub.probed &&
+    isAgentNotInstalled({
+      reachable: hub.status === 'online' ? true : hub.status === 'offline' ? false : null,
+      lastSeenAt: hub.lastSeenAt,
+      error: hub.probeError,
+    })
+  );
+}
+
+/** 确认离线（有过上线记录的不可达节点）；待接入节点不算。 */
+export function hubConfirmedOffline(hub: HubView): boolean {
+  return hub.probed && hub.status === 'offline' && !hubNotInstalled(hub);
 }
 
 export interface HubStatusView {
@@ -105,6 +125,7 @@ export function hubStatusView(
       : { tone: 'neutral', label: zh.status.probing };
   }
   if (hub.status === 'online') return { tone: 'ok', label: zh.status.online };
+  if (hubNotInstalled(hub)) return { tone: 'neutral', label: zh.status.notInstalledAgent };
   const outage = hubOutageLabel(hub, nowMs);
   return { tone: 'danger', label: outage ? `${zh.status.offline} · ${outage}` : zh.status.offline };
 }
@@ -252,6 +273,7 @@ export function useHubProbe() {
         status: hit.reachable ? ('online' as const) : ('offline' as const),
         lastSeenAt: hit.lastSeenAt ?? (hit.reachable ? result!.probedAt : node.lastSeenAt),
         probed: true,
+        probeError: hit.error,
         apps: hit.apps,
         ...(hit.projection ? { projection: hit.projection } : {}),
       };
@@ -260,8 +282,9 @@ export function useHubProbe() {
 
   const counts = useMemo(() => {
     const online = hubs.filter((hub) => hub.status === 'online').length;
-    const offline = hubs.filter((hub) => hub.status === 'offline').length;
-    return { online, offline, total: hubs.length };
+    const offline = hubs.filter(hubConfirmedOffline).length;
+    const notInstalled = hubs.filter(hubNotInstalled).length;
+    return { online, offline, notInstalled, total: hubs.length };
   }, [hubs]);
 
   // 列表里出现本轮 probe 没覆盖的节点（最常见：刚创建节点、列表先刷新）时补一次探测，

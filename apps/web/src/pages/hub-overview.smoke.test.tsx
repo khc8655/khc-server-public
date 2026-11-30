@@ -318,8 +318,18 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
         ],
       },
     };
-    await renderOverview();
-    expect(await screen.findByText('节点不可达')).toBeTruthy();
+    const { container } = await renderOverview();
+    // S-05：离线只出 1 条横幅，标题带数据时间，原始错误折进「详情」
+    expect(await screen.findByText(/^节点离线 · 数据截至/)).toBeTruthy();
+    const dangerBanners = container.querySelectorAll('.ui-banner-danger');
+    expect(dangerBanners).toHaveLength(1);
+    expect(dangerBanners[0]!.querySelector('details summary')?.textContent).toBe('详情');
+    expect(dangerBanners[0]!.textContent).toContain('connect timeout');
+    expect(screen.queryByText('节点不可达')).toBeNull();
+    // render #5：离线指标只给总数并标注缓存；栅格固定 4 列
+    expect(screen.queryByText('应用在线')).toBeNull();
+    expect(container.textContent).toMatch(/缓存 · /);
+    expect(container.querySelector('.ui-kpi-strip')?.getAttribute('data-cols')).toBe('4');
     expect(screen.getByText('节点离线，暂无实时主机指标')).toBeTruthy();
     expect(screen.queryByText('0 / 2')).toBeNull();
     expect(screen.getAllByText('2').length).toBeGreaterThanOrEqual(2);

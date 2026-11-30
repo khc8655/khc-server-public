@@ -50,12 +50,14 @@ let listNodes: Record<string, unknown>[] = NODES;
 let resolvePending: ((response: Response) => void) | null = null;
 
 function probeBody() {
+  // 两个不可达节点都有近期上线记录 → 确认离线；从未上线的节点属于「待接入」（S-03），不在这里。
+  const recent = Math.floor(Date.now() / 1000) - 60;
   return {
     probedAt: 1_700_000_000,
     nodes: [
       { id: 'x86-2', reachable: true, route: 'direct', via: 'tcp', error: null, lastSeenAt: 1_700_000_000 },
-      { id: 'dead-node', reachable: false, route: 'direct', via: 'tcp', error: 'Hub 不可达', lastSeenAt: null },
-      { id: 'third', reachable: false, route: 'direct', via: 'tcp', error: 'Hub 不可达', lastSeenAt: null },
+      { id: 'dead-node', reachable: false, route: 'direct', via: 'tcp', error: 'Hub 不可达', lastSeenAt: recent },
+      { id: 'third', reachable: false, route: 'direct', via: 'tcp', error: 'Hub 不可达', lastSeenAt: recent },
     ],
   };
 }

@@ -32,9 +32,13 @@ export function TodoChips({ items, onOpen }: { items: TodoChip[]; onOpen: (to: s
             onClick={() => onOpen(chip.to)}
           >
             <Badge tone={chip.tone} label={chip.badge} dot />
-            <span className="ui-triage-name">{chip.name}</span>
+            <span className="ui-triage-name" title={chip.name}>
+              {chip.name}
+            </span>
             {chip.desc ? <span className="ui-triage-desc">{chip.desc}</span> : null}
-            <Icon name="arrow" size={14} />
+            <span className="ui-triage-arrow" aria-hidden="true">
+              <Icon name="arrow" size={14} />
+            </span>
           </button>
         ))}
       </div>

@@ -136,6 +136,8 @@ export interface BannerProps {
   description?: string;
   action?: ReactNode;
   icon?: IconName;
+  /** 原始错误等技术细节：折叠在「详情」里，不直接摊在标题上（S-05）。 */
+  detail?: string;
 }
 
 /**
@@ -151,7 +153,7 @@ export const bannerIcon: Record<Tone, IconName> = {
   neutral: 'info',
 };
 
-export function Banner({ tone, title, description, action, icon }: BannerProps) {
+export function Banner({ tone, title, description, action, icon, detail }: BannerProps) {
   return (
     <div className={`ui-banner ui-banner-${tone}`} role={tone === 'danger' ? 'alert' : undefined}>
       <span className="ui-banner-icon">
@@ -160,6 +162,12 @@ export function Banner({ tone, title, description, action, icon }: BannerProps) 
       <div className="ui-banner-text">
         <span className="ui-banner-title">{title}</span>
         {description ? <span className="ui-banner-desc">{description}</span> : null}
+        {detail ? (
+          <details className="ui-banner-detail">
+            <summary>{zh.feedback.details}</summary>
+            <pre>{detail}</pre>
+          </details>
+        ) : null}
       </div>
       {action ? <div className="ui-banner-action">{action}</div> : null}
     </div>

@@ -33,3 +33,22 @@ describe('危险 / 警告 Banner 不截断（render #2）', () => {
     expect(zh.wireguard.network.egressAllBannerDesc).toContain('全部流量走 Hub');
   });
 });
+
+describe('壳层离线横幅留白与分诊 chip 省略（render #6 / #10）', () => {
+  it('离线横幅与页标题之间留白', () => {
+    expect(ruleBody('.ui-hub-notice {')).toMatch(/margin-bottom:\s*var\(--s5\)/);
+  });
+
+  it('chip 名称可省略、箭头固定在最右', () => {
+    const name = ruleBody('.ui-triage-chip > .ui-triage-name {');
+    expect(name).toMatch(/min-width:\s*0/);
+    expect(name).toMatch(/text-overflow:\s*ellipsis/);
+    expect(ruleBody('.ui-triage-chip > .ui-triage-arrow {')).toMatch(/margin-left:\s*auto/);
+  });
+
+  it('render #12：窄屏隐藏节点工作区页头的节点 chip、副标题可换行', () => {
+    const narrow = css.slice(css.lastIndexOf('@media (max-width: 639px)'));
+    expect(narrow).toMatch(/\.ui-hub-content \.ui-page-sub \.ui-scope\s*\{\s*display:\s*none/);
+    expect(narrow).toMatch(/\.ui-hub-content \.ui-page-sub\s*\{\s*flex-wrap:\s*wrap/);
+  });
+});

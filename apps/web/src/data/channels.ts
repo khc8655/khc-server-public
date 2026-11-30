@@ -7,7 +7,13 @@
  */
 import type { SnapshotObservation, SnapshotStatus } from './snapshot';
 
-export type HubPresence = 'managed-online' | 'offline' | 'unknown';
+/**
+ * - managed-online：控制面确认可达；
+ * - offline：曾经上线过、本次确认不可达（规范 §8.1：离线必须有探测失败证据）；
+ * - not-installed：从未上线（lastSeenAt 为空）且不是鉴权错误——新建后还没装 Agent，属中性状态（S-03）；
+ * - unknown：探测中 / 未确认。
+ */
+export type HubPresence = 'managed-online' | 'offline' | 'not-installed' | 'unknown';
 /** 运维观测数据来源：统一经控制面转发快照，或尚未启动。 */
 export type ObservationSource = 'forward' | 'none';
 
@@ -31,13 +37,32 @@ export interface HubChannels {
   readSource: ObservationSource;
 }
 
+/** 控制面返回的节点错误是否属于鉴权失败（token 不匹配、签名/时钟问题）。 */
+export function isAuthErrorText(error: string | null | undefined): boolean {
+  return Boolean(error && /鉴权失败|HTTP 40[13]|unauthorized|invalid token/i.test(error));
+}
+
+/**
+ * 「未安装 Agent」判定（S-03）：本次确认不可达、从未上线过、且不是鉴权错误。
+ * lastSeenAt 为 undefined 表示调用方不知道，不做推断。
+ */
+export function isAgentNotInstalled(input: {
+  reachable: boolean | null | undefined;
+  lastSeenAt: number | null | undefined;
+  error?: string | null;
+}): boolean {
+  return input.reachable === false && input.lastSeenAt === null && !isAuthErrorText(input.error);
+}
+
 export function deriveHubChannels(input: {
   controlReachable: boolean | null;
   controlError?: string | null;
   live: Pick<SnapshotObservation, 'status' | 'snapshot' | 'error' | 'mode'>;
   knownStatus?: 'online' | 'offline' | 'unknown' | null;
+  /** 节点最近一次上线时间；null = 从未上线；undefined = 未知（不推断「未安装」）。 */
+  lastSeenAt?: number | null;
 }): HubChannels {
-  const { controlReachable, controlError = null, live, knownStatus = null } = input;
+  const { controlReachable, controlError = null, live, knownStatus = null, lastSeenAt } = input;
   // 控制面探测失败但节点列表仍标记在线（lastSeen 租约未过期）时属于「未确认」，
   // 不能直接宣称离线，否则会和概况页的「在线」互相矛盾。
   const presence: HubPresence =
@@ -46,7 +71,9 @@ export function deriveHubChannels(input: {
       : controlReachable === false
         ? knownStatus === 'online'
           ? 'unknown'
-          : 'offline'
+          : isAgentNotInstalled({ reachable: false, lastSeenAt, error: controlError })
+            ? 'not-installed'
+            : 'offline'
         : 'unknown';
   return {
     control: { reachable: controlReachable, error: controlError },

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useHubChannelsContext } from '../app/HubChannelsProvider';
+import { isAuthErrorText } from '../data/channels';
 import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agent';
 import { ApiError } from '../data/client';
 import { pickFailedUnits } from '../data/failedUnits';
@@ -94,9 +95,7 @@ export default function HubOverviewPage() {
   const agentVersion = snapshot?.agent?.version ?? overview.host?.agentVersion ?? null;
   const newerAgent = latestNewerAgentRelease(releasesQuery.data, agentVersion);
 
-  const authError = Boolean(
-    data.error && /鉴权失败|HTTP 40[13]|unauthorized|invalid token/i.test(data.error),
-  );
+  const authError = isAuthErrorText(data.error);
 
   // 「需要处理」只收面板受管 failed 单元；系统自带单元仅在主机卡保留灰色入口（PR #96/#97）。
   const failedUnitsOrNull =
@@ -205,6 +204,12 @@ export default function HubOverviewPage() {
       : null;
   const certMetric = formatCertMetric(overview.certs);
 
+  // render #5：离线时在线数没有意义，只显示总数并标注缓存时间（节点最近一次上线）。
+  const cachedHint =
+    !reachable && node.lastSeenAt
+      ? fmt(zh.overview.kpiCachedAgo, { time: formatRelativeTime(node.lastSeenAt) })
+      : null;
+
   const kpis: Array<{
     key: string;
     label: string;
@@ -226,9 +231,9 @@ export default function HubOverviewPage() {
       .join(' · ');
     kpis.push({
       key: 'apps',
-      label: zh.overview.metricApps,
+      label: appsMetric.kind === 'total-only' ? zh.overview.kpiAppsTotal : zh.overview.metricApps,
       value: <span className="num">{appsMetric.text}</span>,
-      hint: appHint || undefined,
+      hint: [appHint, cachedHint].filter(Boolean).join(' · ') || undefined,
       tone: appsMetric.tone === 'ok' ? 'neutral' : appsMetric.tone,
     });
   }
@@ -242,9 +247,9 @@ export default function HubOverviewPage() {
       .join(' · ');
     kpis.push({
       key: 'peers',
-      label: zh.overview.metricPeers,
+      label: peersMetric.kind === 'total-only' ? zh.overview.metricPeersTotal : zh.overview.metricPeers,
       value: <span className="num">{peersMetric.text}</span>,
-      hint: peerHint || undefined,
+      hint: [peerHint, cachedHint].filter(Boolean).join(' · ') || undefined,
       tone: peersMetric.tone === 'ok' ? 'neutral' : peersMetric.tone,
     });
   }
@@ -482,7 +487,8 @@ export default function HubOverviewPage() {
       {kpis.length > 0 ? (
         <div
           className="ui-kpi-strip"
-          data-cols={Math.min(kpis.length, 4)}
+          // 栅格固定 4 列（窄屏 2 列）：离线 / 指标少时也不让一张卡占满整行（render #5）。
+          data-cols={4}
           role="region"
           aria-label={zh.nav.hubOverview}
         >

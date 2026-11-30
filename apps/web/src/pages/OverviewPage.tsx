@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { hubOutageDays, useHubProbe } from '../data/useHubProbe';
+import { hubNotInstalled, hubOutageDays, useHubProbe } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
@@ -58,6 +58,8 @@ export function OverviewPage() {
   let offlinePeerCount = 0;
 
   for (const hub of hubs) {
+    // S-03：待接入（未安装 Agent）是中性状态，不进「需要处理」，卡片上给安装入口。
+    if (hubNotInstalled(hub)) continue;
     if (hub.probed && hub.status === 'offline') {
       offlineNodeCount += 1;
       const outageDays = hubOutageDays(hub);
@@ -149,11 +151,16 @@ export function OverviewPage() {
   const kpis: KpiItem[] = [];
 
   if (hubs.length > 0) {
-    const nodeMetric = formatRatioMetric({
-      online: probedCount > 0 ? counts.online : null,
-      total: hubs.length,
-      reachable: probedCount > 0 ? true : null,
-    });
+    // 待接入节点不计入「在线 / 总数」比例，否则新建节点会让首页报「全部离线」。
+    const managedTotal = hubs.length - counts.notInstalled;
+    const nodeMetric =
+      managedTotal > 0
+        ? formatRatioMetric({
+            online: probedCount > 0 ? counts.online : null,
+            total: managedTotal,
+            reachable: probedCount > 0 ? true : null,
+          })
+        : formatRatioMetric({ online: null, total: hubs.length, reachable: null });
     kpis.push({
       key: 'nodes',
       label: probedCount === 0 ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
@@ -412,7 +419,13 @@ export function OverviewPage() {
                       <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />
                     ) : undefined
                   }
-                  onOpen={() => goTo(paths.hub(hub.id))}
+                  onOpen={() =>
+                    goTo(
+                      hubNotInstalled(hub)
+                        ? `${paths.hubSection(hub.id, 'settings')}?action=install`
+                        : paths.hub(hub.id),
+                    )
+                  }
                 />
               );
             })}
