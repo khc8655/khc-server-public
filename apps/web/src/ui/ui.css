@@ -1721,6 +1721,10 @@
   animation: ui-drawer-in var(--t-base) var(--ease);
 }
 
+.ui-drawer[data-size="wide"] {
+  width: min(760px, 100vw);
+}
+
 .ui-drawer-h {
   display: flex;
   align-items: flex-start;

@@ -66,10 +66,11 @@ export interface DrawerProps {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  size?: 'default' | 'wide';
 }
 
 /** 右侧抽屉：宽 480（手机全屏）；脏状态关闭时先确认（ui-spec §4.21 / §5.3）。 */
-export function Drawer({ open, title, context, dirty = false, onClose, children, footer }: DrawerProps) {
+export function Drawer({ open, title, context, dirty = false, onClose, children, footer, size = 'default' }: DrawerProps) {
   const [dirtyNotice, setDirtyNotice] = useState(false);
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -107,7 +108,7 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
   return createPortal(
     <>
       <div className="ui-scrim" onClick={requestClose} aria-hidden="true" />
-      <aside className="ui-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
+      <aside className="ui-drawer" data-size={size} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
         <header className="ui-drawer-h">
           <div className="ui-drawer-title-wrap">
             <h2 className="ui-drawer-title" id={titleId}>

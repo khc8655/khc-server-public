@@ -1787,8 +1787,9 @@ function PeerDrawer({
   const showTabs = form.mode === 'edit' && Boolean(peer);
   return (
     <Drawer
+      size={tab === 'ops' ? 'wide' : 'default'}
       open
-      title={form.mode === 'create' ? zh.wireguard.addTitle : zh.wireguard.editTitle}
+      title={form.mode === 'create' ? zh.wireguard.addTitle : (peer?.name ?? zh.wireguard.editTitle)}
       context={fmt(zh.wireguard.peerContext, { hub: hubName })}
       dirty={dirty}
       onClose={onClose}

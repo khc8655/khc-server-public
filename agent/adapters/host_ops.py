@@ -59,7 +59,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -101,10 +101,23 @@ UNINSTALL_SNIPPETS = (
     "/etc/systemd/system/khc-fw.service",
 )
 
-# §3.5 能力收窄：Peer（target != self）只允许查询/重启类动词，高危写操作限 Hub self。
-# default-deny：可用集合 = 脚本里所有只读动词 + 重启类安全动词（svc.restart）。
+# §3.5 能力收窄：Peer（target != self）只放行「精简运维」用到的写动词，其余写操作限 Hub self。
+# default-deny：可用集合 = 脚本里所有只读动词 + 下列白名单。
 # 从脚本模块的 PUBLIC_VERBS/WRITE_VERBS 派生，动词清单新增时不会意外放行新的写动词。
-PEER_SAFE_WRITE_VERBS = frozenset({"svc.restart"})
+# 2026-11-30 主人定（体验优先，不按「Hub 被攻破」设计）：放行清理/优化四个 tune 动词与公钥增删；
+# keys.add 等价于给 Peer 注入 shell 权限，这是主人接受的风险（docs/host-ops.md §0.1）。
+# 仍拒绝：fw.*（误写会切断 Hub 的 WG/SSH/Agent 通道）、cron.set、cleanup、svc.disable/enable、svc.reset-failed。
+PEER_SAFE_WRITE_VERBS = frozenset(
+    {
+        "svc.restart",
+        "tune.journal-vacuum",
+        "tune.apt-clean",
+        "tune.swap",
+        "tune.bbr",
+        "keys.add",
+        "keys.remove",
+    }
+)
 
 
 def _should_fallback(interpreted: Mapping[str, Any]) -> bool:

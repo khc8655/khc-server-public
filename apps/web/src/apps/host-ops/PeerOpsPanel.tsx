@@ -43,8 +43,13 @@ import {
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatRelativeTime } from '../../i18n/format';
-import { HostOpsActions } from './HostOpsActions';
-import { OpsSummary } from './OpsSummary';
+import { StatusBar, type StatusTile } from './StatusBar';
+import { servicesTile } from './serviceStatus';
+import { pickFailedUnits } from '../../data/failedUnits';
+import { formatDuration, formatPercent } from '../../i18n/format';
+import { Drawer, Segmented } from '../../ui';
+import { KeyAddForm, KeysSegment, ProcessesSegment, ServicesSegment, SvcLogsPanel } from './OpsSegments';
+import { SwapTuneDrawerBody, TuneSegment } from './TuneSegment';
 import { HostOpsErrorBanner } from './Common';
 
 /**
@@ -101,6 +106,16 @@ export function PeerOpsPanel({
   const [expectedScriptVersion, setExpectedScriptVersion] = useState<string | null>(null);
   const [updateRequired, setUpdateRequired] = useState(false);
   const cachedApplied = useRef(false);
+  type PeerSeg = 'services' | 'processes' | 'tune' | 'keys';
+  const [segment, setSegment] = useState<PeerSeg>('services');
+  const [processSort, setProcessSort] = useState<'cpu' | 'mem'>('cpu');
+  const [showAccess, setShowAccess] = useState(false);
+  const [sub, setSub] = useState<
+    | null
+    | { kind: 'logs'; unit: string; user?: string | null }
+    | { kind: 'key-add' }
+    | { kind: 'swap' }
+  >(null);
 
   const [onboard, setOnboard] = useState<HostOpsOnboard | null>(null);
   const [hubKey, setHubKey] = useState<HostOpsHubKey | null>(null);
@@ -131,6 +146,14 @@ export function PeerOpsPanel({
     }
     if (cached.fetchedAt) setFetchedAt(cached.fetchedAt);
   }, [cached]);
+
+  const autoFetched = useRef(false);
+  useEffect(() => {
+    if (autoFetched.current || !onboarded) return;
+    autoFetched.current = true;
+    void fetchStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onboarded]);
 
   const readOnly = version?.root === false;
   const expectedVersion =
@@ -460,66 +483,103 @@ export function PeerOpsPanel({
   const dataTime = fetchedAt
     ? formatRelativeTime(Math.floor(fetchedAt / 1000))
     : zh.hostOps.neverFetched;
+  const opsDisabled = readOnly || channelReadOnly;
+  const ops = status?.ops ?? null;
+  const diskPercent = ops?.disks?.[0]?.percent ?? null;
+  const tiles: StatusTile[] = [
+    {
+      key: 'cpu',
+      label: zh.ops.cpu,
+      value: formatPercent(ops?.cpu?.usagePercent),
+      tone: (ops?.cpu?.usagePercent ?? 0) >= 90 ? 'danger' : 'neutral',
+      onClick: () => {
+        setProcessSort('cpu');
+        setSegment('processes');
+      },
+    },
+    {
+      key: 'mem',
+      label: zh.ops.mem,
+      value: formatPercent(ops?.mem?.percent),
+      tone: (ops?.mem?.percent ?? 0) >= 90 ? 'danger' : 'neutral',
+      onClick: () => {
+        setProcessSort('mem');
+        setSegment('processes');
+      },
+    },
+    {
+      key: 'disk',
+      label: zh.ops.disk,
+      value: formatPercent(diskPercent),
+      tone: (diskPercent ?? 0) >= 85 ? 'warn' : 'neutral',
+      onClick: () => setSegment('tune'),
+    },
+    {
+      key: 'services',
+      label: zh.hostOps.services,
+      ...servicesTile(pickFailedUnits(ops, undefined)),
+      onClick: () => setSegment('services'),
+    },
+    {
+      key: 'uptime',
+      label: zh.hostOps.uptimeTile,
+      value: status?.uptime ? formatDuration(status.uptime) : '—',
+      tone: 'neutral',
+    },
+  ];
 
   return (
     <Stack gap={4}>
-      <Card>
-        <Stack gap={3}>
-          <KeyValue
-            items={[
-              {
-                key: zh.hostOps.hostname,
-                value: status?.hostname ?? peer.name,
-                mono: true,
-                mode: 'end',
-              },
-              { key: zh.hostOps.scriptVersion, value: versionText, mono: true },
-              { key: zh.hostOps.hostAddress, value: `${host}:${port}`, mono: true },
-              { key: zh.hostOps.hostUser, value: user, mono: true },
-              { key: zh.hostOps.dataFrom, value: dataTime },
-            ]}
-          />
-          <Row gap={2} wrap>
-            <Button
-              label={statusLoading ? zh.hostOps.statusFetching : zh.hostOps.fetchStatus}
-              icon="refresh"
-              size="sm"
-              loading={statusLoading}
-              onClick={() => void fetchStatus()}
+      <Row gap={2} wrap>
+        <span className="ui-text-muted" style={{ fontSize: 13, flex: 1 }}>
+          {`脚本 ${versionText} · 状态更新于 ${dataTime}`}
+        </span>
+        <Button
+          label={statusLoading ? zh.hostOps.statusFetching : '刷新'}
+          icon="refresh"
+          size="sm"
+          loading={statusLoading}
+          onClick={() => void fetchStatus()}
+        />
+        <Button
+          label={showAccess ? '收起接入信息' : '接入信息'}
+          size="sm"
+          variant="ghost"
+          onClick={() => setShowAccess((v) => !v)}
+        />
+      </Row>
+
+      {showAccess ? (
+        <Card title="接入信息">
+          <Stack gap={3}>
+            <KeyValue
+              items={[
+                { key: zh.hostOps.hostAddress, value: `${host}:${port}`, mono: true },
+                { key: zh.hostOps.hostUser, value: user, mono: true },
+                { key: zh.hostOps.scriptVersion, value: versionText, mono: true },
+              ]}
             />
-            <Button
-              label={zh.hostOps.uninstallCommand}
-              size="sm"
-              variant="ghost"
-              onClick={() => void toggleUninstall()}
-            />
-          </Row>
-        </Stack>
-      </Card>
+            <Row gap={2} wrap>
+              <Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />
+              <Button
+                label={zh.hostOps.uninstallCommand}
+                size="sm"
+                variant="ghost"
+                onClick={() => void toggleUninstall()}
+              />
+            </Row>
+          </Stack>
+        </Card>
+      ) : null}
 
       {readOnly ? <Banner tone="warn" title={zh.hostOps.noPriv} /> : null}
-      {status?.onboard?.shellModified ? (
-        <Banner
-          tone="info"
-          title={fmt(zh.hostOps.shellModifiedTitle, { user: status.onboard.user })}
-          description={fmt(zh.hostOps.shellModifiedDesc, {
-            shell: status.onboard.originalShell ?? '—',
-          })}
-        />
-      ) : null}
       {onboardError ? <HostOpsErrorBanner error={onboardError} /> : null}
       {scriptOld ? (
         <Banner
           tone="warn"
           title={zh.hostOps.scriptOld}
           description={fmt(zh.hostOps.expectedVersion, { version: expectedVersion ?? '' })}
-          action={
-            <Button
-              label={zh.hostOps.updateCommand}
-              size="sm"
-              onClick={() => void toggleUpdate()}
-            />
-          }
+          action={<Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />}
         />
       ) : null}
       {showUpdate && onboard ? (
@@ -535,49 +595,78 @@ export function PeerOpsPanel({
           </Stack>
         </Card>
       ) : null}
-      {versionError && versionError.code !== 'E_SCRIPT_OLD' ? (
-        <HostOpsErrorBanner error={versionError} onRetry={() => void fetchStatus()} />
-      ) : null}
       {statusError && statusError.code !== 'E_SCRIPT_OLD' ? (
         <HostOpsErrorBanner error={statusError} onRetry={() => void fetchStatus()} />
       ) : null}
 
-      <Card title={zh.ops.title}>
-        <Stack gap={3}>
-          {statusLoading && !status ? (
-            <Stack gap={2}>
-              <Skeleton height={10} />
-              <Skeleton height={10} />
-              <Skeleton height={10} width="70%" />
-            </Stack>
-          ) : null}
-          {!statusLoading && !status ? (
-            <EmptyState
-              icon="server"
-              title={zh.hostOps.statusEmpty}
-              action={
-                <Button
-                  label={zh.hostOps.fetchStatus}
-                  size="sm"
-                  variant="primary"
-                  onClick={() => void fetchStatus()}
-                />
-              }
-            />
-          ) : null}
-          {status ? (
-            <OpsSummary
-              ops={status.ops}
-              host={{ hostname: status.hostname, uptime: status.uptime }}
-              compact
-            />
-          ) : null}
-        </Stack>
-      </Card>
+      {statusLoading && !status ? <Skeleton height={64} /> : null}
+      {status ? <StatusBar tiles={tiles} /> : null}
 
-      <Card title={zh.hostOps.tab}>
-        <HostOpsActions hubId={hubId} target={peer.name} context={context} disabled={readOnly || channelReadOnly} />
-      </Card>
+      <Segmented
+        value={segment}
+        ariaLabel={zh.hostOps.title}
+        options={[
+          { value: 'services', label: zh.hostOps.services },
+          { value: 'processes', label: zh.hostOps.processes },
+          { value: 'tune', label: '清理与优化' },
+          { value: 'keys', label: zh.hostOps.sshKeys },
+        ]}
+        onChange={(value) => setSegment(value as PeerSeg)}
+      />
+
+      {segment === 'services' ? (
+        <ServicesSegment
+          hubId={hubId}
+          target={peer.name}
+          disabled={opsDisabled}
+          onOpenLogs={(unit, u) => setSub({ kind: 'logs', unit, user: u })}
+        />
+      ) : null}
+      {segment === 'processes' ? (
+        <ProcessesSegment
+          hubId={hubId}
+          target={peer.name}
+          disabled={opsDisabled}
+          sort={processSort}
+          onSortChange={setProcessSort}
+          onOpenProcess={() => undefined}
+        />
+      ) : null}
+      {segment === 'tune' ? (
+        <TuneSegment
+          hubId={hubId}
+          target={peer.name}
+          disabled={opsDisabled}
+          onOpenSwapDrawer={() => setSub({ kind: 'swap' })}
+        />
+      ) : null}
+      {segment === 'keys' ? (
+        <KeysSegment
+          hubId={hubId}
+          target={peer.name}
+          disabled={opsDisabled}
+          onAdd={() => setSub({ kind: 'key-add' })}
+        />
+      ) : null}
+
+      {sub?.kind === 'logs' ? (
+        <Drawer open title={fmt(zh.hostOps.svc.logsTitle, { unit: sub.unit })} context={context} onClose={() => setSub(null)}
+          footer={<Button label={zh.common.close} onClick={() => setSub(null)} />}>
+          <SvcLogsPanel hubId={hubId} target={peer.name} unit={sub.unit} user={sub.user} />
+        </Drawer>
+      ) : null}
+      {sub?.kind === 'key-add' ? (
+        <Drawer open title={zh.hostOps.keys.addTitle} context={context} onClose={() => setSub(null)}
+          footer={<Button label={zh.common.close} onClick={() => setSub(null)} />}>
+          <KeyAddForm hubId={hubId} target={peer.name} onAdded={() => setSub(null)} />
+        </Drawer>
+      ) : null}
+      {sub?.kind === 'swap' ? (
+        <Drawer open title={zh.hostOps.tune.swapDrawerTitle} context={context} onClose={() => setSub(null)}
+          footer={<Button label={zh.common.close} onClick={() => setSub(null)} />}>
+          <SwapTuneDrawerBody hubId={hubId} target={peer.name} disabled={opsDisabled} onDone={() => setSub(null)} />
+        </Drawer>
+      ) : null}
     </Stack>
   );
 }

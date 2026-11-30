@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.49.0] - 2026-11-30
+### Changed
+- Peer 抽屉「运维」重做：抽屉加宽到 760px，顶部换成与主机运维一致的状态带，下分「服务 / 进程 / 清理与优化 / SSH 公钥」四段，直接复用 Hub 运维页组件；不再弹二级抽屉。
+- Agent 0.13.0：Peer 白名单放行 `tune.journal-vacuum`、`tune.apt-clean`、`tune.swap`、`tune.bbr`、`keys.add`、`keys.remove`（防火墙、定时任务、服务精简仍只限 Hub 本机）。
+
 ## [0.48.6] - 2026-11-30
 ### Changed
 - 禁用所有数字输入框（端口、数值等）在聚焦状态下被鼠标滚轮误改值，保持抽屉与页面滚动顺畅。

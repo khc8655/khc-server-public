@@ -83,12 +83,14 @@ function serviceVerbParams(service: HostOpsService): { unit: string; user?: stri
  */
 export function ServicesSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   view,
   onViewChange,
   onOpenLogs,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   view?: 'managed' | 'slim';
   onViewChange?: (view: 'managed' | 'slim') => void;
@@ -109,12 +111,12 @@ export function ServicesSegment({
   const { live } = useHubChannelsContext();
 
   const svcQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'svc.list', {}),
+    ...hostOpsQueryOptions(hubId, target, 'svc.list', {}),
     enabled: !disabled,
   });
   const slimQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'svc.slim-list', {}),
-    enabled: !disabled,
+    ...hostOpsQueryOptions(hubId, target, 'svc.slim-list', {}),
+    enabled: !disabled && target === 'self',
   });
 
   const services = useMemo(
@@ -125,7 +127,7 @@ export function ServicesSegment({
     () => (slimQuery.data ? normalizeSlimServices(slimQuery.data.data) : undefined),
     [slimQuery.data],
   );
-  const hasSlimServices = (slimServices?.length ?? 0) > 0 || activeView === 'slim';
+  const hasSlimServices = target === 'self' && ((slimServices?.length ?? 0) > 0 || activeView === 'slim');
   const error =
     actionError ??
     queryHostOpsError(activeView === 'slim' ? slimQuery.error : svcQuery.error);
@@ -146,7 +148,7 @@ export function ServicesSegment({
     try {
       const result = await callHostOps(
         hubId,
-        HOST_OPS_TARGET_SELF,
+        target,
         enable ? 'svc.enable' : 'svc.disable',
         { unit: service.unit },
       );
@@ -162,7 +164,7 @@ export function ServicesSegment({
         }),
       });
       await queryClient.invalidateQueries({
-        queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'svc.slim-list', {}),
+        queryKey: hostOpsQueryKey(hubId, target, 'svc.slim-list', {}),
       });
       await refreshAfterServiceWrite(queryClient, hubId, live);
     } finally {
@@ -171,7 +173,7 @@ export function ServicesSegment({
   };
 
   const restart = async (service: HostOpsService) => {
-    const result = await callHostOps(hubId, 'self', 'svc.restart', serviceVerbParams(service));
+    const result = await callHostOps(hubId, target, 'svc.restart', serviceVerbParams(service));
     if (!result.ok) {
       if (result.error) setActionError(result.error);
       throw new Error(hostOpsErrorTitle(result.error));
@@ -184,7 +186,7 @@ export function ServicesSegment({
   };
 
   const resetFailed = async (service: HostOpsService) => {
-    const result = await callHostOps(hubId, 'self', 'svc.reset-failed', serviceVerbParams(service));
+    const result = await callHostOps(hubId, target, 'svc.reset-failed', serviceVerbParams(service));
     if (!result.ok) {
       if (result.error) setActionError(result.error);
       throw new Error(hostOpsErrorTitle(result.error));
@@ -420,7 +422,7 @@ export function ServicesSegment({
       {activeView === 'managed' ? (
         <AdvancedSection title={zh.hostOps.logsErrors.sectionTitle}>
           <p className="ui-field-help">{zh.hostOps.logsErrors.sectionHint}</p>
-          <SystemErrorsSegment hubId={hubId} disabled={disabled} />
+          <SystemErrorsSegment hubId={hubId} target={target} disabled={disabled} />
         </AdvancedSection>
       ) : null}
 
@@ -753,17 +755,19 @@ export function CronEntryForm({
 /** 服务日志面板（#E1）：挂载即经 svc.logs（30s React Query 缓存）尾读 200 行（journalctl short-iso）。 */
 export function SvcLogsPanel({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   unit,
   user,
 }: {
   hubId: string;
+  target?: string;
   unit: string;
   user?: string | null;
 }) {
   const logsQuery = useQuery(
     hostOpsQueryOptions(
       hubId,
-      HOST_OPS_TARGET_SELF,
+      target,
       'svc.logs',
       user ? { unit, user, lines: 200 } : { unit, lines: 200 },
     ),
@@ -822,12 +826,14 @@ export function processStartTime(startTime: number | null, hostUptime: number | 
  */
 export function ProcessesSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   sort,
   onSortChange,
   onOpenProcess,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   sort: 'cpu' | 'mem';
   onSortChange: (sort: 'cpu' | 'mem') => void;
@@ -836,7 +842,7 @@ export function ProcessesSegment({
   const [scope, setScope] = useState<'business' | 'all'>('business');
 
   const snapQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'snapshot', {
+    ...hostOpsQueryOptions(hubId, target, 'snapshot', {
       processes: true,
       sort,
       // 取比展示上限更多的进程：先按 CPU/内存排序再去掉系统进程，
@@ -1000,10 +1006,12 @@ export function ProcessesSegment({
  */
 export function KeysSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   onAdd,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   onAdd: () => void;
 }) {
@@ -1013,11 +1021,11 @@ export function KeysSegment({
   const queryClient = useQueryClient();
 
   const versionQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'version', {}),
+    ...hostOpsQueryOptions(hubId, target, 'version', {}),
     enabled: !disabled,
   });
   const keysQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'keys.list', {}),
+    ...hostOpsQueryOptions(hubId, target, 'keys.list', {}),
     enabled: !disabled,
   });
 
@@ -1041,7 +1049,7 @@ export function KeysSegment({
   };
 
   const remove = async (key: HostOpsKey) => {
-    const result = await callHostOps(hubId, 'self', 'keys.remove', {
+    const result = await callHostOps(hubId, target, 'keys.remove', {
       fingerprint: key.fingerprint,
     });
     if (!result.ok) {
@@ -1052,7 +1060,7 @@ export function KeysSegment({
     setRemoveTarget(null);
     toast.show({ message: zh.hostOps.keys.removed });
     await queryClient.invalidateQueries({
-      queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'keys.list', {}),
+      queryKey: hostOpsQueryKey(hubId, target, 'keys.list', {}),
     });
   };
 
@@ -1169,9 +1177,11 @@ const PUBLIC_KEY_RE =
 /** 添加公钥表单：渲染在页面级唯一抽屉内（ui-redesign §4，原 Dialog 改抽屉）。 */
 export function KeyAddForm({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   onAdded,
 }: {
   hubId: string;
+  target?: string;
   onAdded: () => void;
 }) {
   const toast = useToast();
@@ -1219,7 +1229,7 @@ export function KeyAddForm({
     setAdding(true);
     setAddError(null);
     try {
-      const result = await callHostOps(hubId, 'self', 'keys.add', {
+      const result = await callHostOps(hubId, target, 'keys.add', {
         publicKey: text,
         label: label.trim(),
       });
@@ -1312,13 +1322,15 @@ function logLevelLabel(entry: HostOpsLogEntry): string {
  */
 function SystemErrorsSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
 }) {
   const logsQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'logs.errors', {}),
+    ...hostOpsQueryOptions(hubId, target, 'logs.errors', {}),
     enabled: !disabled,
   });
   const logs = useMemo(

@@ -275,10 +275,12 @@ function refreshAfterTune(
  */
 export function TuneSegment({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   onOpenSwapDrawer,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   onOpenSwapDrawer: () => void;
 }) {
@@ -290,7 +292,7 @@ export function TuneSegment({
   const { live } = useHubChannelsContext();
 
   const tuneQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+    ...hostOpsQueryOptions(hubId, target, 'tune.status', {}),
     enabled: !disabled,
   });
 
@@ -311,7 +313,7 @@ export function TuneSegment({
   const execute = async (row: TuneRow, spec: TunePrimaryAction) => {
     setBusyId(row.id);
     try {
-      const result = await callHostOpsTask(hubId, HOST_OPS_TARGET_SELF, spec.verb, spec.params);
+      const result = await callHostOpsTask(hubId, target, spec.verb, spec.params);
       if (!result.ok) {
         const err = result.error ?? {
           code: 'E_UNKNOWN',
@@ -325,7 +327,7 @@ export function TuneSegment({
       setConfirmTarget(null);
       toast.show({ message: spec.toastText(result.data) });
       await queryClient.invalidateQueries({
-        queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+        queryKey: hostOpsQueryKey(hubId, target, 'tune.status', {}),
       });
       refreshAfterTune(queryClient, hubId, live);
     } finally {
@@ -452,10 +454,12 @@ export function TuneSegment({
  */
 export function SwapTuneDrawerBody({
   hubId,
+  target = HOST_OPS_TARGET_SELF,
   disabled,
   onDone,
 }: {
   hubId: string;
+  target?: string;
   disabled: boolean;
   onDone: () => void;
 }) {
@@ -467,7 +471,7 @@ export function SwapTuneDrawerBody({
   const { live } = useHubChannelsContext();
 
   const tuneQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'tune.status', {}),
+    ...hostOpsQueryOptions(hubId, target, 'tune.status', {}),
     enabled: !disabled,
   });
   const swap = tuneQuery.data ? normalizeTuneStatus(tuneQuery.data.data).swap : null;
@@ -476,7 +480,7 @@ export function SwapTuneDrawerBody({
     setBusy(true);
     setError(null);
     try {
-      const result = await callHostOpsTask(hubId, HOST_OPS_TARGET_SELF, 'tune.swap', payload);
+      const result = await callHostOpsTask(hubId, target, 'tune.swap', payload);
       if (!result.ok) {
         setError(result.error?.message || zh.hostOps.tune.actionFailed);
         return;
