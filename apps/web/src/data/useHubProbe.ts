@@ -8,7 +8,8 @@
  * 3. **只有三种用户可见状态**：探测中 / 在线 / 离线。
  *    - 从未探测、租约过期、以及"探测还没返回"一律呈现为「探测中…」，不再是「未探测」；
  *    - 探测请求整体失败（控制面/网络问题）时才落到「未知」，并在页面顶部给错误横幅；
- * 4. **15 秒内复用结果**：概览 ↔ 列表来回切换不会重复打请求；
+ * 4. **30 秒内复用结果**：概览 ↔ 列表来回切换不会重复打请求；站点/Peer/转发/托管应用/组件
+ *    写操作后由 `refreshHubRuntime` 清掉缓存，回首页强制重探；
  * 5. **离线才复核**：探测出不可达节点时按 60s/120s/240s 最多自动再探 3 次，
  *    全部在线或手动刷新即停；不做常驻轮询。
  *
@@ -26,14 +27,14 @@ import type {
 } from '@khc/contracts';
 import { fmt, zh } from '../i18n/zh';
 import { probeHubs } from './hubs';
-import { hubsQueryOptions } from './queries';
+import { HUB_PROBE_CACHE_KEY, hubsQueryOptions } from './queries';
 
 /** 探测阶段：进行中 / 已拿到结论 / 请求本身失败 */
 export type HubProbePhase = 'probing' | 'done' | 'failed';
 
 /** 结果复用窗口：避免概览与列表来回切换时重复探测 */
-const PROBE_TTL_MS = 30_000;
-const PROBE_CACHE_KEY = ['hub-probe'] as const;
+export const PROBE_TTL_MS = 30_000;
+const PROBE_CACHE_KEY = HUB_PROBE_CACHE_KEY;
 
 /**
  * 离线节点的有节制自动复核：60s → 120s → 240s，最多 3 次。

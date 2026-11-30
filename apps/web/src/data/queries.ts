@@ -81,23 +81,47 @@ export function fillHubOverviewCaches(
   });
 }
 
-/** 写操作后统一刷新工作区运行态（仅经 `/overview`，并回填共享缓存）。 */
+/** 首页批量探测结果的缓存键（`useHubProbe` 读写；写操作后由 `refreshHubRuntime` 清除）。 */
+export const HUB_PROBE_CACHE_KEY = ['hub-probe'] as const;
+
+/**
+ * 写操作后统一刷新工作区运行态：
+ * - 节点概况走 `/overview`（force 时直拉并回填 `['hubs', id]` 与 `['hubs', id, 'state']`）；
+ * - 失效 `['hubs', hubId]` 前缀（应用配置、修订、模式等），但不重拉刚回填或会被 `/overview`
+ *   回填的 `state`，避免多打一次 Agent `/state`；
+ * - 失效首页依赖的 `['hubs']`（`/nodes` 计数）并清掉 `['hub-probe']`，回首页时强制重探，
+ *   不再复用最长 30 秒的旧计数与旧「应用异常」（ui-audit A-01）。
+ */
 export async function refreshHubRuntime(
-  queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData'>,
+  queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData' | 'removeQueries'>,
   hubId: string,
   opts?: { force?: boolean },
 ): Promise<void> {
+  queryClient.removeQueries({ queryKey: HUB_PROBE_CACHE_KEY, exact: true });
+  const global = queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
+  let filled = false;
   if (opts?.force) {
     try {
       const fresh = await fetchHubOverview(hubId, { force: true });
       queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
       fillHubOverviewCaches(queryClient, hubId, fresh);
-      return;
+      filled = true;
     } catch {
       // force 直拉失败时退回失效，由挂载中的 Provider 重试。
     }
   }
-  await queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] });
+  await Promise.all([
+    global,
+    queryClient.invalidateQueries({
+      queryKey: ['hubs', hubId],
+      predicate: (query) => {
+        const sub = query.queryKey[2];
+        if (sub === 'state') return false; // 由 /overview 回填，不单独打 /state
+        if (filled && (sub === undefined || sub === 'overview')) return false;
+        return true;
+      },
+    }),
+  ]);
 }
 
 
