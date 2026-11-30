@@ -277,7 +277,7 @@ export function createForm(): SiteFormState {
     headers: [],
     hsts: false,
     securityHeaders: false,
-    compression: false,
+    compression: true,
     maxBodyBytes: null,
     allowedIps: '',
     deniedIps: '',

@@ -775,7 +775,12 @@ export function SiteDrawer({
               onChange={(checked) => onChange({ securityHeaders: checked })}
             />
           </Field>
-          <Field id="site-compression" label={zh.sites.compression} variant="row">
+          <Field
+            id="site-compression"
+            label={zh.sites.compression}
+            help={zh.sites.compressionHelp}
+            variant="row"
+          >
             <Toggle
               checked={form.compression}
               label={zh.sites.compression}

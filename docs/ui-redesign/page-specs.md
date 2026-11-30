@@ -1,6 +1,6 @@
 # 全站页面规范（page-specs）
 
-> 状态：现行 ｜ 最后核验：2026-11-29 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
+> 状态：现行 ｜ 最后核验：2026-11-30 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
 > 范围：路由总表与区块映射，新增页面必须同步登记
 > 页面类型代号见 [ui-guidelines.md](ui-guidelines.md)：A 分诊概览 / B 列表对象 / C 单对象详情 / D 配置表单 / E 运维动作 / L 登录。
 > 本文只负责**路由与区块映射**；布局、字阶、组件形态、四态、响应式与文案细则见 `ui-guidelines.md` §8.9–§8.14。
@@ -148,7 +148,7 @@
   4. 「本机监听端口」卡片仅在存在未发布端口（已过滤 `caddy` / `socat` 与面板及端口转发占用端口）时渲染（R2），每行提供显式 [发布] 按钮（与行点击一致，预填进程名、节点绑定域名与避开占用的对外端口并打开 `SiteDrawer`）；无未托管站点块（且无待恢复/import 提示）时将「外部配置（未托管）」连同 [清空站点] 收进页底「高级」折叠区，发现外部块时自动顶升到「高级」区上方；
   5. 「证书」分段展示本节点关联证书并注明「仅统计证书库中的证书，Caddy 自动签发的不计」（R6）。
 
-- **抽屉与外部接管**：`SiteDrawer` 顶部增加实时 `对外访问预览（访问地址 → 转发目标）`，恢复「应用名称」字段以区分同域名多端口应用，默认预填节点绑定域名（`node.domain`）与推荐可用端口（自动避开 Agent 端口、本机上游端口及同域名已占端口），提供「与本机应用/Agent 撞端口」内联报错 + [改用推荐端口] 一键切换，以及 `.test`/`.local`/IP 自动 TLS 警告 + [改用节点域名]；启用 `host-ops` 且非 Tunnel 节点时在抽屉及 `InstallAndPublishDrawer` 第 2/3 步内联核对 `fw.show`，未放行目标 TCP 端口时提示并支持原地 [一键放行 TCP <port>]（`fw.apply` + `fw.confirm`，不叠 Dialog）；保留精简字段集与抽屉内直接保存生效/失败回滚 D1、不叠 Dialog；独立 `InstallAndPublishDrawer` 三步向导按 `agent.capabilities.appManifest` 做能力协商（缺能力置灰并链接节点设置升级），第 2 步按 `schema=2`（v1 经 `toManifestV2` 归一）渲染声明式参数（`enum` 联动资源提示、`secret` 遮罩显隐、隐藏并自动填充 `derive`）、多端点区（逐端点选 `通过 Caddy 发布此端点`、或展示 `direct` + `bind=any` 防火墙核对、`none` 只装不发），安装按 schema 分流 `manifest_install` / `recipe_install`，第 3 步逐个发布已勾端点并在完成页通过 `ResultCardsView` 展示 `KHC_RESULT.cards`；错误处理按 §3.1 映射结构化 `ApiError.code/details`（含 `?manifest=<id>` 直达配置凭据）；Caddy 服务状态抽屉收在页头次操作，安装由组件 capabilities 驱动（L2）。
+- **抽屉与外部接管**：`SiteDrawer` 顶部增加实时 `对外访问预览（访问地址 → 转发目标）`，恢复「应用名称」字段以区分同域名多端口应用，默认预填节点绑定域名（`node.domain`）与推荐可用端口（自动避开 Agent 端口、本机上游端口及同域名已占端口），新建站点默认开启 `encode zstd gzip`（高级区「启用压缩」开关可逐站关闭），提供「与本机应用/Agent 撞端口」内联报错 + [改用推荐端口] 一键切换，以及 `.test`/`.local`/IP 自动 TLS 警告 + [改用节点域名]；启用 `host-ops` 且非 Tunnel 节点时在抽屉及 `InstallAndPublishDrawer` 第 2/3 步内联核对 `fw.show`，未放行目标 TCP 端口时提示并支持原地 [一键放行 TCP <port>]（`fw.apply` + `fw.confirm`，不叠 Dialog）；保留精简字段集与抽屉内直接保存生效/失败回滚 D1、不叠 Dialog；独立 `InstallAndPublishDrawer` 三步向导按 `agent.capabilities.appManifest` 做能力协商（缺能力置灰并链接节点设置升级），第 2 步按 `schema=2`（v1 经 `toManifestV2` 归一）渲染声明式参数（`enum` 联动资源提示、`secret` 遮罩显隐、隐藏并自动填充 `derive`）、多端点区（逐端点选 `通过 Caddy 发布此端点`、或展示 `direct` + `bind=any` 防火墙核对、`none` 只装不发），安装按 schema 分流 `manifest_install` / `recipe_install`，第 3 步逐个发布已勾端点并在完成页通过 `ResultCardsView` 展示 `KHC_RESULT.cards`；错误处理按 §3.1 映射结构化 `ApiError.code/details`（含 `?manifest=<id>` 直达配置凭据）；Caddy 服务状态抽屉收在页头次操作，安装由组件 capabilities 驱动（L2）。
 - **命名**：页面标题「应用」；类型：反代 / 静态 / 重定向。
 
 ### 2.2a `/hubs/:id/services` 对外服务（302 过渡）

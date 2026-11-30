@@ -2041,6 +2041,7 @@ export const zh = {
     hsts: '启用 HSTS',
     securityHeaders: '启用安全响应头',
     compression: '启用压缩',
+    compressionHelp: '使用 zstd / gzip 压缩文本响应（HTML/JS/JSON），流式接口或低配机器可关闭',
     maxBodyBytes: '最大请求体',
     maxBodyBytesHelp: '单位字节，留空不限制',
     allowedIps: '允许的地址',

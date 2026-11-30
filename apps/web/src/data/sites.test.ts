@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   extractCaddyConfig,
   extractCaddyImportPreview,
@@ -16,6 +16,7 @@ import {
   normalizeCaddySite,
   parseCaddyStatus,
   parseList,
+  publishProxySite,
   splitUpstreamHostPort,
   syncSitesToPeer,
   uniqueSiteName,
@@ -516,5 +517,84 @@ describe('hasExternalBlocks：外部配置唯一显示条件', () => {
     expect(hasExternalBlocks(undefined)).toBe(false);
     expect(hasExternalBlocks([])).toBe(false);
     expect(hasExternalBlocks([{ id: 'a' }])).toBe(true);
+  });
+});
+
+describe('publishProxySite 默认压缩策略', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('新建反代站点默认开启 encode zstd gzip（compression: true），同名更新保留已有关闭配置', async () => {
+    let storedSites: Array<Record<string, unknown>> = [];
+    const savedConfigs: Array<{ sites: Array<Record<string, unknown>> }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url === '/api/v1/nodes/tyo-1/apps/caddy-site' && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              app: {
+                app: 'caddy-site',
+                schemaVersion: 1,
+                rev: 1,
+                appliedRev: 1,
+                updatedAt: 1,
+                config: { sites: storedSites },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url === '/api/v1/nodes/tyo-1/apps/caddy-site' && method === 'PUT') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { config: { sites: Array<Record<string, unknown>> } };
+          savedConfigs.push(body.config);
+          storedSites = body.config.sites;
+          return new Response(
+            JSON.stringify({
+              app: {
+                app: 'caddy-site',
+                schemaVersion: 1,
+                rev: 2,
+                appliedRev: 1,
+                updatedAt: 2,
+                config: { sites: storedSites },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url === '/api/v1/nodes/tyo-1/apps/caddy-site/apply' && method === 'POST') {
+          return new Response(JSON.stringify({ ok: true, result: { applied: true }, error: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+      }),
+    );
+
+    const created = await publishProxySite('tyo-1', {
+      name: 'demo',
+      domain: 'demo.example.com',
+      listenPort: 443,
+      upstream: '127.0.0.1:8080',
+    });
+    expect(created.site.compression).toBe(true);
+    expect(savedConfigs[0]?.sites[0]?.compression).toBe(true);
+
+    // 模拟已有站点的压缩被人工关闭后重新发布同名站点：保留 compression: false
+    storedSites = [{ ...storedSites[0], compression: false }];
+    const updated = await publishProxySite('tyo-1', {
+      name: 'demo',
+      domain: 'demo.example.com',
+      listenPort: 443,
+      upstream: '127.0.0.1:9090',
+    });
+    expect(updated.replaced).toBe(true);
+    expect(updated.site.compression).toBe(false);
   });
 });
