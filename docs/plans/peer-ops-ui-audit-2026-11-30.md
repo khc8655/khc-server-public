@@ -1,6 +1,6 @@
 # Peer 精简运维 + UI 审计 P0/P1 修复（提案）
 
-> 状态：草案，待主人拍板（2026-11-30） ｜ 最后核验：2026-11-30 ｜ 关联：`docs/host-ops.md`、`docs/ui-redesign/ui-guidelines.md`、`docs/ui-redesign/page-specs.md`
+> 状态：已拍板 ｜ 最后核验：2026-11-30 ｜ 关联：`docs/host-ops.md`、`docs/ui-redesign/ui-guidelines.md`、`docs/ui-redesign/page-specs.md`
 
 > **说明**：本提案和实现放在同一个草案 PR 里（分支 `feat/peer-ops-ui-audit`）。按 AGENTS.md，本应先合提案再写代码；这次代码先行，**主人拍板前不合并**。主人不同意的条目，直接在这个分支上回退或修改。完整测试由主人本地 agent 执行（见 §6）。
 

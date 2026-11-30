@@ -29,7 +29,7 @@ export function notifySessionExpired(): void {
 /** 只接受站内路径，且不回跳 /login 自身（防开放重定向与循环）。 */
 export function safeRedirectTarget(href: string | null | undefined): string | undefined {
   if (typeof href !== 'string') return undefined;
-  if (!href.startsWith('/') || href.startsWith('//')) return undefined;
+  if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/\\')) return undefined;
   if (href === '/login' || href.startsWith('/login?') || href.startsWith('/login/')) return undefined;
   return href;
 }

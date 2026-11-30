@@ -28,6 +28,7 @@ describe('会话过期判定（S-01）', () => {
   it('redirect 只接受站内路径，且不回跳 /login', () => {
     expect(safeRedirectTarget('/hubs/tyo-1/sites?tab=certs')).toBe('/hubs/tyo-1/sites?tab=certs');
     expect(safeRedirectTarget('//evil.example')).toBeUndefined();
+    expect(safeRedirectTarget('/\\evil.example')).toBeUndefined();
     expect(safeRedirectTarget('https://evil.example')).toBeUndefined();
     expect(safeRedirectTarget('/login?redirect=/')).toBeUndefined();
     expect(safeRedirectTarget(undefined)).toBeUndefined();

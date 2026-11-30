@@ -5631,6 +5631,8 @@ button.ui-statusbar-tile:hover {
   white-space: nowrap;
   font-size: var(--fs-xs);
   color: var(--text-2);
+}
+
 /* 节点工作区窄屏页头与状态带（render #12）：
    节点名已在节点条常驻，页头的节点 chip 隐藏，副标题允许换行；
    主机运维状态带的「诊断」入口并入状态格末尾，不再单独占一行。 */
