@@ -51,7 +51,13 @@ import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime, formatBytes, formatPercent } from '../../i18n/format';
 import { businessProcesses, countSystemProcesses } from './processFilter';
 import { lookupProcessGuide, lookupSlimServiceGuide } from './serviceGuide';
-import { HostOpsErrorBanner, hostOpsErrorTitle } from './Common';
+import {
+  HostOpsErrorBanner,
+  OfflineCacheNote,
+  hostOpsErrorTitle,
+  hostOpsOfflineEmpty,
+  offlineRows,
+} from './Common';
 import { refreshAfterServiceWrite } from './refreshAfterWrite';
 import { isManagedUnit } from '../../data/managedUnits';
 import { serviceRowTone } from './serviceStatus';
@@ -354,9 +360,13 @@ export function ServicesSegment({
         />
       </Row>
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
+      <OfflineCacheNote
+        disabled={disabled}
+        updatedAt={activeView === 'slim' ? slimQuery.dataUpdatedAt : svcQuery.dataUpdatedAt}
+      />
       {activeView === 'slim' ? (
         <Table
-          rows={slimServices}
+          rows={offlineRows(disabled, slimServices)}
           columns={slimColumns}
           rowKey={(service) => service.id}
           objectLabel={zh.hostOps.svc.tabSlim}
@@ -377,10 +387,14 @@ export function ServicesSegment({
             else if (ref.id === 'hostOps.svcDisable') setDisableTarget(service);
             else void toggleSlim(service, true);
           }}
-          empty={{
-            icon: 'shield',
-            title: zh.ops.noData,
-          }}
+          empty={
+            disabled && slimServices === undefined
+              ? hostOpsOfflineEmpty(zh.hostOps.svc.tabSlim)
+              : {
+                  icon: 'shield',
+                  title: zh.ops.noData,
+                }
+          }
         />
       ) : (
         <>
@@ -389,7 +403,7 @@ export function ServicesSegment({
             <p className="ui-field-help">{fmt(zh.hostOps.svc.systemUnitsHint, { count: String(systemFailedCount) })}</p>
           ) : null}
           <Table
-            rows={services}
+            rows={offlineRows(disabled, services)}
             columns={columns}
             rowKey={(service) => (service.user ? `${service.user}:${service.unit}` : service.unit)}
             objectLabel={zh.hostOps.services}
@@ -412,10 +426,14 @@ export function ServicesSegment({
               else if (ref.id === 'hostOps.svcResetFailed') setResetTarget(service);
               else setRestartTarget(service);
             }}
-            empty={{
-              icon: 'shield',
-              title: zh.ops.noData,
-            }}
+            empty={
+              disabled && services === undefined
+                ? hostOpsOfflineEmpty(zh.hostOps.services)
+                : {
+                    icon: 'shield',
+                    title: zh.ops.noData,
+                  }
+            }
           />
         </>
       )}
@@ -585,8 +603,9 @@ export function CronSegment({
         />
       ) : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
+      <OfflineCacheNote disabled={disabled} updatedAt={cronQuery.dataUpdatedAt} />
       <Table
-        rows={showSkeleton ? undefined : list?.managed}
+        rows={offlineRows(disabled, showSkeleton ? undefined : list?.managed)}
         columns={columns}
         rowKey={(entry) => entry.name}
         objectLabel={zh.hostOps.cron.title}
@@ -601,10 +620,14 @@ export function CronSegment({
           else if (ref.id === 'hostOps.cronEdit') onEdit(entry);
           else setRemoveTarget(entry);
         }}
-        empty={{
-          icon: 'refresh',
-          title: zh.hostOps.cron.empty,
-        }}
+        empty={
+          disabled && list === undefined
+            ? hostOpsOfflineEmpty(zh.hostOps.cron.title)
+            : {
+                icon: 'refresh',
+                title: zh.hostOps.cron.empty,
+              }
+        }
       />
       <Row gap={2}>
         <Button
@@ -979,20 +1002,27 @@ export function ProcessesSegment({
             : fmt(zh.hostOps.process.filterAllHint, { count: String(systemCount) })}
         </p>
       ) : null}
+      <OfflineCacheNote disabled={disabled} updatedAt={snapQuery.dataUpdatedAt} />
       <Table
-        rows={showSkeleton ? undefined : visibleProcesses}
+        rows={offlineRows(disabled, showSkeleton ? undefined : visibleProcesses)}
         columns={columns}
         rowKey={(process) => String(process.pid)}
         objectLabel={zh.hostOps.processes}
         onRowOpen={(process) => onOpenProcess(process, hostUptime)}
-        empty={{
-          icon: 'activity',
-          title:
-            scope === 'business' && processes ? zh.hostOps.process.emptyBusiness : zh.hostOps.process.empty,
-          action: disabled ? undefined : (
-            <Button label={zh.common.retry} size="sm" onClick={() => void snapQuery.refetch()} />
-          ),
-        }}
+        empty={
+          disabled && processes === undefined
+            ? hostOpsOfflineEmpty(zh.hostOps.processes)
+            : {
+                icon: 'activity',
+                title:
+                  scope === 'business' && processes
+                    ? zh.hostOps.process.emptyBusiness
+                    : zh.hostOps.process.empty,
+                action: disabled ? undefined : (
+                  <Button label={zh.common.retry} size="sm" onClick={() => void snapQuery.refetch()} />
+                ),
+              }
+        }
       />
     </Stack>
   );
@@ -1114,21 +1144,31 @@ export function KeysSegment({
           <Skeleton height={10} width="70%" />
         </Stack>
       ) : null}
+      <OfflineCacheNote disabled={disabled} updatedAt={keysQuery.dataUpdatedAt} />
       <Table
-        rows={keys}
+        rows={offlineRows(disabled, keys)}
         columns={columns}
         rowKey={(key) => key.fingerprint}
         objectLabel={zh.hostOps.sshKeys}
         rowActions={() => [action('hostOps.keyRemove')]}
         rowActionDisabled={rowActionDisabled}
         onRowAction={(_ref, key) => setRemoveTarget(key)}
-        empty={{
-          icon: 'key',
-          title: zh.hostOps.keys.empty,
-          action: disabled ? undefined : (
-            <Button label={zh.actions['hostOps.keyAdd']} size="sm" variant="primary" onClick={onAdd} />
-          ),
-        }}
+        empty={
+          disabled && keys === undefined
+            ? hostOpsOfflineEmpty(zh.hostOps.sshKeys)
+            : {
+                icon: 'key',
+                title: zh.hostOps.keys.empty,
+                action: disabled ? undefined : (
+                  <Button
+                    label={zh.actions['hostOps.keyAdd']}
+                    size="sm"
+                    variant="primary"
+                    onClick={onAdd}
+                  />
+                ),
+              }
+        }
       />
       <Row gap={2}>
         <Button
@@ -1392,15 +1432,19 @@ function SystemErrorsSegment({
       ) : null}
       {error && logs === undefined ? null : (
         <Table
-          rows={logs?.entries}
+          rows={offlineRows(disabled, logs?.entries)}
           columns={columns}
           rowKey={(entry) => entry.id}
           objectLabel={zh.hostOps.logsErrors.title}
-          empty={{
-            icon: 'alert',
-            title: zh.hostOps.logsErrors.empty,
-            description: zh.hostOps.logsErrors.emptyDesc,
-          }}
+          empty={
+            disabled && logs === undefined
+              ? hostOpsOfflineEmpty(zh.hostOps.logsErrors.title)
+              : {
+                  icon: 'alert',
+                  title: zh.hostOps.logsErrors.empty,
+                  description: zh.hostOps.logsErrors.emptyDesc,
+                }
+          }
         />
       )}
       <Row gap={2}>

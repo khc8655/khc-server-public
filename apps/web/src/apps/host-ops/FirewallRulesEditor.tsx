@@ -1,11 +1,9 @@
 import type { HostOpsFirewallRule } from '../../data/hostOps';
-import { Badge, Banner, Button, Card, Row, Select, Stack, TextInput } from '../../ui';
-import { zh } from '../../i18n/zh';
+import { Badge, Banner, Button, Card, InlineError, Row, Select, Stack, TextInput } from '../../ui';
+import { zh, fmt } from '../../i18n/zh';
+import { portError, sourceError, type FirewallFieldErrors } from './firewallPreview';
 
 /* ------------------------------------------------------- 草稿工具（共享） */
-
-const PORT_RE = /^\d{1,5}(-\d{1,5})?$/;
-const SOURCE_RE = /^[0-9A-Fa-f:.]+(\/\d{1,3})?$/;
 
 export const CONFIRM_SECONDS = 60;
 
@@ -13,22 +11,12 @@ export function cloneRules(rules: HostOpsFirewallRule[]): HostOpsFirewallRule[] 
   return rules.map((rule) => ({ ...rule }));
 }
 
+/** 只返回第一条错误（Peer 抽屉沿用）；Hub 编辑抽屉用 firewallPreview.validateRuleFields 做字段级红字。 */
 export function validateRules(rules: HostOpsFirewallRule[]): string | null {
   for (const rule of rules) {
     if (rule.locked) continue;
-    if (!PORT_RE.test(rule.port.trim())) return zh.hostOps.firewallRules.invalidPort;
-    const [startRaw, endRaw] = rule.port.split('-').map(Number);
-    const start = startRaw ?? 0;
-    const end = endRaw ?? null;
-    if (
-      !Number.isInteger(start) ||
-      start < 1 ||
-      start > 65535 ||
-      (end !== null && (!Number.isInteger(end) || end < start || end > 65535))
-    ) {
-      return zh.hostOps.firewallRules.invalidPort;
-    }
-    if (!SOURCE_RE.test(rule.source.trim())) return zh.hostOps.firewallRules.invalidSource;
+    const error = portError(rule.port) ?? sourceError(rule.source);
+    if (error) return error;
   }
   return null;
 }
@@ -44,15 +32,22 @@ export function FirewallRulesEditor({
   onUpdate,
   onRemove,
   onAdd,
+  fieldErrors,
+  formError,
 }: {
   draft: HostOpsFirewallRule[];
   onUpdate: (id: string, patch: Partial<HostOpsFirewallRule>) => void;
   onRemove: (id: string) => void;
   onAdd: () => void;
+  /** 字段级校验结果（ruleId → 字段错误），在抽屉内逐条红字显示。 */
+  fieldErrors?: Record<string, FirewallFieldErrors>;
+  /** 抽屉内的汇总错误（保存失败时），避免错误只出现在被抽屉挡住的页面上。 */
+  formError?: string | null;
 }) {
   return (
     <Stack gap={3}>
       <Banner tone="info" title={zh.hostOps.firewallRules.applyNote} />
+      {formError ? <InlineError message={formError} /> : null}
       {draft.some((rule) => rule.locked) ? (
         <Banner
           tone="neutral"
@@ -67,7 +62,9 @@ export function FirewallRulesEditor({
           description={zh.hostOps.firewallRules.noRulesHint}
         />
       ) : null}
-      {draft.map((rule, index) => (
+      {draft.map((rule, index) => {
+        const errors = fieldErrors?.[rule.id];
+        return (
         <Card key={rule.id}>
           <Stack gap={2}>
             <Row gap={2} wrap>
@@ -103,6 +100,7 @@ export function FirewallRulesEditor({
                 placeholder={zh.hostOps.firewallRules.port}
                 mono
                 value={rule.port}
+                invalid={Boolean(errors?.port)}
                 disabled={rule.locked}
                 disabledReason={zh.hostOps.firewallRules.lockedHint}
                 onChange={(value) => onUpdate(rule.id, { port: value })}
@@ -115,6 +113,7 @@ export function FirewallRulesEditor({
                 placeholder={zh.hostOps.firewallRules.source}
                 mono
                 value={rule.source}
+                invalid={Boolean(errors?.source)}
                 disabled={rule.locked}
                 disabledReason={zh.hostOps.firewallRules.lockedHint}
                 onChange={(value) => onUpdate(rule.id, { source: value })}
@@ -138,10 +137,21 @@ export function FirewallRulesEditor({
                 onClick={() => onRemove(rule.id)}
               />
             </Row>
+            {errors?.port ? (
+              <span className="ui-field-error" role="alert">
+                {fmt(zh.hostOps.firewallRules.fieldError, { field: zh.hostOps.firewallRules.port, message: errors.port })}
+              </span>
+            ) : null}
+            {errors?.source ? (
+              <span className="ui-field-error" role="alert">
+                {fmt(zh.hostOps.firewallRules.fieldError, { field: zh.hostOps.firewallRules.source, message: errors.source })}
+              </span>
+            ) : null}
             {rule.locked ? <Badge tone="neutral" label={zh.hostOps.firewallRules.locked} /> : null}
           </Stack>
         </Card>
-      ))}
+        );
+      })}
       <Row gap={2}>
         <Button label={zh.hostOps.firewallRules.addRule} icon="plus" size="sm" onClick={onAdd} />
       </Row>

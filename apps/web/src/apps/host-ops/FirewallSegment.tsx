@@ -6,13 +6,15 @@ import {
   callHostOpsTask,
   installHostOpsNftables,
   isHostOpsAbortError,
+  normalizeFirewallApply,
   normalizeFirewallShow,
-  normalizeFirewallToken,
   normalizeVersion,
   type HostOpsError,
   type HostOpsFirewallAppPort,
   type HostOpsFirewallMode,
   type HostOpsFirewallRule,
+  type HostOpsFirewallShow,
+  type HostOpsTaskProgress,
   type HostOpsVersion,
 } from '../../data/hostOps';
 import {
@@ -31,15 +33,63 @@ import {
   type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
-import { HostOpsErrorBanner } from './Common';
+import {
+  HostOpsErrorBanner,
+  OfflineCacheNote,
+  TaskRunningNote,
+  hostOpsOfflineEmpty,
+  isHostOpsTaskUnknown,
+} from './Common';
 import { CONFIRM_SECONDS, cloneRules, validateRules } from './FirewallRulesEditor';
+import {
+  blockedListeningPorts,
+  confirmDeadline,
+  fieldErrorCount,
+  firewallChangeSummary,
+  secondsUntil,
+  validateRuleFields,
+  type FirewallFieldErrors,
+} from './firewallPreview';
+import type { ListeningPort } from '../../data/services';
 
-type Phase = 'idle' | 'waiting' | 'confirmed' | 'rolledback';
+type Phase =
+  | 'idle'
+  | 'waiting'
+  | 'verifying'
+  | 'confirmed'
+  | 'confirmedElsewhere'
+  | 'rolledback'
+  | 'verifyFailed';
+type RollbackReason = 'timeout' | 'confirmExpired';
+type ErrorSource = 'load' | 'apply' | 'confirm' | 'install';
+
+/** apply 失败后重试也必然失败的错误码：不给「重试」，引导用户改规则或放弃修改。 */
+const APPLY_NO_RETRY = new Set([
+  'E_CONFLICT',
+  'E_LOCKOUT',
+  'E_INVALID',
+  'E_BAD_REQUEST',
+  'E_PROTECTED',
+  'E_NO_PRIV',
+  'E_PEER_FORBIDDEN',
+  'E_UNSUPPORTED',
+]);
+/** 倒计时归零后回读：服务端仍显示 pending（回滚尚在执行）时，最多再读几次。 */
+const VERIFY_ATTEMPTS = 4;
+const VERIFY_RETRY_MS = 1500;
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 /**
  * 防火墙状态机（ui-redesign §4）：状态提升到页面级 hook，
  * 只读表格/待生效横幅/倒计时确认留在分段内，草稿编辑进入页面级唯一抽屉（fw-edit）。
  * active 由分段激活控制：进入防火墙分段才按需连接主机。
+ *
+ * 审计 apps-ops #04/#05：
+ * - 本地有未应用修改时，回读只刷新服务端只读部分（版本、应用端口、服务端规则），不覆盖草稿；
+ * - 确认倒计时以服务端 pending.secondsLeft 为准，归零后先回读再下「已回滚」结论。
  */
 export function useFirewallState(hubId: string, disabled: boolean, active: boolean) {
   const toast = useToast();
@@ -47,6 +97,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
   const [serverRules, setServerRules] = useState<HostOpsFirewallRule[]>([]);
   const [draft, setDraft] = useState<HostOpsFirewallRule[]>([]);
   const [baseRev, setBaseRev] = useState<string | null>(null);
+  const [serverRev, setServerRev] = useState<string | null>(null);
   const [mode, setMode] = useState<HostOpsFirewallMode>('open');
   const [serverMode, setServerMode] = useState<HostOpsFirewallMode>('open');
   const [closePublicSsh, setClosePublicSshState] = useState(false);
@@ -56,15 +107,41 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
   const [wgSubnets, setWgSubnets] = useState<string[]>([]);
   const [version, setVersion] = useState<HostOpsVersion | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadedAt, setLoadedAt] = useState(0);
   const [installingNft, setInstallingNft] = useState(false);
-  const [error, setError] = useState<HostOpsError | null>(null);
-  const [phase, setPhase] = useState<Phase>('idle');
+  const [error, setErrorState] = useState<HostOpsError | null>(null);
+  const [errorSource, setErrorSource] = useState<ErrorSource>('load');
+  const [phase, setPhaseState] = useState<Phase>('idle');
+  const [rollbackReason, setRollbackReason] = useState<RollbackReason>('timeout');
+  const [deadline, setDeadline] = useState<number | null>(null);
   const [countdown, setCountdown] = useState(CONFIRM_SECONDS);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setTokenState] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [taskProgress, setTaskProgress] = useState<HostOpsTaskProgress | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, FirewallFieldErrors>>({});
   const applyAbort = useRef<AbortController | null>(null);
+  // 异步回调里读最新值（避免闭包拿到旧 state）。
+  const phaseRef = useRef<Phase>('idle');
+  const tokenRef = useRef<string | null>(null);
+  const appliedRevRef = useRef<string | null>(null);
+  const localChangesRef = useRef(false);
+  const verifyingRef = useRef(false);
+
+  const setPhase = (next: Phase) => {
+    phaseRef.current = next;
+    setPhaseState(next);
+  };
+  const setToken = (next: string | null) => {
+    tokenRef.current = next;
+    setTokenState(next);
+  };
+  const setError = (next: HostOpsError | null, source: ErrorSource = 'load') => {
+    setErrorState(next);
+    if (next) setErrorSource(source);
+  };
 
   useEffect(
     () => () => {
@@ -73,8 +150,49 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     [],
   );
 
-  const load = async () => {
+  const dirtyDraft = JSON.stringify(draft) !== JSON.stringify(rules);
+  const pendingApply =
+    JSON.stringify(rules) !== JSON.stringify(serverRules) ||
+    mode !== serverMode ||
+    closePublicSsh !== serverClosePublicSsh;
+  localChangesRef.current = dirtyDraft || pendingApply;
+
+  /** 写入服务端回读结果；preserveLocal 时不动本地规则/草稿/模式（#04）。 */
+  const applyServerData = (data: HostOpsFirewallShow, preserveLocal: boolean) => {
+    setServerRules(cloneRules(data.rules));
+    setServerMode(data.mode);
+    setServerClosePublicSsh(data.closePublicSsh);
+    setServerRev(data.baseRev);
+    setAppPorts(data.appPorts);
+    setWgInterfaces(data.wgInterfaces);
+    setWgSubnets(data.wgSubnets);
+    setLoadedAt(Date.now());
+    if (!preserveLocal) {
+      setRules(data.rules);
+      setDraft(cloneRules(data.rules));
+      setBaseRev(data.baseRev);
+      setMode(data.mode);
+      setClosePublicSshState(data.closePublicSsh);
+    }
+  };
+
+  /** 回读后的结论：同一个 token 已不在等待 → 被确认（rev 一致）或已回滚（#05）。 */
+  const settleWithoutPending = (data: HostOpsFirewallShow, reason: RollbackReason) => {
+    setToken(null);
+    setDeadline(null);
+    // 回滚后服务端回到旧版本：草稿基于旧版本，baseRev 跟随服务端；本地修改保留为草稿。
+    setBaseRev(data.baseRev);
+    if (appliedRevRef.current && data.baseRev === appliedRevRef.current) {
+      setPhase('confirmedElsewhere');
+      return;
+    }
+    setRollbackReason(reason);
+    setPhase('rolledback');
+  };
+
+  const load = async (options: { preserveLocal?: boolean } = {}) => {
     if (disabled) return;
+    const preserveLocal = options.preserveLocal ?? localChangesRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -85,25 +203,21 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
       ]);
       if (versionResult.ok) setVersion(normalizeVersion(versionResult.data));
       if (!showResult.ok) {
-        setError(showResult.error);
+        setError(showResult.error, 'load');
         return;
       }
       const data = normalizeFirewallShow(showResult.data);
-      setRules(data.rules);
-      setServerRules(cloneRules(data.rules));
-      setDraft(cloneRules(data.rules));
-      setBaseRev(data.baseRev);
-      setMode(data.mode);
-      setServerMode(data.mode);
-      setClosePublicSshState(data.closePublicSsh);
-      setServerClosePublicSsh(data.closePublicSsh);
-      setAppPorts(data.appPorts);
-      setWgInterfaces(data.wgInterfaces);
-      setWgSubnets(data.wgSubnets);
+      applyServerData(data, preserveLocal);
       if (data.pending?.token) {
+        if (tokenRef.current !== data.pending.token) appliedRevRef.current = data.baseRev;
         setToken(data.pending.token);
-        setCountdown(Math.max(1, data.pending.secondsLeft ?? CONFIRM_SECONDS));
+        setDeadline(
+          Date.now() + Math.max(0, data.pending.secondsLeft ?? CONFIRM_SECONDS) * 1000,
+        );
         setPhase('waiting');
+      } else if (phaseRef.current === 'waiting' && tokenRef.current) {
+        // 离开分段期间倒计时已过：按回读结果下结论，而不是继续显示倒计时。
+        settleWithoutPending(data, 'timeout');
       }
     } finally {
       setLoading(false);
@@ -115,27 +229,69 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, disabled]);
 
-  useEffect(() => {
-    if (phase !== 'waiting') return;
-    if (countdown <= 0) {
-      setPhase('rolledback');
-      setToken(null);
-      void load();
-      return;
+  /** 倒计时归零（或确认被拒）后先回读主机状态，再判定「已回滚」（#05）。 */
+  const verifyAfterExpiry = async (reason: RollbackReason) => {
+    if (verifyingRef.current) return;
+    verifyingRef.current = true;
+    setPhase('verifying');
+    setError(null);
+    try {
+      for (let attempt = 0; attempt < VERIFY_ATTEMPTS; attempt += 1) {
+        const result = await callHostOps(hubId, 'self', 'fw.show', {});
+        if (!result.ok) {
+          setError(result.error, 'load');
+          setPhase('verifyFailed');
+          return;
+        }
+        const data = normalizeFirewallShow(result.data);
+        const samePending = Boolean(data.pending?.token) && data.pending?.token === tokenRef.current;
+        if (!samePending) {
+          applyServerData(data, true);
+          settleWithoutPending(data, reason);
+          return;
+        }
+        const left = data.pending?.secondsLeft ?? 0;
+        if (reason === 'timeout' && left > 0) {
+          // 服务端还没到期（本地时钟偏快）：按服务端剩余时间继续等待。
+          setDeadline(Date.now() + left * 1000);
+          setPhase('waiting');
+          return;
+        }
+        await wait(VERIFY_RETRY_MS);
+      }
+      setPhase('verifyFailed');
+    } catch (err) {
+      setError(
+        {
+          code: 'E_UNKNOWN',
+          message: err instanceof Error ? err.message : zh.hostOps.firewallRules.verifyFailed,
+          details: null,
+        },
+        'load',
+      );
+      setPhase('verifyFailed');
+    } finally {
+      verifyingRef.current = false;
     }
-    const timer = window.setTimeout(() => setCountdown((value) => value - 1), 1000);
-    return () => window.clearTimeout(timer);
+  };
+
+  useEffect(() => {
+    if (phase !== 'waiting' || deadline === null) return;
+    const tick = () => {
+      const left = secondsUntil(deadline);
+      setCountdown(left);
+      if (left <= 0) void verifyAfterExpiry('timeout');
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, countdown]);
+  }, [phase, deadline]);
 
   const readOnly = version?.root === false;
   const unsupported = error?.code === 'E_UNSUPPORTED' || version?.nft === false;
-  const canEdit = !readOnly && !unsupported && phase !== 'waiting';
-  const dirtyDraft = JSON.stringify(draft) !== JSON.stringify(rules);
-  const pendingApply =
-    JSON.stringify(rules) !== JSON.stringify(serverRules) ||
-    mode !== serverMode ||
-    closePublicSsh !== serverClosePublicSsh;
+  const awaiting = phase === 'waiting' || phase === 'verifying';
+  const canEdit = !readOnly && !unsupported && !awaiting;
   const changedCount = (() => {
     const current = new Map(rules.map((rule) => [rule.id, JSON.stringify(rule)]));
     let count = 0;
@@ -147,6 +303,14 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     }
     return count;
   })();
+  const summary = firewallChangeSummary({
+    serverRules,
+    rules,
+    serverMode,
+    mode,
+    serverClosePublicSsh,
+    closePublicSsh,
+  });
 
   const changeMode = (nextMode: HostOpsFirewallMode) => {
     setMode(nextMode);
@@ -162,6 +326,18 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
 
   const updateRule = (id: string, patch: Partial<HostOpsFirewallRule>) => {
     setValidationError(null);
+    setDraftError(null);
+    setFieldErrors((current) => {
+      const existing = current[id];
+      if (!existing) return current;
+      const next: FirewallFieldErrors = { ...existing };
+      if ('port' in patch) delete next.port;
+      if ('source' in patch) delete next.source;
+      const copy = { ...current };
+      if (next.port || next.source) copy[id] = next;
+      else delete copy[id];
+      return copy;
+    });
     setDraft((current) =>
       current.map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)),
     );
@@ -185,15 +361,27 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
 
   const removeRule = (id: string) => {
     setValidationError(null);
+    setDraftError(null);
+    setFieldErrors((current) => {
+      if (!current[id]) return current;
+      const copy = { ...current };
+      delete copy[id];
+      return copy;
+    });
     setDraft((current) => current.filter((item) => item.id !== id));
   };
 
+  /** 保存草稿：逐条逐字段校验，错误留在抽屉内显示（#03）。 */
   const saveDraft = () => {
-    const invalid = validateRules(draft);
-    if (invalid) {
-      setValidationError(invalid);
+    const errors = validateRuleFields(draft);
+    const count = fieldErrorCount(errors);
+    if (count > 0) {
+      setFieldErrors(errors);
+      setDraftError(fmt(zh.hostOps.firewallRules.draftSaveFailed, { count: String(count) }));
       return false;
     }
+    setFieldErrors({});
+    setDraftError(null);
     setValidationError(null);
     setRules(cloneRules(draft));
     setError(null);
@@ -203,24 +391,35 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
   const discardDraft = () => {
     setDraft(cloneRules(rules));
     setValidationError(null);
+    setDraftError(null);
+    setFieldErrors({});
   };
 
+  /** 放弃全部未应用修改：回到服务端最新规则与版本（唯一会丢弃草稿的入口）。 */
   const discardServer = () => {
     setRules(cloneRules(serverRules));
     setDraft(cloneRules(serverRules));
     setMode(serverMode);
     setClosePublicSshState(serverClosePublicSsh);
+    setBaseRev(serverRev);
     setError(null);
+    setFieldErrors({});
+    setDraftError(null);
+    if (phaseRef.current === 'rolledback' || phaseRef.current === 'verifyFailed') setPhase('idle');
   };
 
   const installNftables = async () => {
     if (disabled) return false;
     setInstallingNft(true);
+    setTaskProgress(null);
     setError(null);
     const controller = new AbortController();
     applyAbort.current = controller;
     try {
-      const result = await installHostOpsNftables(hubId, { signal: controller.signal });
+      const result = await installHostOpsNftables(hubId, {
+        signal: controller.signal,
+        onProgress: setTaskProgress,
+      });
       if (controller.signal.aborted) return false;
       if (!result.ok) {
         setError(
@@ -229,24 +428,29 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
             message: zh.hostOps.errors.pkg_install_failed,
             details: null,
           },
+          'install',
         );
         return false;
       }
       toast.show({ message: zh.hostOps.firewallRules.installedNft });
-      await load();
+      await load({ preserveLocal: false });
       return true;
     } catch (err) {
       if (!isHostOpsAbortError(err)) {
-        setError({
-          code: 'pkg_install_failed',
-          message: err instanceof Error ? err.message : zh.hostOps.errors.pkg_install_failed,
-          details: null,
-        });
+        setError(
+          {
+            code: 'pkg_install_failed',
+            message: err instanceof Error ? err.message : zh.hostOps.errors.pkg_install_failed,
+            details: null,
+          },
+          'install',
+        );
       }
       return false;
     } finally {
       if (applyAbort.current === controller) applyAbort.current = null;
       setInstallingNft(false);
+      setTaskProgress(null);
     }
   };
 
@@ -258,9 +462,12 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     }
     setValidationError(null);
     setApplying(true);
+    setTaskProgress(null);
     setError(null);
+    if (phaseRef.current !== 'idle') setPhase('idle');
     const controller = new AbortController();
     applyAbort.current = controller;
+    const startedAt = Date.now();
     try {
       const result = await callHostOpsTask(
         hubId,
@@ -279,63 +486,123 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
           closePublicSsh: mode === 'allowlist' ? closePublicSsh : false,
           baseRev,
         },
-        { signal: controller.signal },
+        { signal: controller.signal, onProgress: setTaskProgress },
       );
       if (controller.signal.aborted) return;
       if (!result.ok) {
-        if (result.error) setError(result.error);
+        if (result.error) setError(result.error, 'apply');
         return;
       }
-      const nextToken = normalizeFirewallToken(result.data);
-      if (!nextToken) {
-        setError({
-          code: 'E_UNKNOWN',
-          message: zh.hostOps.firewallRules.applyFailed,
-          details: null,
-        });
+      const applied = normalizeFirewallApply(result.data);
+      if (!applied) {
+        setError(
+          {
+            code: 'E_UNKNOWN',
+            message: zh.hostOps.firewallRules.applyFailed,
+            details: null,
+          },
+          'apply',
+        );
         return;
       }
-      setToken(nextToken);
-      setCountdown(CONFIRM_SECONDS);
+      setToken(applied.token);
+      appliedRevRef.current = applied.rev;
+      // 服务端回滚计时在 apply 期间就已开始：立即回读 pending.secondsLeft 作为倒计时起点（#05）。
+      let serverSecondsLeft: number | null = null;
+      try {
+        const show = await callHostOps(hubId, 'self', 'fw.show', {});
+        if (show.ok) {
+          const data = normalizeFirewallShow(show.data);
+          if (data.pending?.token === applied.token) {
+            serverSecondsLeft = data.pending.secondsLeft;
+            if (!appliedRevRef.current) appliedRevRef.current = data.baseRev;
+          }
+          applyServerData(data, true);
+          setBaseRev(appliedRevRef.current ?? data.baseRev);
+        }
+      } catch {
+        // 回读失败时按 apply 发起时刻保守估计，下面统一处理。
+      }
+      setDeadline(
+        confirmDeadline({
+          nowMs: Date.now(),
+          applyStartedAtMs: startedAt,
+          serverSecondsLeft,
+          expiresInSeconds: applied.expiresInSeconds,
+          fallbackSeconds: CONFIRM_SECONDS,
+        }),
+      );
       setPhase('waiting');
     } catch (err) {
       if (!isHostOpsAbortError(err)) {
-        setError({
-          code: 'E_UNKNOWN',
-          message: err instanceof Error ? err.message : zh.hostOps.firewallRules.applyFailed,
-          details: null,
-        });
+        setError(
+          {
+            code: 'E_UNKNOWN',
+            message: err instanceof Error ? err.message : zh.hostOps.firewallRules.applyFailed,
+            details: null,
+          },
+          'apply',
+        );
       }
     } finally {
       if (applyAbort.current === controller) applyAbort.current = null;
       setApplying(false);
+      setTaskProgress(null);
     }
   };
 
   const confirm = async () => {
-    if (!token) return;
+    if (!tokenRef.current) return;
     setConfirming(true);
     setError(null);
     try {
-      const result = await callHostOps(hubId, 'self', 'fw.confirm', { token });
+      const result = await callHostOps(hubId, 'self', 'fw.confirm', { token: tokenRef.current });
       if (!result.ok) {
-        if (result.error) setError(result.error);
+        // 过期确认：服务端已没有这次 pending（多半已回滚）。回读核实后给明确结论（#05）。
+        if (result.error?.code === 'E_CONFLICT') {
+          await verifyAfterExpiry('confirmExpired');
+          return;
+        }
+        if (result.error) setError(result.error, 'confirm');
         return;
       }
       setPhase('confirmed');
       setToken(null);
+      setDeadline(null);
       toast.show({ message: zh.hostOps.firewallRules.confirmed });
-      await load();
+      await load({ preserveLocal: false });
     } finally {
       setConfirming(false);
     }
   };
 
+  /** 错误横幅的「重试」：失败的是什么就重试什么；结果未知的长任务只回读，不重复提交（#04/#07）。 */
+  const errorRetry: { onRetry?: () => void; label?: string; title?: string } = (() => {
+    if (!error) return {};
+    if (errorSource === 'apply') {
+      if (isHostOpsTaskUnknown(error)) {
+        return {
+          onRetry: () => void load(),
+          label: zh.hostOps.firewallRules.applyTimeoutRefresh,
+        };
+      }
+      if (error.code === 'E_CONFLICT') {
+        return { title: zh.hostOps.firewallRules.applyConflict };
+      }
+      if (APPLY_NO_RETRY.has(error.code)) return {};
+      return { onRetry: () => void apply() };
+    }
+    if (errorSource === 'confirm') return { onRetry: () => void confirm() };
+    return { onRetry: () => void load() };
+  })();
+
   return {
-    rules, draft, version, loading, installingNft, error, phase, countdown,
+    rules, draft, version, loading, loadedAt, installingNft, error, phase, countdown,
+    rollbackReason,
     mode, serverMode, closePublicSsh, serverClosePublicSsh, appPorts, wgInterfaces, wgSubnets,
-    applying, confirming, validationError,
-    readOnly, unsupported, canEdit, dirtyDraft, pendingApply, changedCount,
+    applying, confirming, taskProgress, validationError, draftError, fieldErrors,
+    readOnly, unsupported, canEdit, awaiting, dirtyDraft, pendingApply, changedCount, summary,
+    errorRetry,
     load, changeMode, setClosePublicSsh, installNftables,
     updateRule, addRule, removeRule, saveDraft, discardDraft, discardServer,
     apply, confirm,
@@ -344,25 +611,129 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
 
 export type FirewallState = ReturnType<typeof useFirewallState>;
 
+function modeName(mode: HostOpsFirewallMode): string {
+  return mode === 'allowlist'
+    ? zh.hostOps.firewallRules.modeAllowlist
+    : zh.hostOps.firewallRules.modeOpen;
+}
+
+/**
+ * 应用前的变更摘要（#06）：模式变化、规则增删改、公网 SSH 变化；
+ * 从宽松切到「仅开面板应用」时，列出按最近快照会被拦截的 TCP 监听端口。
+ */
+function FirewallApplySummary({
+  fw,
+  listening,
+  keepPorts,
+}: {
+  fw: FirewallState;
+  listening: readonly ListeningPort[] | null;
+  keepPorts: readonly number[];
+}) {
+  const { summary } = fw;
+  const lines: string[] = [];
+  if (summary.modeFrom !== summary.modeTo) {
+    lines.push(
+      fmt(zh.hostOps.firewallRules.summaryMode, {
+        from: modeName(summary.modeFrom),
+        to: modeName(summary.modeTo),
+      }),
+    );
+  }
+  lines.push(
+    summary.added + summary.changed + summary.removed > 0
+      ? fmt(zh.hostOps.firewallRules.summaryRules, {
+          added: String(summary.added),
+          changed: String(summary.changed),
+          removed: String(summary.removed),
+        })
+      : zh.hostOps.firewallRules.summaryNoRuleChange,
+  );
+  if (summary.closeSshTo !== summary.closeSshFrom) {
+    lines.push(
+      summary.closeSshTo
+        ? zh.hostOps.firewallRules.summaryCloseSsh
+        : zh.hostOps.firewallRules.summaryOpenSsh,
+    );
+  }
+  const toAllowlist = summary.modeTo === 'allowlist' && summary.modeFrom !== 'allowlist';
+  const blocked =
+    toAllowlist && listening
+      ? blockedListeningPorts({
+          listening,
+          appPorts: fw.appPorts,
+          rules: fw.rules,
+          closePublicSsh: fw.closePublicSsh,
+          keepPorts,
+        })
+      : [];
+  return (
+    <Stack gap={2}>
+      <span className="ui-field-label">{zh.hostOps.firewallRules.summaryTitle}</span>
+      <ul className="ui-field-help" aria-label={zh.hostOps.firewallRules.summaryTitle}>
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      {toAllowlist ? (
+        listening === null ? (
+          <Banner tone="warn" title={zh.hostOps.firewallRules.blockedUnknown} />
+        ) : blocked.length > 0 ? (
+          <Banner
+            tone="warn"
+            title={zh.hostOps.firewallRules.blockedTitle}
+            description={zh.hostOps.firewallRules.blockedHint}
+          />
+        ) : (
+          <span className="ui-field-help">{zh.hostOps.firewallRules.blockedNone}</span>
+        )
+      ) : null}
+      {blocked.length > 0 ? (
+        <Row gap={2} wrap>
+          {blocked.map((item) => (
+            <Badge
+              key={item.port}
+              tone="warn"
+              label={fmt(zh.hostOps.firewallRules.blockedItem, {
+                port: String(item.port),
+                process: item.process ? ` · ${item.process}` : '',
+              })}
+            />
+          ))}
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}
+
 /** 防火墙分段：只读表格 + 模式与待生效横幅 + 倒计时确认；编辑进入页面级唯一抽屉。 */
 export function FirewallSegment({
   fw,
   hubName,
   disabled,
   onOpenEdit,
+  listening = null,
+  keepPorts = [],
 }: {
   fw: FirewallState;
   hubName: string;
   disabled: boolean;
   onOpenEdit: () => void;
+  /** 最近一次 /state 快照里的监听端口；读不到为 null（预览里说明无法估算）。 */
+  listening?: readonly ListeningPort[] | null;
+  /** 已知会被保留的端口（Agent 入口等）。 */
+  keepPorts?: readonly number[];
 }) {
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
+  const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [closeSshConfirmOpen, setCloseSshConfirmOpen] = useState(false);
   const [vncConfirmed, setVncConfirmed] = useState(false);
 
   const reason = fw.version?.nftUnavailableReason;
   const canInstallNft = fw.version?.nftInstallable === true || reason === 'missing_pkg';
   const wgTargetLabel = [...fw.wgInterfaces, ...fw.wgSubnets].join(' / ');
+  // 离线且本次会话从未读到防火墙：不展示默认的「宽松放行 / 没有规则」假状态（#08）。
+  const offlineNoCache = disabled && !fw.loadedAt;
 
   const columns: ColumnDef<HostOpsFirewallRule>[] = [
     {
@@ -408,6 +779,8 @@ export function FirewallSegment({
     },
   ];
 
+  const summaryNode = <FirewallApplySummary fw={fw} listening={listening} keepPorts={keepPorts} />;
+
   return (
     <Stack gap={3}>
       {fw.phase === 'waiting' ? (
@@ -428,14 +801,40 @@ export function FirewallSegment({
           }
         />
       ) : null}
+      {fw.phase === 'verifying' ? (
+        <Banner tone="info" title={zh.hostOps.firewallRules.verifying} />
+      ) : null}
       {fw.phase === 'confirmed' ? (
         <Banner tone="info" title={zh.hostOps.firewallRules.confirmed} />
       ) : null}
+      {fw.phase === 'confirmedElsewhere' ? (
+        <Banner tone="info" title={zh.hostOps.firewallRules.confirmedElsewhere} />
+      ) : null}
       {fw.phase === 'rolledback' ? (
-        <Banner tone="danger" title={zh.hostOps.firewallRules.rolledBack} />
+        fw.rollbackReason === 'confirmExpired' ? (
+          <Banner
+            tone="danger"
+            title={zh.hostOps.firewallRules.confirmExpired}
+            description={zh.hostOps.firewallRules.confirmExpiredDesc}
+          />
+        ) : (
+          <Banner
+            tone="danger"
+            title={zh.hostOps.firewallRules.rolledBack}
+            description={zh.hostOps.firewallRules.rolledBackDesc}
+          />
+        )
+      ) : null}
+      {fw.phase === 'verifyFailed' ? (
+        <Banner
+          tone="warn"
+          title={zh.hostOps.firewallRules.verifyFailed}
+          description={zh.hostOps.firewallRules.verifyFailedDesc}
+        />
       ) : null}
       {fw.readOnly ? <Banner tone="warn" title={zh.hostOps.noPriv} /> : null}
-      <Banner tone="info" title={zh.hostOps.firewallRules.allowHint} />
+      {!offlineNoCache ? <Banner tone="info" title={zh.hostOps.firewallRules.allowHint} /> : null}
+      <OfflineCacheNote disabled={disabled} updatedAt={fw.loadedAt} />
       {fw.unsupported ? (
         <Banner
           tone="warn"
@@ -480,12 +879,18 @@ export function FirewallSegment({
           }
         />
       ) : null}
+      <TaskRunningNote running={fw.applying || fw.installingNft} progress={fw.taskProgress} />
       {fw.validationError ? <InlineError message={fw.validationError} /> : null}
       {fw.error && fw.error.code !== 'E_UNSUPPORTED' ? (
-        <HostOpsErrorBanner error={fw.error} onRetry={() => void fw.load()} />
+        <HostOpsErrorBanner
+          error={fw.error}
+          title={fw.errorRetry.title}
+          onRetry={fw.errorRetry.onRetry}
+          retryLabel={fw.errorRetry.label}
+        />
       ) : null}
 
-      {!fw.unsupported ? (
+      {!fw.unsupported && !offlineNoCache ? (
         <Card>
           <Stack gap={3}>
             <Row gap={3} wrap>
@@ -540,14 +945,14 @@ export function FirewallSegment({
         </Card>
       ) : null}
 
-      {fw.pendingApply && fw.phase === 'idle' ? (
+      {fw.pendingApply && fw.phase !== 'waiting' && fw.phase !== 'verifying' ? (
         <Banner
           tone="info"
           title={zh.hostOps.firewallRules.pendingApply}
           description={zh.hostOps.firewallRules.pendingApplyDesc}
         />
       ) : null}
-      {fw.loading && fw.rules.length === 0 ? (
+      {fw.loading && fw.rules.length === 0 && !offlineNoCache ? (
         <Stack gap={2}>
           <Skeleton height={10} />
           <Skeleton height={10} />
@@ -556,15 +961,19 @@ export function FirewallSegment({
       ) : null}
 
       <Table
-        rows={fw.loading && fw.rules.length === 0 ? undefined : fw.rules}
+        rows={offlineNoCache ? [] : fw.loading && fw.rules.length === 0 ? undefined : fw.rules}
         columns={columns}
         rowKey={(rule) => rule.id}
         objectLabel={zh.hostOps.firewallTitle}
-        empty={{
-          icon: 'shield',
-          title: zh.hostOps.firewallRules.empty,
-          description: zh.hostOps.firewallRules.noRulesHint,
-        }}
+        empty={
+          offlineNoCache
+            ? hostOpsOfflineEmpty(zh.hostOps.firewallTitle)
+            : {
+                icon: 'shield',
+                title: zh.hostOps.firewallRules.empty,
+                description: zh.hostOps.firewallRules.noRulesHint,
+              }
+        }
       />
 
       <Row gap={2} wrap>
@@ -593,11 +1002,9 @@ export function FirewallSegment({
         <Button
           label={zh.common.discard}
           variant="ghost"
-          disabled={disabled || !fw.pendingApply || fw.phase === 'waiting'}
+          disabled={disabled || !fw.pendingApply || fw.awaiting}
           disabledReason={
-            fw.phase === 'waiting'
-              ? zh.hostOps.firewallRules.waitConfirmFirst
-              : zh.common.noChanges
+            fw.awaiting ? zh.hostOps.firewallRules.waitConfirmFirst : zh.common.noChanges
           }
           onClick={fw.discardServer}
         />
@@ -605,13 +1012,15 @@ export function FirewallSegment({
           label={fw.applying ? zh.hostOps.firewallRules.applying : zh.hostOps.firewallRules.applyNow}
           variant="primary"
           loading={fw.applying}
-          disabled={disabled || !fw.pendingApply || !fw.canEdit}
+          disabled={disabled || !fw.pendingApply || !fw.canEdit || fw.applying}
           disabledReason={
-            !fw.pendingApply
-              ? zh.common.noChanges
-              : fw.readOnly
-                ? zh.hostOps.noPriv
-                : zh.hostOps.firewallRules.waitConfirmFirst
+            disabled
+              ? zh.channels.controlFailed
+              : !fw.pendingApply
+                ? zh.common.noChanges
+                : fw.readOnly
+                  ? zh.hostOps.noPriv
+                  : zh.hostOps.firewallRules.waitConfirmFirst
           }
           onClick={() => {
             if (fw.closePublicSsh && !fw.serverClosePublicSsh) {
@@ -619,7 +1028,8 @@ export function FirewallSegment({
               setCloseSshConfirmOpen(true);
               return;
             }
-            void fw.apply();
+            // 注册表 hostOps.fwApply = L2：应用前先确认变更摘要（#06）。
+            setApplyConfirmOpen(true);
           }}
         />
       </Row>
@@ -645,6 +1055,21 @@ export function FirewallSegment({
       />
 
       <ConfirmAction
+        open={applyConfirmOpen}
+        action={action('hostOps.fwApply')}
+        title={fmt(zh.hostOps.firewallRules.applyConfirmTitle, { name: hubName })}
+        body={zh.hostOps.firewallRules.applyConfirmBody}
+        confirmLabel={zh.hostOps.firewallRules.applyConfirmLabel}
+        onCancel={() => setApplyConfirmOpen(false)}
+        onConfirm={async () => {
+          setApplyConfirmOpen(false);
+          await fw.apply();
+        }}
+      >
+        {applyConfirmOpen ? summaryNode : null}
+      </ConfirmAction>
+
+      <ConfirmAction
         open={closeSshConfirmOpen}
         action={action('hostOps.fwClosePublicSsh')}
         title={fmt(zh.hostOps.firewallRules.closePublicSshTitle, { name: hubName })}
@@ -667,6 +1092,7 @@ export function FirewallSegment({
           await fw.apply();
         }}
       >
+        {closeSshConfirmOpen ? summaryNode : null}
         <Checkbox
           checked={vncConfirmed}
           label={zh.hostOps.firewallRules.closePublicSshVncCheck}

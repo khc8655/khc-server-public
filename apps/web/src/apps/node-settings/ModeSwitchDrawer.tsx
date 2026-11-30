@@ -28,16 +28,18 @@ import { ModeBadge, modeLabel } from './ModeBadge';
 interface SwitchFailure {
   code: string;
   message: string;
+  /** 失败时配置是否已保存（save 成功、apply / 等待生效失败 → 已保存未生效的半状态）。 */
+  saved: boolean;
 }
 
-function failureFrom(error: unknown): SwitchFailure {
+function failureFrom(error: unknown, saved: boolean): SwitchFailure {
   if (error instanceof ModeSwitchError) {
-    return { code: error.code, message: error.message };
+    return { code: error.code, message: error.message, saved };
   }
   if (error instanceof Error && error.message) {
-    return { code: 'E_MODE_UNKNOWN', message: error.message };
+    return { code: 'E_MODE_UNKNOWN', message: error.message, saved };
   }
-  return { code: 'E_MODE_UNKNOWN', message: zh.mode.errorUnknown };
+  return { code: 'E_MODE_UNKNOWN', message: zh.mode.errorUnknown, saved };
 }
 
 function resolveFixRoute(route: string, hubId: string): string {
@@ -81,13 +83,15 @@ export function ModeSwitchDrawer({
 
   const target = mode.target ?? nextModeTarget(mode.mode);
   const targetLabel = modeLabel(target);
-  const impact = mode.warnings[0] ?? null;
+  // 影响摘要列出全部 warnings，一个勾选覆盖整体（#11）。
+  const impacts = mode.warnings;
+  const hasImpact = impacts.length > 0;
   const blocked = mode.blockers.length > 0;
   const disabledReason = offline
     ? zh.mode.disabledOffline
     : blocked
       ? zh.mode.blockedReason
-      : impact && !accepted
+      : hasImpact && !accepted
         ? zh.mode.impactUnaccepted
         : undefined;
 
@@ -96,8 +100,10 @@ export function ModeSwitchDrawer({
     setBusy(true);
     setFailure(null);
     setSuccess(null);
+    let saved = false;
     try {
       await saveWireGuardEnabled(hubId, target === 'wg');
+      saved = true;
       await applyWireGuardMode(hubId);
       await waitForWireGuardMode(hubId, target);
       await queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] });
@@ -106,7 +112,7 @@ export function ModeSwitchDrawer({
       await onRefreshMode().catch(() => undefined);
       setSuccess(target);
     } catch (error) {
-      setFailure(failureFrom(error));
+      setFailure(failureFrom(error, saved));
     } finally {
       setBusy(false);
     }
@@ -134,10 +140,14 @@ export function ModeSwitchDrawer({
       open={open}
       title={zh.mode.title}
       context={fmt(zh.mode.drawerContext, { hub: hubName })}
-      onClose={onClose}
+      onClose={() => {
+        // 切换执行中（保存 → 应用 → 等待生效）不允许 Esc / 遮罩关闭（#11）。
+        if (!busy) onClose();
+      }}
       footer={footer}
     >
       <Stack gap={3}>
+        {busy ? <Banner tone="info" title={zh.mode.busyNoClose} /> : null}
         <Row gap={2} wrap>
           <ModeBadge mode={mode.mode} />
           <Banner tone="neutral" title={fmt(zh.mode.modeNow, { label: modeLabel(mode.mode) })} />
@@ -164,13 +174,17 @@ export function ModeSwitchDrawer({
           </Stack>
         ) : null}
 
-        {impact ? (
+        {hasImpact ? (
           <Stack gap={2}>
-            <Banner
-              tone="warn"
-              title={zh.mode.impactTitle}
-              description={impact.message}
-            />
+            <Banner tone="warn" title={zh.mode.impactTitle} />
+            {impacts.map((item, index) => (
+              <Banner
+                key={`${item.code}-${index}`}
+                tone="warn"
+                title={item.message}
+                action={issueLink(item, hubId)}
+              />
+            ))}
             <Checkbox
               checked={accepted}
               label={zh.mode.impactAck}
@@ -184,7 +198,10 @@ export function ModeSwitchDrawer({
           <Stack gap={2}>
             <Banner tone="danger" title={zh.mode.switchFailed} description={failure.message} />
             <InlineError message={fmt(zh.mode.failedCode, { code: failure.code })} />
-            <Banner tone="neutral" title={zh.mode.retryHint} />
+            <Banner
+              tone="neutral"
+              title={failure.saved ? zh.mode.savedNotApplied : zh.mode.retryHint}
+            />
             <Link to={paths.hub(hubId)} label={zh.mode.viewDiagnostics} />
           </Stack>
         ) : null}

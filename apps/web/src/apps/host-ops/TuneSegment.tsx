@@ -30,6 +30,14 @@ import {
 import { fmt, zh } from '../../i18n/zh';
 import { formatBytes } from '../../i18n/format';
 import { SNAPSHOT_DEDUPE_DELAY_MS } from './refreshAfterWrite';
+import {
+  HostOpsErrorBanner,
+  OfflineCacheNote,
+  TaskRunningNote,
+  hostOpsOfflineEmpty,
+  offlineRows,
+} from './Common';
+import type { HostOpsTaskProgress } from '../../data/hostOps';
 
 export type TuneItemId = 'swap' | 'bbr' | 'journal' | 'apt';
 
@@ -287,6 +295,7 @@ export function TuneSegment({
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<{ row: TuneRow; spec: TunePrimaryAction } | null>(null);
   const [busyId, setBusyId] = useState<TuneItemId | null>(null);
+  const [taskProgress, setTaskProgress] = useState<HostOpsTaskProgress | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
   const { live } = useHubChannelsContext();
@@ -312,8 +321,11 @@ export function TuneSegment({
 
   const execute = async (row: TuneRow, spec: TunePrimaryAction) => {
     setBusyId(row.id);
+    setTaskProgress(null);
     try {
-      const result = await callHostOpsTask(hubId, target, spec.verb, spec.params);
+      const result = await callHostOpsTask(hubId, target, spec.verb, spec.params, {
+        onProgress: setTaskProgress,
+      });
       if (!result.ok) {
         const err = result.error ?? {
           code: 'E_UNKNOWN',
@@ -386,12 +398,18 @@ export function TuneSegment({
   return (
     <Stack gap={3}>
       {error ? (
-        <Banner
-          tone="danger"
-          title={error.message || zh.hostOps.tune.loadFailed}
-          action={<Button label={zh.common.retry} size="sm" onClick={() => void reload()} />}
+        // 统一走中文映射（#07）：已知错误码用映射标题，其余按「读取 / 执行失败」归类，原文进详情。
+        <HostOpsErrorBanner
+          error={error}
+          title={
+            (zh.hostOps.errors as Record<string, string>)[error.code] ??
+            (actionError ? zh.hostOps.tune.actionFailed : zh.hostOps.tune.loadFailed)
+          }
+          onRetry={actionError ? undefined : () => void reload()}
         />
       ) : null}
+      <TaskRunningNote running={busyId !== null} progress={taskProgress} />
+      <OfflineCacheNote disabled={disabled} updatedAt={tuneQuery.dataUpdatedAt} />
 
       {showSkeleton ? (
         <Stack gap={2}>
@@ -402,7 +420,7 @@ export function TuneSegment({
       ) : null}
 
       <Table
-        rows={rows}
+        rows={offlineRows(disabled, rows)}
         columns={columns}
         rowKey={(row) => row.id}
         objectLabel={zh.hostOps.tune.title}
@@ -416,10 +434,14 @@ export function TuneSegment({
         onRowAction={(_ref, row) => {
           if (row.action) setConfirmTarget({ row, spec: row.action });
         }}
-        empty={{
-          icon: 'settings',
-          title: zh.ops.noData,
-        }}
+        empty={
+          disabled && rows === undefined
+            ? hostOpsOfflineEmpty(zh.hostOps.tune.title)
+            : {
+                icon: 'settings',
+                title: zh.ops.noData,
+              }
+        }
       />
 
       <Row gap={2}>

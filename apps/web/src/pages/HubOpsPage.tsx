@@ -24,6 +24,7 @@ import { useHubChannelsContext } from '../app/HubChannelsProvider';
 import { StatusBar, type StatusTile } from '../apps/host-ops/StatusBar';
 import { pickFailedUnits } from '../data/failedUnits';
 import { servicesTile } from '../apps/host-ops/serviceStatus';
+import { parseListeningItems } from '../data/services';
 import {
   CronEntryForm,
   CronSegment,
@@ -95,6 +96,23 @@ export default function HubOpsPage() {
   const [processSort, setProcessSort] = useState<'cpu' | 'mem'>('cpu');
   const [drawer, setDrawer] = useState<OpsDrawer | null>(null);
   const fw = useFirewallState(hubId, opsDisabled, segment === 'firewall');
+  // allowlist 影响预览（#06）：最近快照里的监听端口；快照没上报 listening 时为 null（无法估算）。
+  const listening = useMemo(() => {
+    const items = parseListeningItems(metrics);
+    return items.length > 0 ? items : null;
+  }, [metrics]);
+  // Agent 入口端口（节点 endpoint 上的端口）在 allowlist 下始终保留，不算「将被拦截」。
+  const agentPorts = useMemo(() => {
+    const endpoint = hubQuery.data?.endpoint;
+    if (!endpoint) return [];
+    try {
+      const url = new URL(endpoint);
+      const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+      return Number.isInteger(port) && port > 0 ? [port] : [];
+    } catch {
+      return [];
+    }
+  }, [hubQuery.data?.endpoint]);
 
   const activeProcessGuide = drawer?.kind === 'process' ? lookupProcessGuide(drawer.process) : null;
   const slimForProcessQuery = useQuery({
@@ -338,6 +356,8 @@ export default function HubOpsPage() {
               onUpdate={fw.updateRule}
               onRemove={fw.removeRule}
               onAdd={fw.addRule}
+              fieldErrors={fw.fieldErrors}
+              formError={fw.draftError}
             />
           </Drawer>
         );
@@ -567,6 +587,8 @@ export default function HubOpsPage() {
           hubName={hubName}
           disabled={opsDisabled}
           onOpenEdit={() => setDrawer({ kind: 'fw-edit' })}
+          listening={listening}
+          keepPorts={agentPorts}
         />
       ) : null}
       {segment === 'keys' ? (

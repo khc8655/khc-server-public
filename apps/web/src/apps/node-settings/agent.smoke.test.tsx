@@ -121,6 +121,7 @@ function mockApi() {
 
 beforeEach(() => {
   window.scrollTo = vi.fn();
+  window.sessionStorage.clear();
   reportedAgentVersion = '1.2.3';
   releasesMock = [{ version: '0.2.0', url: URL, sha256: SHA }];
   Object.defineProperty(navigator, 'clipboard', {
@@ -243,6 +244,7 @@ describe('Agent 命令 UI', () => {
   });
 
   it('远程升级：展示发布清单并 L3 确认后下发 upgrade 接口', async () => {
+    reportedAgentVersion = '0.1.0';
     await renderRoute('/hubs/tyo-1/settings');
     await waitFor(() =>
       expect((screen.getByRole('button', { name: '远程升级' }) as HTMLButtonElement).disabled).toBe(false),
@@ -263,6 +265,42 @@ describe('Agent 命令 UI', () => {
     const posted = requests.find((item) => item.url.endsWith('/agent/upgrade'));
     expect(JSON.parse(String(posted?.init?.body))).toMatchObject({ packageUrl: URL, sha256: SHA });
     expect((await screen.findAllByText(/升级指令已下发/)).length).toBeGreaterThan(0);
+    // 卡片提示带目标版本（#10）
+    expect(await screen.findByText(/升级到 v0\.2\.0 的指令已下发/)).toBeTruthy();
+    // 下发后 60 秒内节流：升级按钮禁用并说明剩余秒数
+    const again = screen.getByRole('button', { name: '远程升级' }) as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    expect(again.closest('[title]')?.getAttribute('title') ?? again.getAttribute('title')).toMatch(
+      /秒后可再次操作/,
+    );
+  });
+
+  it('已是最新版本时远程升级禁用，不会重复下发同一版本（#10）', async () => {
+    reportedAgentVersion = '0.2.0';
+    await renderRoute('/hubs/tyo-1/settings');
+    expect(await screen.findByText('v0.2.0')).toBeTruthy();
+    const upgrade = screen.getByRole('button', { name: '远程升级' }) as HTMLButtonElement;
+    await waitFor(() => expect(upgrade.disabled).toBe(true));
+    expect(upgrade.closest('[title]')?.getAttribute('title') ?? upgrade.getAttribute('title')).toBe(
+      '已是最新版本',
+    );
+  });
+
+  it('回滚下发后提示「回滚到 v… 的指令已下发」，不再误报升级（#10）', async () => {
+    reportedAgentVersion = '0.2.0';
+    releasesMock = [
+      { version: '0.2.0', url: URL, sha256: SHA },
+      { version: '0.1.0', url: URL, sha256: SHA },
+    ];
+    await renderRoute('/hubs/tyo-1/settings');
+    await userEvent.click(await screen.findByRole('button', { name: '回滚 Agent' }));
+    const input = await screen.findByLabelText(/输入版本号 0\.1\.0 以确认回滚/);
+    await userEvent.type(input, '0.1.0');
+    await userEvent.click(screen.getByRole('button', { name: '下发回滚' }));
+    expect(await screen.findByText(/回滚到 v0\.1\.0 的指令已下发/)).toBeTruthy();
+    expect(screen.queryByText(/升级到 v.* 的指令已下发/)).toBeNull();
+    const rollback = screen.getByRole('button', { name: '回滚 Agent' }) as HTMLButtonElement;
+    expect(rollback.disabled).toBe(true);
   });
 
   it('390 宽度下 Agent 卡与抽屉可用', async () => {
