@@ -95,6 +95,8 @@ export const zh = {
     errorUnknown: '切换过程中发生未知错误',
     finish: '完成',
     advancedSection: '高级',
+    actionFailed: '操作失败',
+    badResponse: '服务端响应格式异常',
   },
 
   status: {

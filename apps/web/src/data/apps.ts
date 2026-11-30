@@ -19,18 +19,7 @@ import { fmt, zh } from '../i18n/zh';
  * 例如直接暴露「未知动作: caddy_import_scan」「recipe 清单不存在或不是 JSON 对象」，
  * 用户看不出这是「Agent 太旧」，这里统一转成升级引导。
  */
-export function friendlyAgentError(message: string | null | undefined): string | null {
-  const raw = (message ?? '').trim();
-  if (!raw) return null;
-  const action =
-    raw.match(/未知动作[:：]\s*([A-Za-z0-9_.-]+)/)?.[1] ??
-    raw.match(/unknown action[:：\s]+([A-Za-z0-9_.-]+)/i)?.[1];
-  if (action) return fmt(zh.agentUpgrade.action, { action });
-  if (/recipe\s*清单不存在|清单不存在或不是\s*JSON|recipe.*not\s+found/i.test(raw)) {
-    return zh.agentUpgrade.recipe;
-  }
-  return raw;
-}
+export { friendlyAgentError } from '../i18n/errors';
 
 export async function fetchAppConfig(hubId: string, app: string): Promise<AppConfig | null> {
   try {

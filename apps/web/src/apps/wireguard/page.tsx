@@ -51,7 +51,7 @@ import {
 } from '../../data/peerNetwork';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { paths } from '../../registry/routes';
-import { AdvancedSection, ConfirmAction } from '../../patterns';
+import { AdvancedSection, ConfirmAction, InlineConfirm } from '../../patterns';
 import {
   Banner,
   Button,
@@ -1897,19 +1897,17 @@ function PeerDrawer({
                     <p className="ui-field-help">{zh.wireguard.network.noOtherPeers}</p>
                   ) : (
                     peerOptions.map((option) => (
-                      <label key={option.value} className="ui-check-item">
-                        <input
-                          type="checkbox"
-                          checked={form.reachPeers.includes(option.value)}
-                          onChange={(event) => {
-                            const next = event.target.checked
-                              ? [...form.reachPeers, option.value]
-                              : form.reachPeers.filter((item) => item !== option.value);
-                            onChange({ reachPeers: next });
-                          }}
-                        />
-                        <span>{option.label}</span>
-                      </label>
+                      <Checkbox
+                        key={option.value}
+                        checked={form.reachPeers.includes(option.value)}
+                        label={option.label}
+                        onChange={(checked) => {
+                          const next = checked
+                            ? [...form.reachPeers, option.value]
+                            : form.reachPeers.filter((item) => item !== option.value);
+                          onChange({ reachPeers: next });
+                        }}
+                      />
                     ))
                   )}
                 </div>
@@ -1943,6 +1941,40 @@ function PeerDrawer({
             </Field>
             {form.egress === 'all' ? (
               <Banner tone="danger" title={zh.wireguard.network.egressAllBanner} />
+            ) : null}
+            {/*
+              「全部流量走 Hub」二次确认（U3）：抽屉内行内确认，不再叠 Dialog（§8.3 / §8.11）。
+              必须勾选「我已了解」才能继续；取消退回安全值。
+            */}
+            {egressWarning ? (
+              <InlineConfirm
+                title={zh.wireguard.network.egressWarnTitle}
+                body={[
+                  zh.wireguard.network.egressWarnBody1,
+                  zh.wireguard.network.egressWarnBody2,
+                  zh.wireguard.network.egressWarnBody3,
+                  zh.wireguard.network.egressWarnBody4,
+                ]}
+                confirmLabel={zh.wireguard.network.egressWarnConfirm}
+                cancelLabel={zh.wireguard.network.egressWarnCancel}
+                confirmDisabled={!riskAcknowledged}
+                onCancel={() => {
+                  onChange({ egress: 'internal' });
+                  setEgressWarning(false);
+                  setRiskAcknowledged(false);
+                }}
+                onConfirm={() => {
+                  if (!riskAcknowledged) return;
+                  setEgressWarning(false);
+                  setRiskAcknowledged(false);
+                }}
+              >
+                <Checkbox
+                  checked={riskAcknowledged}
+                  onChange={setRiskAcknowledged}
+                  label={zh.wireguard.network.egressWarnAck}
+                />
+              </InlineConfirm>
             ) : null}
 
             <AdvancedSection title={zh.common.advancedSection}>
@@ -2001,49 +2033,6 @@ function PeerDrawer({
           </>
         )}
       </Stack>
-
-      {/*
-        「全部流量走 Hub」的二次确认（U3）。这是唯一会让 VM 当场失联的选项，
-        所以必须勾选才能继续 —— 单纯一个「确定」按钮不够，用户会习惯性点过去。
-        风险文案用确定语气（实测确认「会断开」，不是「可能」）。
-      */}
-      {egressWarning ? (
-        <ConfirmAction
-          open
-          action={action('wg.apply')}
-          title={zh.wireguard.network.egressWarnTitle}
-          body={[
-            zh.wireguard.network.egressWarnBody1,
-            zh.wireguard.network.egressWarnBody2,
-            zh.wireguard.network.egressWarnBody3,
-            zh.wireguard.network.egressWarnBody4,
-          ].join('\n')}
-          confirmLabel={zh.wireguard.network.egressWarnConfirm}
-          confirmDisabled={!riskAcknowledged}
-          targetName={form.name}
-          onCancel={() => {
-            // 取消就退回安全值，避免用户点了确认框外又留着危险配置
-            onChange({ egress: 'internal' });
-            setEgressWarning(false);
-            setRiskAcknowledged(false);
-          }}
-          onConfirm={async () => {
-            if (!riskAcknowledged) return;
-            setEgressWarning(false);
-            setRiskAcknowledged(false);
-          }}
-        >
-          {/* 勾选确认：没勾就点不动「仍然保存」，逼用户真的读一遍风险 */}
-          <label className="ui-check-item">
-            <input
-              type="checkbox"
-              checked={riskAcknowledged}
-              onChange={(event) => setRiskAcknowledged(event.target.checked)}
-            />
-            <span>{zh.wireguard.network.egressWarnAck}</span>
-          </label>
-        </ConfirmAction>
-      ) : null}
     </Drawer>
   );
 }

@@ -19,6 +19,39 @@
   border: 0;
 }
 
+/* ============================== 文字辅助 ============================== */
+/* 页面侧语义类（DS-01）：与 global.css 的 .t3 / .xs / .mono 取值一致。新代码优先用这些 ui-* 名。 */
+
+.ui-muted,
+.ui-text-muted,
+.ui-cell-muted {
+  color: var(--text-3);
+}
+
+.ui-text-caption {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.ui-text-mono {
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+}
+
+.ui-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.ui-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
 /* ============================== 按钮 ============================== */
 
 .ui-btn {
@@ -3845,7 +3878,7 @@
 .ui-node-card-main {
   display: flex;
   flex-direction: column;
-  gap: var(--s-1);
+  gap: var(--s1);
   min-width: 0;
 }
 
@@ -5282,4 +5315,40 @@ button.ui-statusbar-tile:hover {
 .ui-site-url-sub {
   font-size: var(--fs-xs);
   color: var(--text-3);
+}
+
+/* ============================== 行内二次确认（抽屉内） ============================== */
+/* DS-04：抽屉内不弹 Dialog，危险确认就地展开（§8.3 / §8.11）。 */
+
+.ui-inline-confirm {
+  padding: var(--s3);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+}
+
+.ui-inline-confirm-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.ui-inline-confirm-icon {
+  display: inline-flex;
+  color: var(--danger);
+  padding-top: var(--s05);
+}
+
+.ui-inline-confirm-warn .ui-inline-confirm-icon {
+  color: var(--warn);
+}
+
+.ui-inline-confirm-title {
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.ui-inline-confirm-desc {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  white-space: normal;
 }
