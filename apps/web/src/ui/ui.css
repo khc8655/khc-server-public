@@ -645,6 +645,15 @@
   vertical-align: middle;
 }
 
+/* 双行单元格（URL + 证书来源、进程名 + 用途）：行高随内容，上下留白（render.md #13）。
+   表格单元格的 height 即最小高度，仍不低于 --h-row。 */
+.ui-td:has(.ui-cell-sub),
+.ui-td:has(.ui-site-url-sub) {
+  height: var(--h-row);
+  max-height: none;
+  padding-block: var(--s2);
+}
+
 .ui-tr:last-child .ui-td {
   border-bottom: 0;
 }
@@ -767,7 +776,7 @@
 .ui-cell-sub {
   display: block;
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
@@ -779,6 +788,42 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-2);
+}
+
+/* 关键标识不截断（render.md #8）：IP:端口整体保留，只截断前面的说明。 */
+.ui-cell-endpoint,
+.ui-cell-domains {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s1);
+}
+
+.ui-cell-endpoint-label {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ui-cell-endpoint-label > .ui-truncate {
+  display: block;
+}
+
+.ui-cell-endpoint-addr,
+.ui-cell-endpoint-after,
+.ui-cell-domains-extra {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ui-cell-domains-first {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-cell-domains-extra {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .ui-cell-number,
@@ -5432,7 +5477,8 @@ button.ui-statusbar-tile:hover {
 
 .ui-site-url-sub {
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
+  line-height: 1.3;
 }
 
 /* ============================== 行内二次确认（抽屉内） ============================== */

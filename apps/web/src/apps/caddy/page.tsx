@@ -88,6 +88,7 @@ import { SiteDrawer } from './SiteDrawer';
 import { InstallAndPublishDrawer } from './InstallAndPublishDrawer';
 import { diagnoseSiteIssues } from './siteDiagnostics';
 import { InstalledAppDrawer } from '../hosted-apps/InstalledAppDrawer';
+import { DomainListCell, EndpointText } from '../../patterns/IdentityCells';
 import { appManifestsQueryOptions } from '../../data/appManifests';
 import {
   appStatus,
@@ -297,6 +298,7 @@ const certColumns: ColumnDef<Certificate>[] = [
     type: 'mono',
     header: zh.certs.colDomains,
     value: (cert) => cert.domains.join(', '),
+    render: (cert) => <DomainListCell domains={cert.domains} />,
   },
   {
     key: 'issuer',
@@ -1491,6 +1493,7 @@ export default function SitesPage() {
       width: '26%',
       value: (row) => targetColText(row.site),
       priority: 'low',
+      render: (row) => <EndpointText text={targetColText(row.site)} />,
     },
     {
       key: 'sync',
@@ -1613,6 +1616,11 @@ export default function SitesPage() {
       value: (row) =>
         row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed),
       priority: 'low',
+      render: (row) => (
+        <EndpointText
+          text={row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed)}
+        />
+      ),
     },
     {
       key: 'sync',

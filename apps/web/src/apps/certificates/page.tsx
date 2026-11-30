@@ -58,6 +58,7 @@ import {
   type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
+import { DomainListCell } from '../../patterns/IdentityCells';
 import {
   daysUntil,
   formatAbsoluteTime,
@@ -572,6 +573,7 @@ export default function CertificatesPage({
       type: 'mono',
       header: zh.certs.colDomains,
       value: (cert) => cert.domains.join(', '),
+      render: (cert) => <DomainListCell domains={cert.domains} />,
     },
     {
       key: 'issuer',

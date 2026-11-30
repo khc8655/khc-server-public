@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone } from './primitives';
+import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone, type TruncateMode } from './primitives';
 import { EmptyState, Skeleton } from './feedback';
 import { SearchInput, FilterChip } from './forms';
 import { MenuButton } from './overlays';
@@ -36,6 +36,8 @@ export interface ColumnDef<T> {
   /** 固定表格布局下的列宽（如 '30%' / '260px'）；不填则均分。 */
   width?: string;
   priority?: 'high' | 'low';
+  /** mono 列的截断方式：默认超过 24 字符中段省略；命令行等用 'end'（render.md #8）。 */
+  truncate?: TruncateMode;
 }
 
 export interface TableFilter {
@@ -455,7 +457,11 @@ function Cell<T>({
       const text = value === undefined || value === null || value === '' ? '—' : String(value);
       return (
         <span className="ui-cell-mono mono">
-          <Truncate text={text} mode={text.length > 24 ? 'middle' : 'none'} focusable={!nested} />
+          <Truncate
+            text={text}
+            mode={column.truncate ?? (text.length > 24 ? 'middle' : 'none')}
+            focusable={!nested}
+          />
         </span>
       );
     }
