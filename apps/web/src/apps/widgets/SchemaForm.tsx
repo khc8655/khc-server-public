@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Button,
   Field,
@@ -258,11 +258,22 @@ function JsonFallback({
 }) {
   const [text, setText] = useState(() => JSON.stringify(value ?? {}, null, 2));
   const [error, setError] = useState<string | null>(null);
+  // 最近一次由文本框解析并回传的值。外部 value 与它不同（首帧之后才加载到的配置、
+  // 放弃修改、保存后回填）就说明不是用户正在编辑的内容，文本框跟随同步；
+  // 相同则保留用户的原始排版（render.md #1：首帧 `{}` 不再卡住）。
+  const emittedRef = useRef<string>(JSON.stringify(value ?? {}));
+  useEffect(() => {
+    const incoming = JSON.stringify(value ?? {});
+    if (incoming === emittedRef.current) return;
+    emittedRef.current = incoming;
+    setText(JSON.stringify(value ?? {}, null, 2));
+    setError(null);
+  }, [value]);
   return (
     <Stack gap={4}>
       <Field
         id="app-config-json"
-        label={zh.apps.configTitle}
+        label={zh.apps.jsonLabel}
         help={zh.apps.jsonHint}
         error={error ?? undefined}
       >
@@ -277,6 +288,7 @@ function JsonFallback({
             try {
               const parsed: unknown = JSON.parse(next);
               if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                emittedRef.current = JSON.stringify(parsed);
                 onChange(parsed as Record<string, unknown>);
                 setError(null);
               } else {

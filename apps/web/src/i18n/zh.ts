@@ -3006,6 +3006,7 @@ export const zh = {
     runPlan: '预览变更',
     jsonInvalid: 'JSON 格式不合法',
     jsonHint: '直接编辑 JSON，失焦时校验格式',
+    jsonLabel: 'JSON',
     configSaved: '配置已保存，可继续应用',
     taskRunning: '任务进行中',
   },
