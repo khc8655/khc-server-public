@@ -1416,6 +1416,16 @@ export const zh = {
     uninstallConfirmTitle: '卸载 {name}？',
     uninstallConfirmDesc:
       '会执行该应用的卸载脚本：停掉并删除服务、unit、二进制、配置与数据；此操作不可撤销。',
+    uninstallNameLabel: '输入 {name} 确认卸载',
+    uninstallAlsoDeleteSite: '同时删除关联的 Caddy 发布站点（默认保留）',
+    uninstallAffectedSite: '受影响站点：{name}（{domains}）',
+    upgradeTaskFailed: '升级任务失败',
+    taskStillRunningTitle: '{action}仍在进行，可稍后查看',
+    taskStillRunningDesc:
+      '已等待 {minutes} 分钟仍未结束，任务仍在节点后台执行；请勿重复操作。可继续等待，或关闭抽屉稍后重新打开查看。',
+    taskContinueWaiting: '继续等待',
+    taskActionUpgrade: '更新',
+    taskActionUninstall: '卸载',
   },
 
   hosted: {
