@@ -886,4 +886,22 @@ describe('应用页分段与本机监听端口（U3）', () => {
     await userEvent.click(manualRow);
     expect(await screen.findByRole('heading', { name: '编辑站点' })).toBeTruthy();
   });
+
+  it('新建站点默认开启 Caddy 压缩（encode zstd gzip）并展示说明，支持手动关闭', async () => {
+    await renderRoute('/hubs/tyo-1/sites');
+    await screen.findAllByText(/https:\/\/blog\.example\.dev/);
+
+    await userEvent.click(screen.getByRole('button', { name: '添加站点' }));
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+
+    expect(
+      within(drawer).getByText('使用 zstd / gzip 压缩文本响应（HTML/JS/JSON），流式接口或低配机器可关闭'),
+    ).toBeTruthy();
+    const compressionSwitch = within(drawer).getByRole('switch', { name: '启用压缩' });
+    expect(compressionSwitch.getAttribute('aria-checked')).toBe('true');
+
+    await userEvent.click(compressionSwitch);
+    expect(compressionSwitch.getAttribute('aria-checked')).toBe('false');
+  });
 });

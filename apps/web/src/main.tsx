@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { createAppRouter } from './app/router';
+import { installNumberWheelGuard } from './ui/forms';
 import './styles/tokens.css';
 import './styles/global.css';
 import './ui/ui.css';
@@ -23,6 +24,8 @@ const queryClient = new QueryClient({
 });
 
 const router = createAppRouter(queryClient);
+
+installNumberWheelGuard();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) throw new Error('#root not found');

@@ -1029,6 +1029,7 @@ export async function publishProxySite(
   const config = normalizeCaddyConfig(current?.config ?? null);
   const previous = config.sites;
   const { siteName, replaced } = resolvePublishedSiteName(plan, previous);
+  const existing = previous.find((item) => item.name === siteName);
   const site = normalizeCaddySite({
     name: siteName,
     kind: 'proxy',
@@ -1036,6 +1037,7 @@ export async function publishProxySite(
     listenPort: plan.listenPort,
     enabled: true,
     upstreams: [plan.upstream],
+    compression: existing ? existing.compression : true,
     tls: plan.tls ?? { mode: 'auto', cert: null },
   });
   if (!site) throw new Error('域名不合法，未写入站点');

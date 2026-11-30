@@ -1,7 +1,30 @@
-import { useId, type ReactNode } from 'react';
+import { useId, type ReactNode, type WheelEvent } from 'react';
 import type { IconName } from './icons';
 import { Icon } from './primitives';
 import { zh } from '../i18n/zh';
+
+function blurFocusedNumberInput(element: Element | null) {
+  if (
+    element instanceof HTMLInputElement &&
+    element.type === 'number' &&
+    document.activeElement === element
+  ) {
+    element.blur();
+  }
+}
+
+function blurNumberInputOnWheel(event: WheelEvent<HTMLInputElement>) {
+  blurFocusedNumberInput(event.currentTarget);
+}
+
+/** 禁止鼠标滚轮误改任何聚焦状态的数字输入框（如端口），同时保持页面/抽屉正常滚动。 */
+export function installNumberWheelGuard(doc: Document = document): () => void {
+  const onWheel = () => {
+    blurFocusedNumberInput(doc.activeElement);
+  };
+  doc.addEventListener('wheel', onWheel, { capture: true, passive: true });
+  return () => doc.removeEventListener('wheel', onWheel, { capture: true });
+}
 
 /* ---------------------------------------------------------------- Field */
 
@@ -135,6 +158,7 @@ export function TextInput({
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? `${id}-error` : undefined}
         onChange={(event) => onChange(event.target.value)}
+        onWheel={blurNumberInputOnWheel}
         onBlur={onBlur}
       />
       {suffix ? <span className="ui-input-suffix">{suffix}</span> : null}
@@ -202,6 +226,7 @@ export function NumberInput({
           const raw = event.target.value;
           onChange(raw === '' ? null : Number(raw));
         }}
+        onWheel={blurNumberInputOnWheel}
         onBlur={() => {
           if (value === null) return;
           if (min !== undefined && value < min) onChange(min);
@@ -252,6 +277,7 @@ export function PortInput({
           const raw = event.target.value;
           onChange(raw === '' ? null : Number(raw));
         }}
+        onWheel={blurNumberInputOnWheel}
       />
       <select
         className="ui-input-protocol"
