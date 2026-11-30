@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone, type TruncateMode } from './primitives';
 import { EmptyState, Skeleton } from './feedback';
+import { CopyIcon } from './card';
 import { SearchInput, FilterChip } from './forms';
 import { MenuButton } from './overlays';
 import type { IconName } from './icons';
@@ -23,6 +24,8 @@ export interface ColumnDef<T> {
   value?: (row: T) => string | number | null | undefined;
   /** name 列左侧状态点 */
   dot?: (row: T) => Tone | undefined;
+  /** name 列：名称旁放复制按钮，复制完整值（显示值可被缩略，如指纹中段省略）。 */
+  copy?: (row: T) => string | null | undefined;
   /** status 列的徽章 */
   status?: (row: T) => { tone: Tone; label: string };
   /** sync 列的同步状态 */
@@ -357,6 +360,7 @@ function MobileRow<T>({
         <div className="ui-list-title">
           {dot ? <span className={`ui-dot ui-dot-${dot}`} aria-hidden="true" /> : null}
           <Truncate text={String(nameColumn?.value?.(row) ?? '—')} focusable={!onRowOpen} />
+          <CopyCell value={nameColumn?.copy?.(row)} />
         </div>
         <div className="ui-list-meta">{meta || '—'}</div>
         {narrow ? <div className="ui-list-meta ui-list-meta-narrow">{narrow}</div> : null}
@@ -377,6 +381,16 @@ function MobileRow<T>({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** 名称旁的复制按钮：点击不触发行打开。 */
+function CopyCell({ value }: { value: string | null | undefined }) {
+  if (!value) return null;
+  return (
+    <span className="ui-cell-copy" onClick={(event) => event.stopPropagation()} onKeyDown={stopActivationKeys}>
+      <CopyIcon value={value} />
+    </span>
   );
 }
 
@@ -443,6 +457,7 @@ function Cell<T>({
             <span className="ui-cell-name">
               <Truncate text={String(column.value?.(row) ?? '—')} focusable={!nested} />
             </span>
+            <CopyCell value={column.copy?.(row)} />
           </span>
           {narrow ? <span className="ui-cell-narrow">{narrow}</span> : null}
         </span>

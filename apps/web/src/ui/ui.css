@@ -593,6 +593,12 @@
   color: var(--ok);
 }
 
+/* 表格名称旁的复制按钮（render #7：指纹缩略显示，完整值走复制） */
+.ui-cell-copy {
+  display: inline-flex;
+  flex: none;
+}
+
 /* ============================== 表格 ============================== */
 
 .ui-table-toolbar {
@@ -961,11 +967,13 @@
     color: var(--text-3);
   }
 
-  /* 窄屏不靠 hover：标题与摘要允许换行，避免整行被截成「…」看不到内容。 */
+  /* 窄屏不靠 hover：标题与摘要允许换行，避免整行被截成「…」看不到内容。
+   * 无空格长串（指纹、哈希）也要能断行，不撑破卡片（render #7）。 */
   .ui-list-title > .ui-truncate {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 
   .ui-list-meta {
@@ -5515,4 +5523,70 @@ button.ui-statusbar-tile:hover {
   font-size: var(--fs-sm);
   color: var(--text-2);
   white-space: normal;
+}
+
+/* 诊断问题列表：抽屉内单列（render #9） */
+.ui-issue-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.ui-issue-list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.ui-issue-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  width: 100%;
+  min-width: 0;
+  padding: var(--s25) var(--s3);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-issue-row:hover {
+  background: var(--surface-2);
+}
+
+.ui-issue-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.ui-issue-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.ui-issue-title {
+  min-width: 0;
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.ui-issue-head > .ui-badge {
+  flex: none;
+}
+
+.ui-issue-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }

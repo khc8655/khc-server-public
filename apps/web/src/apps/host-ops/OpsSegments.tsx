@@ -1101,6 +1101,18 @@ export function ProcessesSegment({
  * SSH 公钥段（ui-redesign §4）：列表 + 行内移除（页面级确认）；
  * 添加表单进入页面级唯一抽屉（key-add），添加成功后失效 keys.list 缓存刷新。
  */
+/**
+ * SSH 指纹中段省略：保留算法前缀 + 哈希前 8 位与后 6 位（render #7），完整值走复制按钮。
+ * 例：SHA256:abcdEFGH…uvwxyz
+ */
+export function shortFingerprint(fingerprint: string): string {
+  const sep = fingerprint.indexOf(':');
+  const prefix = sep >= 0 ? fingerprint.slice(0, sep + 1) : '';
+  const hash = sep >= 0 ? fingerprint.slice(sep + 1) : fingerprint;
+  if (hash.length <= 8 + 6 + 1) return fingerprint;
+  return `${prefix}${hash.slice(0, 8)}…${hash.slice(-6)}`;
+}
+
 export function KeysSegment({
   hubId,
   target = HOST_OPS_TARGET_SELF,
@@ -1173,7 +1185,8 @@ export function KeysSegment({
       key: 'fingerprint',
       type: 'name',
       header: zh.hostOps.keys.fingerprint,
-      value: (key) => key.fingerprint,
+      value: (key) => shortFingerprint(key.fingerprint),
+      copy: (key) => key.fingerprint,
     },
     {
       key: 'type',
@@ -1377,7 +1390,7 @@ export function KeyAddForm({
           placeholder={libraryLoading ? zh.common.loading : zh.hostOps.keys.fromLibraryPlaceholder}
           options={(library ?? []).map((key) => ({
             value: key.id,
-            label: `${key.name} · ${key.fingerprint.slice(0, 20)}…`,
+            label: `${key.name} · ${shortFingerprint(key.fingerprint)}`,
           }))}
           onChange={(id) => {
             setSelectedKeyId(id);

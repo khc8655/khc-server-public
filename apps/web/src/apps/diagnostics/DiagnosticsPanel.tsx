@@ -24,9 +24,7 @@ import {
   Link,
   Row,
   Stack,
-  Table,
   useToast,
-  type ColumnDef,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime } from '../../i18n/format';
@@ -234,36 +232,18 @@ export function DiagnosticsIssueList({
   generatedAt: number | null;
   onOpenCheck: (check: DiagnosticCheck) => void;
 }) {
-  const columns: ColumnDef<DiagnosticCheck>[] = [
-    {
-      key: 'title',
-      type: 'name',
-      header: zh.diagnostics.checkItem,
-      value: (check) => formatCheckTitle(check),
-      dot: (check) => severityTone(check.severity),
-    },
-    {
-      key: 'severity',
-      type: 'status',
-      header: zh.diagnostics.status,
-      status: (check) => ({ tone: severityTone(check.severity), label: severityText(check) }),
-    },
-    {
-      key: 'hint',
-      type: 'text',
-      header: zh.diagnostics.impact,
-      value: (check) => formatCheckDetail(check) || hints.get(check.code)?.impact || '',
-    },
-  ];
-
-  const headline =
+  // 计数只按严重度一种口径（render #9）：每档一枚 Badge，不再另加总括
+  const countBadges = [
     counts.error > 0
       ? { tone: 'danger' as const, label: fmt(zh.diagnostics.summaryIssues, { count: String(counts.error) }) }
-      : counts.warn > 0
-        ? { tone: 'warn' as const, label: fmt(zh.diagnostics.summaryWarn, { count: String(counts.warn) }) }
-        : counts.info > 0
-          ? { tone: 'info' as const, label: fmt(zh.diagnostics.summaryInfo, { count: String(counts.info) }) }
-          : { tone: 'ok' as const, label: zh.diagnostics.summaryOk };
+      : null,
+    counts.warn > 0
+      ? { tone: 'warn' as const, label: fmt(zh.diagnostics.summaryWarn, { count: String(counts.warn) }) }
+      : null,
+    counts.info > 0
+      ? { tone: 'info' as const, label: fmt(zh.diagnostics.summaryInfo, { count: String(counts.info) }) }
+      : null,
+  ].filter((badge): badge is { tone: 'danger' | 'warn' | 'info'; label: string } => badge !== null);
 
   return (
     <Stack gap={3}>
@@ -281,28 +261,32 @@ export function DiagnosticsIssueList({
         />
       ) : null}
       <Row gap={2} wrap>
-        <Badge tone={headline.tone} label={headline.label} />
-        {counts.error > 0 ? (
-          <Badge tone="danger" label={fmt(zh.diagnostics.countError, { count: String(counts.error) })} />
-        ) : null}
-        {counts.warn > 0 ? (
-          <Badge tone="warn" label={fmt(zh.diagnostics.countWarn, { count: String(counts.warn) })} />
-        ) : null}
-        {counts.info > 0 ? (
-          <Badge tone="info" label={fmt(zh.diagnostics.countInfo, { count: String(counts.info) })} />
-        ) : null}
+        {countBadges.length > 0 ? (
+          countBadges.map((badge) => <Badge key={badge.tone} tone={badge.tone} label={badge.label} />)
+        ) : (
+          <Badge tone="ok" label={zh.diagnostics.summaryOk} />
+        )}
       </Row>
       {issues.length === 0 ? (
         <Banner tone="ok" title={zh.diagnostics.summaryOk} description={zh.diagnostics.noIssuesHint} />
       ) : (
-        <Table
-          rows={issues}
-          columns={columns}
-          rowKey={(check) => check.id}
-          objectLabel={zh.diagnostics.title}
-          onRowOpen={onOpenCheck}
-          empty={{ icon: 'check', title: zh.diagnostics.summaryOk }}
-        />
+        // 抽屉宽度有限：单列列表（标题 + 严重度 Badge + 一行说明），不再塞三列表格（render #9）
+        <ul className="ui-issue-list" aria-label={zh.diagnostics.title}>
+          {issues.map((check) => {
+            const description = formatCheckDetail(check) || hints.get(check.code)?.impact || '';
+            return (
+              <li key={check.id}>
+                <button type="button" className="ui-issue-row" onClick={() => onOpenCheck(check)}>
+                  <span className="ui-issue-head">
+                    <span className="ui-issue-title">{formatCheckTitle(check)}</span>
+                    <Badge tone={severityTone(check.severity)} label={severityText(check)} />
+                  </span>
+                  {description ? <span className="ui-issue-desc">{description}</span> : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </Stack>
   );
