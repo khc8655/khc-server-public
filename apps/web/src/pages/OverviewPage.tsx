@@ -20,6 +20,7 @@ import {
   Skeleton,
   Stack,
 } from '../ui';
+import { expiryTone, isExpiringSoon } from '../registry/thresholds';
 
 interface KpiItem {
   key: string;
@@ -45,7 +46,7 @@ export function OverviewPage() {
     expiringCerts,
   } = useHubProbe();
   useAutoRenewCerts(expiringCerts);
-  const visibleExpiringCerts = expiringCerts.filter((cert) => cert.daysLeft <= 14);
+  const visibleExpiringCerts = expiringCerts.filter((cert) => isExpiringSoon(cert.daysLeft));
   const probing = phase === 'probing';
   const runProbe = () => void probe({ force: true });
 
@@ -124,11 +125,11 @@ export function OverviewPage() {
   let expiringNodeCount = 0;
   for (const hub of hubs) {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-    if (expiryDaysLeft === null || expiryDaysLeft > 14) continue;
+    if (!isExpiringSoon(expiryDaysLeft)) continue;
     expiringNodeCount += 1;
     todos.push({
       id: `node-expiry:${hub.id}`,
-      tone: expiryDaysLeft <= 0 ? 'danger' : 'warn',
+      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: hub.name,
@@ -403,7 +404,7 @@ export function OverviewPage() {
             {hubs.map((hub) => {
               const expiryDaysLeft =
                 hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-              const expiryWarn = expiryDaysLeft !== null && expiryDaysLeft <= 14;
+              const expiryWarn = isExpiringSoon(expiryDaysLeft);
               return (
                 <HubCard
                   key={hub.id}

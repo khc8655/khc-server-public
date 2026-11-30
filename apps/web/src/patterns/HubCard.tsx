@@ -9,6 +9,7 @@ import {
   formatRatioMetric,
   type RatioMetric,
 } from './NodePresentation';
+import { isExpiringSoon } from '../registry/thresholds';
 
 interface HubCardProps {
   hub: HubView;
@@ -122,9 +123,7 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
           (projection?.peers.offline.length ?? 0) > 0 ||
           (projection?.certs.expiring.length ?? 0) > 0 ||
           accessCert?.tlsState === 'failed' ||
-          (accessCert?.daysLeft !== null &&
-            accessCert?.daysLeft !== undefined &&
-            accessCert.daysLeft <= 14))));
+          isExpiringSoon(accessCert?.daysLeft))));
 
   const cardClass = [
     'ui-node-card',

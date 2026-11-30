@@ -28,6 +28,7 @@ import {
   Stack,
   StatusDot,
 } from '../ui';
+import { expiryTone, isExpiringSoon, resourceTone } from '../registry/thresholds';
 
 function formatUptime(seconds: number | null | undefined): string | null {
   if (!seconds || seconds <= 0) return null;
@@ -39,10 +40,10 @@ function formatUptime(seconds: number | null | undefined): string | null {
   return `${minutes} 分钟`;
 }
 
-function meterTone(pct: number): 'normal' | 'warn' | 'danger' {
-  if (pct >= 90) return 'danger';
-  if (pct >= 75) return 'warn';
-  return 'normal';
+function meterTone(kind: string, pct: number): 'normal' | 'warn' | 'danger' {
+  if (kind !== 'cpu' && kind !== 'mem' && kind !== 'disk') return 'normal';
+  const tone = resourceTone(kind, pct);
+  return tone === 'neutral' ? 'normal' : tone;
 }
 
 export default function HubOverviewPage() {
@@ -168,10 +169,10 @@ export default function HubOverviewPage() {
   }
 
   const expiryDaysLeft = overview.expiresDaysLeft ?? daysLeftFromDate(node.expiresAt);
-  if (expiryDaysLeft !== null && expiryDaysLeft <= 14) {
+  if (isExpiringSoon(expiryDaysLeft)) {
     todos.push({
       id: `node-expiry:${node.id}`,
-      tone: expiryDaysLeft <= 0 ? 'danger' : 'warn',
+      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: node.name,
@@ -350,7 +351,7 @@ export default function HubOverviewPage() {
         {meters.length > 0 ? (
           <div className="ui-host-meters">
             {meters.map((meter) => {
-              const tone = meterTone(meter.pct);
+              const tone = meterTone(meter.key, meter.pct);
               const pctText =
                 meter.key === 'cpu' ? `${meter.pct.toFixed(1)}%` : `${meter.pct.toFixed(0)}%`;
               return (

@@ -58,6 +58,7 @@ import {
 } from '../ui';
 import { zh, fmt } from '../i18n/zh';
 import { formatBytes, formatDuration, formatPercent } from '../i18n/format';
+import { resourceTone } from '../registry/thresholds';
 
 type Segment = 'services' | 'processes' | 'firewall' | 'keys' | 'cron' | 'tune';
 
@@ -158,7 +159,7 @@ export default function HubOpsPage() {
         key: 'cpu',
         label: zh.ops.cpu,
         value: formatPercent(ops?.cpu?.usagePercent),
-        tone: (ops?.cpu?.usagePercent ?? 0) >= 90 ? 'danger' : 'neutral',
+        tone: resourceTone('cpu', ops?.cpu?.usagePercent),
         onClick: () => {
           setProcessSort('cpu');
           setSegment('processes');
@@ -168,7 +169,7 @@ export default function HubOpsPage() {
         key: 'mem',
         label: zh.ops.mem,
         value: formatPercent(ops?.mem?.percent),
-        tone: (ops?.mem?.percent ?? 0) >= 90 ? 'danger' : 'neutral',
+        tone: resourceTone('mem', ops?.mem?.percent),
         hint: lowMemNoSwap ? zh.hostOps.tune.noSwapHint : undefined,
         onClick: () => {
           if (lowMemNoSwap) {
@@ -183,7 +184,7 @@ export default function HubOpsPage() {
         key: 'disk',
         label: zh.ops.disk,
         value: formatPercent(diskPercent),
-        tone: (diskPercent ?? 0) >= 85 ? 'warn' : 'neutral',
+        tone: resourceTone('disk', diskPercent),
       },
       {
         key: 'services',

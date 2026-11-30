@@ -74,7 +74,7 @@ export function daysUntil(unixSeconds: number | null | undefined, now = Date.now
   return Math.ceil((unixSeconds * 1000 - now) / (24 * 3600 * 1000));
 }
 
-/** 到期显示：\u003c14 天提示、\u003c3 天危险（ui-spec §5.8）。 */
+/** 到期文案。色调阈值见 registry/thresholds.ts 的 expiryTone（≤14 天提醒、≤0 天危险）。 */
 export function formatExpiry(unixSeconds: number | null | undefined, now = Date.now()): string {
   const days = daysUntil(unixSeconds, now);
   if (days === null) return '—';

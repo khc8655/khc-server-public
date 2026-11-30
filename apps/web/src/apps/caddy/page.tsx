@@ -115,6 +115,7 @@ import {
   type SiteFormState,
   type SiteRow,
 } from './siteForm';
+import { expiryTone } from '../../registry/thresholds';
 
 type UnifiedAppRow =
   | {
@@ -279,11 +280,7 @@ function certIssuerLabel(issuer: string | null): string {
 }
 
 function certExpiryTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral' {
-  const days = daysUntil(notAfter);
-  if (days === null) return 'neutral';
-  if (days < 0) return 'danger';
-  if (days <= 30) return 'warn';
-  return 'ok';
+  return expiryTone(daysUntil(notAfter));
 }
 
 const certColumns: ColumnDef<Certificate>[] = [
