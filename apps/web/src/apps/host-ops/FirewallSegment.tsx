@@ -742,7 +742,7 @@ export function FirewallSegment({
       header: zh.hostOps.firewallRules.action,
       value: (rule) =>
         rule.action === 'allow' ? zh.hostOps.firewallRules.allow : zh.hostOps.firewallRules.deny,
-      dot: (rule) => (rule.action === 'allow' ? 'ok' : 'danger'),
+      // 动作是配置不是健康状态：不用状态色（render #11）
     },
     {
       key: 'proto',
