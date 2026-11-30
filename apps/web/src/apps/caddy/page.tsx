@@ -1859,7 +1859,7 @@ export default function SitesPage() {
       description: zh.sites.unappliedDesc,
       action: (
         <Button
-          label="应用到节点"
+          label={zh.sites.applyToNode}
           size="sm"
           disabled={unreachable}
           disabledReason={writeDisabledReason}
@@ -2428,7 +2428,7 @@ export default function SitesPage() {
           action={action('app.apply')}
           title={zh.sites.applyConfirmTitle}
           body={zh.sites.applyConfirmBody}
-          confirmLabel="应用到节点"
+          confirmLabel={zh.sites.applyToNode}
           onCancel={() => setApplyConfirm(null)}
           onConfirm={async () => {
             await applyActionOnly();

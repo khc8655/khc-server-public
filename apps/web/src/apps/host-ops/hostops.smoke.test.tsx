@@ -732,8 +732,8 @@ async function renderRoute(path: string) {
 /** fw.apply 走注册表 L2：点「应用」后在页面级确认框里核对变更摘要再下发（#06）。 */
 async function confirmFirewallApply(user: { click: (element: Element) => Promise<void> } = userEvent) {
   const dialog = await screen.findByRole('dialog');
-  expect(within(dialog).getByText('应用防火墙变更到 tyo-1？')).toBeTruthy();
-  await user.click(within(dialog).getByRole('button', { name: '应用' }));
+  expect(within(dialog).getByText('将防火墙变更下发到 tyo-1？')).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: '立即生效' }));
 }
 
 /** 打开防火墙编辑抽屉，追加一条端口为 port 的规则并保存为草稿。 */
@@ -896,9 +896,9 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     await userEvent.type(portInputs[portInputs.length - 1] as HTMLElement, '8080');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
 
-    expect(await screen.findByText('有未应用的规则修改')).toBeTruthy();
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
     await confirmFirewallApply();
     expect(await screen.findByText(/请在 \d+ 秒内确认连接/)).toBeTruthy();
     expect(requests.some((item) => item.url.endsWith('/apps/host-ops/call_task'))).toBe(true);
@@ -948,12 +948,12 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     const portInputs = within(drawer).getAllByLabelText('端口');
     await userEvent.type(portInputs[portInputs.length - 1] as HTMLElement, '8081');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
-    await userEvent.click(await screen.findByRole('button', { name: '应用' }));
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
     await confirmFirewallApply();
     expect(await screen.findByText('该操作被保护规则拦截。')).toBeTruthy();
     // 受保护规则拦截：重试必然再失败，不给「重试」；草稿仍保留。
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
-    expect(screen.getByText('有未应用的规则修改')).toBeTruthy();
+    expect(screen.getByText('有未生效的规则修改')).toBeTruthy();
   });
 
   it('任务超时显示错误并停止轮询', async () => {
@@ -970,7 +970,7 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
       const portInputs = within(drawer).getAllByLabelText('端口');
       await user.type(portInputs[portInputs.length - 1] as HTMLElement, '8082');
       await user.click(screen.getByRole('button', { name: '保存' }));
-      await user.click(await screen.findByRole('button', { name: '应用' }));
+      await user.click(await screen.findByRole('button', { name: '立即生效' }));
       await confirmFirewallApply(user);
       // 执行中显示已耗时与任务 ID（#07）
       expect(await screen.findByText(/执行中 · 已 \d+ 秒 · 任务 task-1/)).toBeTruthy();
@@ -1296,14 +1296,14 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     onboardPeer();
     hubOffline = true;
     await openPeerOps();
-    const banners = await screen.findAllByText('节点不可达，暂时不能执行该操作');
+    const banners = await screen.findAllByText('节点离线，暂时不能执行该操作');
     expect(banners.length).toBeGreaterThan(0);
     const refresh = screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
     expect(refresh.disabled).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
     const add = screen.getByRole('button', { name: '添加公钥' }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
-    expect(add.getAttribute('title')).toBe('节点不可达，暂时不能执行该操作');
+    expect(add.getAttribute('title')).toBe('节点离线，暂时不能执行该操作');
     expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(0);
   });
 });
@@ -1409,11 +1409,11 @@ describe('防火墙 nftables 一键安装与白名单模式（批次 2/3）', ()
     expect(screen.getByText('TCP/9000 · port-forward')).toBeTruthy();
 
     await userEvent.click(screen.getByLabelText(/关闭公网 SSH 22 端口/));
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('关闭节点 tyo-1 的公网 SSH 22 端口？')).toBeTruthy();
-    const confirmBtn = within(dialog).getByRole('button', { name: '确认应用并关闭公网 SSH' });
+    const confirmBtn = within(dialog).getByRole('button', { name: '确认生效并关闭公网 SSH' });
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
 
     const nameInput = within(dialog).getByLabelText('输入节点名 tyo-1 以确认关闭公网 SSH');
@@ -1742,7 +1742,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     expect(within(drawer).queryByText(/端口：端口格式不正确/)).toBeNull();
     await userEvent.type(last, '8443');
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
-    expect(await screen.findByText('有未应用的规则修改')).toBeTruthy();
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -1753,7 +1753,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
     await screen.findByText('web');
     await saveDraftWithPort('8080');
-    expect(await screen.findByText('有未应用的规则修改')).toBeTruthy();
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
 
     // 切到服务分段再切回：回读只刷新只读部分，草稿仍在
     await userEvent.click(screen.getByRole('button', { name: '服务' }));
@@ -1763,10 +1763,10 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
         requests.filter((item) => String(item.init?.body ?? '').includes('"verb":"fw.show"')).length,
       ).toBeGreaterThan(1),
     );
-    expect(await screen.findByText('有未应用的规则修改')).toBeTruthy();
+    expect(await screen.findByText('有未生效的规则修改')).toBeTruthy();
     expect(screen.getAllByText('8080').length).toBeGreaterThan(0);
 
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
     await confirmFirewallApply();
     expect(await screen.findByText('节点正在执行另一个写操作，请稍后重试。')).toBeTruthy();
     const applyCalls = () =>
@@ -1785,7 +1785,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
     await screen.findByText('web');
     await saveDraftWithPort('8090');
-    await userEvent.click(await screen.findByRole('button', { name: '应用' }));
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
     await confirmFirewallApply();
     expect(
       await screen.findByText('防火墙已被其他操作修改：请先「放弃修改」载入最新规则，再重新编辑'),
@@ -1800,7 +1800,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
     await screen.findByText('web');
     await saveDraftWithPort('8085');
-    await userEvent.click(await screen.findByRole('button', { name: '应用' }));
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
     await confirmFirewallApply();
 
     const waiting = await screen.findByText(/请在 \d+ 秒内确认连接/);
@@ -1813,7 +1813,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     // 没有落到通用的「操作与当前状态冲突」
     expect(screen.queryByText('操作与当前状态冲突，请刷新后重试。')).toBeNull();
     // 修改保留为草稿，可检查后重新应用
-    expect(screen.getByText('有未应用的规则修改')).toBeTruthy();
+    expect(screen.getByText('有未生效的规则修改')).toBeTruthy();
   });
 
   it('#05 倒计时归零后先回读主机状态，核实无 pending 才显示「已自动回滚」', async () => {
@@ -1825,7 +1825,7 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
       await user.click(await screen.findByRole('button', { name: '防火墙' }));
       await screen.findByText('web');
       await saveDraftWithPort('8086', user);
-      await user.click(await screen.findByRole('button', { name: '应用' }));
+      await user.click(await screen.findByRole('button', { name: '立即生效' }));
       await confirmFirewallApply(user);
       expect(await screen.findByText(/请在 [12] 秒内确认连接/)).toBeTruthy();
 
@@ -1846,10 +1846,10 @@ describe('防火墙编辑与确认（审计 apps-ops #03–#06）', () => {
     await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
     await screen.findByText('web');
     await userEvent.click(screen.getByRole('button', { name: '仅开面板应用' }));
-    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
 
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('应用防火墙变更到 tyo-1？')).toBeTruthy();
+    expect(within(dialog).getByText('将防火墙变更下发到 tyo-1？')).toBeTruthy();
     expect(within(dialog).getByText('访问模式：宽松放行（默认） → 仅开面板应用')).toBeTruthy();
     expect(within(dialog).getByText('规则：无变化')).toBeTruthy();
     expect(within(dialog).getByText('以下 TCP 监听端口未在面板登记，切换后将被拦截')).toBeTruthy();

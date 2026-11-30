@@ -353,7 +353,7 @@ describe('节点模式 UI', () => {
     await renderRoute('/hubs/tyo-1/wireguard');
     expect(await screen.findByText('当前是 Caddy 网关模式，WireGuard 已停用')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '添加客户端' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '应用配置' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '立即生效' })).toBeNull();
   });
 
   it('caddy 模式下端口转发卡保持可用且不再被模式锁死', async () => {

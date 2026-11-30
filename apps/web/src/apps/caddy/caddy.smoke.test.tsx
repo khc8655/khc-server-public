@@ -341,7 +341,7 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     expect(caddySites.map((item) => item.name)).toEqual(['blog']);
   });
 
-  it('仅保存草稿时新增行标「待应用」、未改动运行行保持「已同步」，顶部横幅按钮为「应用到节点」', async () => {
+  it('仅保存草稿时新增行标「待生效」、未改动运行行保持「已同步」，顶部横幅按钮为「立即生效」', async () => {
     await renderRoute('/hubs/tyo-1/sites');
     await screen.findAllByText(/https:\/\/blog\.example\.dev/);
 
@@ -353,11 +353,11 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     await userEvent.type(targetPort, '9100');
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
 
-    expect(await screen.findByRole('button', { name: '应用到节点' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '立即生效' })).toBeTruthy();
     expect((await screen.findAllByText('已同步')).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText('待应用')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('待生效')).length).toBeGreaterThan(0);
 
-    await userEvent.click(screen.getByRole('button', { name: '应用到节点' }));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
     const confirm = await screen.findByRole('dialog');
     expect(confirm).toBeTruthy();
     await userEvent.click(confirm.querySelector('.ui-btn-primary') as HTMLButtonElement);
