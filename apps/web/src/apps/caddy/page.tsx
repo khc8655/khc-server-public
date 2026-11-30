@@ -119,6 +119,7 @@ import {
   type SiteRow,
 } from './siteForm';
 import { expiryTone } from '../../registry/thresholds';
+import { statusTone } from '../../registry/statusTone';
 
 type UnifiedAppRow =
   | {
@@ -429,7 +430,21 @@ export default function SitesPage() {
 
   const configState = caddyQuery.data;
   const config = configState?.config ?? emptyCaddyConfig();
-  const { channels, stateQuery } = useHubChannelsContext();
+  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
+  // 应用表状态点按控制面健康结论（verdict）着色（render #11）：适配器自报「已同步」不代表能访问（502 站点不再是绿点）
+  const verdictBySite = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of overviewQuery.data?.overview.apps.items ?? []) map.set(item.name, item.verdict);
+    return map;
+  }, [overviewQuery.data]);
+  const siteDotTone = (row: Pick<SiteRow, 'site' | 'health'>): Tone => {
+    if (!row.site.enabled) return statusTone('disabled');
+    const verdict = verdictBySite.get(row.site.name);
+    if (verdict === 'issue') return statusTone('issue');
+    if (row.health?.state === 'down') return statusTone('down');
+    if (verdict === 'online') return statusTone(row.health?.state === 'warn' ? 'degraded' : 'online');
+    return healthBadge(row).tone;
+  };
   const liveState = stateQuery.data?.state as
     | { adapters?: { name: string; status?: Record<string, unknown> }[] }
     | undefined;
@@ -1441,7 +1456,7 @@ export default function SitesPage() {
         row.site.kind === 'proxy'
           ? row.site.name
           : `${row.site.name}（${zh.sites[kindLabelKey(row.site.kind)]}）`,
-      dot: (row) => healthBadge(row).tone,
+      dot: (row) => siteDotTone(row),
       // <1024 时指向目标列（low）隐藏，并入名称列第二段，保证窄屏不丢目标地址。
       narrow: (row) => targetColText(row.site),
     },
@@ -1508,6 +1523,13 @@ export default function SitesPage() {
       header: zh.sites.colStatus,
       width: '12%',
       sync: (row): SyncStatusProps => siteSyncProps(row),
+      // 停用站点不显示「已同步」，给灰色「停用」（render #11）
+      render: (row) =>
+        row.site.enabled ? (
+          <SyncStatus {...siteSyncProps(row)} />
+        ) : (
+          <Badge tone={statusTone('disabled')} label={zh.sites.statusDisabled} />
+        ),
     },
     { key: 'actions', type: 'actions', header: '' },
   ];
@@ -1538,13 +1560,12 @@ export default function SitesPage() {
         if (row.kind === 'installed') {
           return appStatus(row.installed, installedCatalog).tone;
         }
-        if (row.health?.state === 'down') return 'danger';
-        if (row.installed) {
+        if (row.installed && row.site.enabled) {
           const instTone = appStatus(row.installed, installedCatalog).tone;
           if (instTone === 'danger') return 'danger';
-          if (!row.health) return instTone;
+          if (!row.health && !verdictBySite.has(row.site.name)) return instTone;
         }
-        return healthBadge({ site: row.site, health: row.health }).tone;
+        return siteDotTone({ site: row.site, health: row.health });
       },
       narrow: (row) => {
         const targetText =
@@ -1635,7 +1656,11 @@ export default function SitesPage() {
       header: zh.sites.colStatus,
       render: (row) => {
         if (row.kind === 'site') {
-          return <SyncStatus {...siteSyncProps(row)} />;
+          return row.site.enabled ? (
+            <SyncStatus {...siteSyncProps(row)} />
+          ) : (
+            <Badge tone={statusTone('disabled')} label={zh.sites.statusDisabled} />
+          );
         }
         const st = appStatus(row.installed, installedCatalog);
         return <Badge dot tone={st.tone} label={st.label} />;
