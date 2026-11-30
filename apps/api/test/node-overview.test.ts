@@ -39,8 +39,12 @@ describe('classifySiteHealth（§2.1 + P-8 应用在线判定）', () => {
     expect(classifySiteHealth({ state: 'ok', status: 302 })).toBe('online');
     expect(classifySiteHealth({ state: 'warn', status: 401 })).toBe('online');
     expect(classifySiteHealth({ state: 'warn', status: 404 })).toBe('online');
-    // P-8：500 仍算在线，只把 502/503/504 视为上游端口 down
-    expect(classifySiteHealth({ state: 'warn', status: 500 })).toBe('online');
+    // 任意 5xx（不只 502/503/504）一律异常；4xx 说明上游仍在响应，算在线
+    expect(classifySiteHealth({ state: 'warn', status: 500 })).toBe('issue');
+    expect(classifySiteHealth({ state: 'warn', status: 501 })).toBe('issue');
+    expect(classifySiteHealth({ state: 'warn', status: 505 })).toBe('issue');
+    expect(classifySiteHealth({ state: 'warn', status: 599 })).toBe('issue');
+    expect(classifySiteHealth({ state: 'warn', status: 499 })).toBe('online');
     expect(classifySiteHealth({ state: 'warn', status: 502 })).toBe('issue');
     expect(classifySiteHealth({ state: 'warn', status: 503 })).toBe('issue');
     expect(classifySiteHealth({ state: 'warn', status: 504 })).toBe('issue');
@@ -199,15 +203,18 @@ describe('projectNodeOverview & projectNodeProbe', () => {
     const probe = projectNodeProbe({ node, configs, certs, state, tls, now: NOW });
 
     expect(overview.apps).toEqual({
-      online: 2,
+      online: 1,
       total: 3,
       staticCount: 1,
       redirectCount: 1,
-      issues: [{ name: 'hermes', domain: 'hermes.example.com', state: 'warn', status: 502 }],
+      issues: [
+        { name: 'hermes', domain: 'hermes.example.com', state: 'warn', status: 502 },
+        { name: 'api', domain: 'api.example.com', state: 'warn', status: 500 },
+      ],
       items: [
         { name: 'web', domain: 'web.example.com', upstream: '127.0.0.1:8080', verdict: 'online', status: 200, error: null },
         { name: 'hermes', domain: 'hermes.example.com', upstream: '10.8.0.2:3000', verdict: 'issue', status: 502, error: 'TLS 证书校验失败（自签/internal 证书）' },
-        { name: 'api', domain: 'api.example.com', upstream: '127.0.0.1:9000', verdict: 'online', status: 500, error: null },
+        { name: 'api', domain: 'api.example.com', upstream: '127.0.0.1:9000', verdict: 'issue', status: 500, error: null },
       ],
     });
     expect(overview.peers).toEqual({

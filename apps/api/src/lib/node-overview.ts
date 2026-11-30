@@ -30,7 +30,6 @@ import type { AppConfigLike } from './node-summary';
 /** 证书与节点临期进入「需要处理」的天数阈值（含已过期）。 */
 export const EXPIRY_TODO_DAYS = 14;
 
-const ISSUE_HTTP_STATUSES = new Set([502, 503, 504]);
 const DAY_SECONDS = 86_400;
 
 interface ParsedSiteHealth {
@@ -122,11 +121,17 @@ function findAdapter(
 /**
  * 按提案 §2.1 与 P-8 判定单条反代应用的在线结论。
  *
- * 优先级硬约束：先判 `down`，再判 `warn` 下的 502/503/504，最后才放行自签证书与其它 warn。
- * 因为 `caddy_site._probe_url` 在自签证书站点上游挂掉回 502 时，会返回
+ * 优先级硬约束：先判 `down`，再判 `warn` 下的 5xx（任意 500–599 一律异常），最后才放行
+ * 自签证书与其它 warn（401/403/404 等说明上游仍在响应）。
+ * 因为 `caddy_site._probe_url` 在自签证书站点上游挂掉回 5xx 时，会返回
  * `{ state: 'warn', status: 502, error: 'TLS 证书校验失败（自签/internal 证书）' }`，
- * 若先按 error 文案当作自签放行，就会把 502 吞掉。
+ * 若先按 error 文案当作自签放行，就会把 5xx 吞掉。自签证书只豁免证书告警本身，不豁免 5xx。
  */
+/** HTTP 5xx：上游/应用侧故障，按异常处理（与前端 `siteDiagnostics` 的 ≥500 口径一致）。 */
+export function isServerErrorStatus(status: number): boolean {
+  return status >= 500 && status <= 599;
+}
+
 export function classifySiteHealth(health: unknown): NodeAppVerdict {
   const record = asRecord(health);
   if (!record) return 'unknown';
@@ -136,7 +141,7 @@ export function classifySiteHealth(health: unknown): NodeAppVerdict {
     const status = typeof record.status === 'number' && Number.isFinite(record.status)
       ? Math.trunc(record.status)
       : null;
-    if (status !== null && ISSUE_HTTP_STATUSES.has(status)) return 'issue';
+    if (status !== null && isServerErrorStatus(status)) return 'issue';
     return 'online';
   }
   if (state === 'ok') return 'online';

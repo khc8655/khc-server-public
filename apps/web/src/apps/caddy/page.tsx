@@ -88,6 +88,7 @@ import { SiteDrawer } from './SiteDrawer';
 import { InstallAndPublishDrawer } from './InstallAndPublishDrawer';
 import { diagnoseSiteIssues } from './siteDiagnostics';
 import { InstalledAppDrawer } from '../hosted-apps/InstalledAppDrawer';
+import { useRefetchStaleSiteHealth } from '../../data/siteHealthFreshness';
 import { DomainListCell, EndpointText } from '../../patterns/IdentityCells';
 import { appManifestsQueryOptions } from '../../data/appManifests';
 import {
@@ -437,6 +438,12 @@ export default function SitesPage() {
     ? { reachable: true, error: null, status: parseCaddyStatus(liveState.adapters ?? []) }
     : null;
   const status = runtime?.status ?? null;
+  // SWR 旧结果（checkedAt 早于 60 秒）：等 Agent 后台重探后自动强制重取一次。
+  useRefetchStaleSiteHealth(
+    hubId,
+    status?.siteHealth,
+    (stateQuery.data?.state as { agent?: { serverTime?: number } } | undefined)?.agent?.serverTime,
+  );
   // 站点表「后端」列：只复用本页已拉取的 /state（WireGuard 运行态），零新增请求。
   const wgRuntime = parseWireGuardStatus(liveState?.adapters);
   const backendContext = {

@@ -40,7 +40,8 @@
 ``unit`` / ``active`` / ``installed`` / ``version`` / ``sites``（启用站点数）/
 ``snippets``（托管片段文件名）/ ``validate{ok,rc,message}`` / ``lastReloadAt`` /
 ``lastReloadOk`` / ``lastReloadSource`` / ``lastError`` / ``siteHealth[]``。
-``siteHealth`` 对已生效配置里的 enabled 站点并发执行 HEAD/GET 探测（1.5s 超时，总预算 8s，SWR 异步刷新）：
+``siteHealth`` 对已生效配置里的 enabled 站点并发执行 HEAD/GET 探测（3s 超时，总预算 8s，SWR 异步刷新）。
+每条带 ``checkedAt``（探测完成的 Unix 秒；尚在探测中的占位为 null），SWR 返回旧缓存时前端据此判断新旧：
 ``ok``（<400 与 401/403 鉴权拦阻）/ ``warn``（其余 4xx/5xx、TLS 证书校验失败=自签/internal）/ ``down`` / ``unknown``。
 
 ## 动作
@@ -127,7 +128,7 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "SAMEORIGIN",
 }
-HEALTH_TIMEOUT = 1.5
+HEALTH_TIMEOUT = 3.0
 HEALTH_BUDGET = 8.0
 HEALTH_CACHE_TTL = 15.0
 HEALTH_STALE_TTL = 300.0
@@ -2789,6 +2790,7 @@ class CaddySite(Adapter):
             "latencyMs": None,
             "error": error,
             "upstreams": upstreams,
+            "checkedAt": None,
         }
 
     def _start_health_refresh_locked(
@@ -2827,6 +2829,8 @@ class CaddySite(Adapter):
                 entry = self._site_health_entry(raw, deadline)
             except Exception as exc:  # noqa: BLE001 - 健康探测绝不影响 /state
                 entry = self._site_health_placeholder(raw, error=self._probe_error(exc))
+            # 探测完成时间（墙钟秒）：SWR 可能把旧结果再返回 HEALTH_STALE_TTL 之久，前端据此判断新旧。
+            entry["checkedAt"] = int(time.time())
             with self._health_lock:
                 partial_results[idx] = entry
 

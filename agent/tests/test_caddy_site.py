@@ -1911,6 +1911,25 @@ class StatusHealthTests(RenderTestBase):
         self.assertEqual(health[0]["status"], 200)
         self.assertEqual(health[0]["upstreams"], ["10.99.0.2:8080"])
 
+    def test_site_health_carries_checked_at_and_3s_timeout(self) -> None:
+        # 单站点探测超时回到 3 秒；每条结果带探测完成时间，SWR 返回旧缓存时前端据此判断新旧
+        self.assertEqual(caddy_site_mod.HEALTH_TIMEOUT, 3.0)
+        self._write_applied(config(site(name="s1", domain="s1.example.com")))
+        before = int(time.time())
+        with mock.patch.object(
+            self.adapter,
+            "_probe_url",
+            return_value={"state": "ok", "status": 200, "latencyMs": 1, "error": None},
+        ):
+            status = self.adapter.status(self.ctx)
+        checked = status["siteHealth"][0]["checkedAt"]
+        self.assertIsInstance(checked, int)
+        self.assertGreaterEqual(checked, before)
+        self.assertLessEqual(checked, int(time.time()))
+        # 探测中的占位没有结论，checkedAt 为 None
+        placeholder = caddy_site_mod.CaddySite._site_health_placeholder(site(name="p", domain="p.example.com"))
+        self.assertIsNone(placeholder["checkedAt"])
+
     def test_site_health_uses_health_uri_when_configured(self) -> None:
         cfg = config(site(name="agent", domain="agent.example.com", healthUri="/health"))
         self._write_applied(cfg)

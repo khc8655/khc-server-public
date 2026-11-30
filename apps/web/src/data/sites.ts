@@ -103,6 +103,8 @@ export interface CaddySiteHealth {
   latencyMs: number | null;
   error: string | null;
   upstreams: string[];
+  /** 探测完成时间（Agent 墙钟 Unix 秒）；SWR 旧缓存据此判断新旧，旧 Agent 或探测中为 null。 */
+  checkedAt?: number | null;
 }
 
 export interface CaddyStatus {
@@ -445,6 +447,7 @@ function parseSiteHealth(value: unknown): CaddySiteHealth | null {
     latencyMs: asNullableNumber(health.latencyMs),
     error: typeof health.error === 'string' ? health.error : null,
     upstreams: asStringList(health.upstreams),
+    checkedAt: asNullableNumber(health.checkedAt),
   };
 }
 

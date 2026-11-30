@@ -153,11 +153,15 @@ describe('GET /api/v1/nodes/:id/overview', () => {
     expect(body.node.summary?.mode).toBe('wg');
     expect(body.node.summary?.peers).toBe(2);
 
-    expect(body.overview.apps.online).toBe(3);
+    // 任意 5xx 一律异常（500 不再算在线），404 仍算在线
+    expect(body.overview.apps.online).toBe(2);
     expect(body.overview.apps.total).toBe(4);
     expect(body.overview.apps.staticCount).toBe(1);
     expect(body.overview.apps.redirectCount).toBe(1);
-    expect(body.overview.apps.issues).toEqual([{ name: 'bad-502', domain: 'bad.example.com', state: 'warn', status: 502 }]);
+    expect(body.overview.apps.issues).toEqual([
+      { name: 'bad-502', domain: 'bad.example.com', state: 'warn', status: 502 },
+      { name: 'err-500', domain: 'e500.example.com', state: 'warn', status: 500 },
+    ]);
     expect(body.overview.peers.online).toBe(1);
     expect(body.overview.peers.total).toBe(2);
     expect(body.overview.peers.offline).toEqual(['peer-b']);

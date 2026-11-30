@@ -81,6 +81,16 @@ export function fillHubOverviewCaches(
   });
 }
 
+/** 强制重拉一次 `/overview` 并回填共享缓存（只读刷新，不失效其它查询）。 */
+export async function refetchHubOverview(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  hubId: string,
+): Promise<void> {
+  const fresh = await fetchHubOverview(hubId, { force: true });
+  queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
+  fillHubOverviewCaches(queryClient, hubId, fresh);
+}
+
 /** 首页批量探测结果的缓存键（`useHubProbe` 读写；写操作后由 `refreshHubRuntime` 清除）。 */
 export const HUB_PROBE_CACHE_KEY = ['hub-probe'] as const;
 
