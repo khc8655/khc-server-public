@@ -997,6 +997,8 @@ export function ProcessesSegment({
       type: 'mono',
       header: zh.hostOps.process.cmd,
       value: (process) => process.cmdline,
+      // 命令行尾部省略：保留可执行文件与开头参数（render #8）
+      truncate: 'end',
     },
     {
       key: 'user',
