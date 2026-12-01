@@ -1,6 +1,6 @@
 # C5 Agent 生命周期（命令生成，阶段一）
 
-> 状态：现行 ｜ 最后核验：2026-11-22 ｜ 关联：docs/agent-releases.md、docs/install.md
+> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：`docs/engineering/release.md` §4、`docs/install.md`
 > 范围：Agent 安装/升级/卸载命令生命周期
 
 ## 1. 原则
@@ -92,7 +92,7 @@ sudo ./install.sh --system --host 0.0.0.0 --port 8880
 
 - **#30**：升级后调度 30s 健康看门狗（独立脚本）；health/version 不一致或服务不 active 时自动把 `.prev` 换回并重启，写 `upgrade.json status=rolled_back`。
 - **#31**：安装命令不再内嵌长期 token（`read -rs` 从 stdin 读，UI 单独返回并复制 token）；升级/卸载命令不含 token；文档不再称“一次性”。
-- **#32**：Worker 支持 `AGENT_RELEASE_BASE` + **Ed25519 签名发布清单**；配置清单后只接受清单内 URL/sha，staging 已验证。见 `docs/agent-releases.md`。
+- **#32**：Worker 支持 `AGENT_RELEASE_BASE` + **Ed25519 签名发布清单**；配置清单后只接受清单内 URL/sha，staging 已验证。见 `docs/engineering/release.md` §4。
 
 
 ## 10. 自动回退真机验收（#30，2026-10-27）

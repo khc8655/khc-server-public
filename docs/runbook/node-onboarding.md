@@ -215,7 +215,7 @@ hub 上线并应用 WireGuard 配置后，手机/服务器类 peer 的接入不�
 | 粘贴 token 前报「缺少可信 TLS 证书」 | user 模式或裸 IP 的 HTTPS 入口（system + 域名会自动签发，不再报此错） | 本页 §4.1「方案 A 证书准备」 |
 | 自动签发失败（ACME） | 入站 443/80 不通、域名未解析到本机，或 Cloudflare 仍为橙云（拦截校验） | 开入站 443（回退再开 80）、记录改「仅 DNS」 |
 | 面板文案以为 Caddy 会自动签证书 | 旧版误导文案（2026-11-07 已修正）；Caddy 只装包不写 Agent 证书 | 本页 §4.1 / §5.3 |
-| `sha256sum -c` 失败 | 发布包与清单不符（签名清单机制，属按设计拒绝） | 核对面板 Agent 卡的版本与 `docs/agent-releases.md` |
+| `sha256sum -c` 失败 | 发布包与清单不符（签名清单机制，属按设计拒绝） | 核对面板 Agent 卡的版本与 `docs/engineering/release.md` §4 |
 | 装完面板仍离线 | 云防火墙未放行所选端口；或 endpoint 的 scheme/port 与实际不符 | 本页 §4 + troubleshooting §1 |
 | Tunnel 节点建好后报 502 / 530 | Public Hostname 源站误设为 `HTTPS`（应为 `HTTP://127.0.0.1:<originPort>`）、DNS 仍指向旧 A 记录未改为代理 `CNAME <tunnelId>.cfargotunnel.com`，或 `cloudflared` 未运行 | 本页 §4.1「方案 B」+ troubleshooting §1 |
 | Agent 起来了但面板 401 | token 与面板记录不一致（如重装后换了 token） | troubleshooting §7 |
