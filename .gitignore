@@ -62,6 +62,8 @@ __pycache__/
 
 # UI audit browser artifacts
 .audit-*/
+# Stitch design artifacts (local reference only)
+.stitch/
 
 # IDE 临时产物（html 分享包），不入库
 .trae-html-share-packages/
