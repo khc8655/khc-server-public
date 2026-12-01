@@ -416,8 +416,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s2);
+  min-height: 44px;
   padding: var(--s3) var(--s4);
   border-bottom: 1px solid var(--border);
+  background: var(--surface);
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
 }
@@ -635,6 +637,7 @@
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-3);
+  background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
   overflow: hidden;
@@ -649,6 +652,7 @@
   white-space: nowrap;
   overflow: hidden;
   vertical-align: middle;
+  transition: background var(--t-fast) var(--ease);
 }
 
 /* 双行单元格（URL + 证书来源、进程名 + 用途）：行高随内容，上下留白（render.md #13）。
@@ -1252,7 +1256,8 @@
   padding: var(--s05);
   gap: var(--s05);
   background: var(--surface-2);
-  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
 }
 
 .ui-seg::-webkit-scrollbar {
@@ -1270,12 +1275,23 @@
   font-size: var(--fs-sm);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.ui-seg-item:not(.is-active):hover {
+  color: var(--text);
 }
 
 .ui-seg-item.is-active {
   background: var(--surface);
   color: var(--text);
   font-weight: var(--fw-medium);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme='dark'] .ui-seg-item.is-active {
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .ui-toggle {
@@ -1816,6 +1832,7 @@
   align-items: flex-start;
   gap: var(--s3);
   padding: var(--s4) var(--s5);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
@@ -1854,6 +1871,7 @@
   flex-wrap: wrap;
   gap: var(--s2);
   padding: var(--s3) var(--s5);
+  background: var(--surface);
   border-top: 1px solid var(--border);
 }
 
@@ -2615,7 +2633,9 @@
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: var(--s2) var(--s3) var(--s4);
+  margin-bottom: var(--s1);
+  padding: var(--s2) var(--s3) var(--s3);
+  border-bottom: 1px solid var(--border);
   font-weight: var(--fw-semibold);
   min-width: 0;
 }
@@ -2672,6 +2692,7 @@
   color: var(--text-2);
   font-size: var(--fs-md);
   min-width: 0;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
 .ui-nav-item:hover {
@@ -2689,6 +2710,7 @@
   background: var(--surface-2);
   color: var(--text);
   font-weight: var(--fw-medium);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 75%, transparent);
 }
 
 .ui-nav-label {
@@ -2707,6 +2729,13 @@
 .ui-nav-hub {
   height: 30px;
   font-size: var(--fs-sm);
+}
+
+.ui-nav-hub.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  box-shadow: none;
 }
 
 .ui-nav-sep {
@@ -2729,6 +2758,7 @@
   gap: var(--s2);
   margin-top: auto;
   padding: var(--s3);
+  border-top: 1px solid var(--border);
   font-size: var(--fs-xs);
   color: var(--text-3);
 }
@@ -2863,6 +2893,18 @@
   font-size: var(--fs-sm);
   cursor: pointer;
   text-align: left;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.ui-topbar-search:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.ui-topbar-search:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
 }
 
 /* 手机顶栏搜索图标按钮（命令面板入口，ui-spec §6.2）。 */
@@ -2922,20 +2964,27 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s15);
-  height: 22px;
-  padding: 0 var(--s2);
+  height: var(--h-control-sm);
+  padding: 0 var(--s25);
+  border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--text-2);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   white-space: nowrap;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
 .ui-task-pill-btn {
-  border: 0;
   cursor: pointer;
   font-family: inherit;
+}
+
+.ui-task-pill-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
 }
 
 .ui-task-pill-btn:focus-visible {
@@ -3149,8 +3198,7 @@
   justify-content: center;
   min-height: 100vh;
   padding: var(--s6);
-  /* 仅用令牌形成的柔和渐变，不引入新颜色（ui-spec §3.1）。 */
-  background: linear-gradient(180deg, var(--surface-2), var(--bg) 58%);
+  background: var(--bg);
 }
 
 .ui-login-card {
@@ -3160,6 +3208,11 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme='dark'] .ui-login-card {
+  box-shadow: none;
 }
 
 .ui-login-brand {
@@ -3171,12 +3224,16 @@
 }
 
 .ui-login-status {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--s15);
   margin: 0 0 var(--s6);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .ui-login-title {
@@ -4625,9 +4682,9 @@
 }
 
 .ui-sidebar-hubs .ui-nav-hub.is-active {
-  background: var(--surface-2);
-  color: var(--text);
-  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--fw-medium);
 }
 
 .ui-nav-hub-status {
@@ -4810,20 +4867,29 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
-  padding: var(--s05) var(--s2);
+  height: var(--h-control-sm);
+  padding: 0 var(--s2);
   background: none;
   border: 1px solid var(--line);
   border-radius: 999px;
   font: inherit;
   font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 
 .ui-conn-pill:hover,
 .ui-conn-pill[aria-expanded='true'] {
   background: var(--bg-muted);
+}
+
+.ui-conn-pill.is-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 28%, var(--border));
 }
 
 .ui-conn-pill.is-danger {
@@ -4839,10 +4905,10 @@
   min-width: 320px;
   max-width: min(460px, calc(100vw - var(--s6)));
   padding: var(--s3);
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-overlay);
 }
 
 .ui-conn-panel-title {
@@ -4894,9 +4960,9 @@
 }
 
 .ui-hubbar-tab.is-active {
-  color: var(--text);
+  color: var(--accent);
   font-weight: 600;
-  border-bottom-color: var(--text);
+  border-bottom-color: var(--accent);
 }
 
 .ui-hubbar-subcount {
