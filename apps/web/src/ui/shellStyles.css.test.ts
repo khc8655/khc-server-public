@@ -45,3 +45,29 @@ describe('B1 壳层与基础组件视觉标准化', () => {
     expect(foot).toContain('border-top: 1px solid var(--border)');
   });
 });
+
+describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
+  it('节点卡片悬停不位移抖动，分诊 chip 具备语义浅底', () => {
+    const hover = rule('.ui-node-card:hover {');
+    expect(hover).not.toContain('translateY');
+    expect(hover).toContain('border-color: var(--border-strong)');
+
+    const dangerChip = rule(".ui-triage-chip[data-tone='danger'] {");
+    expect(dangerChip).toContain('var(--danger-soft)');
+    const warnChip = rule(".ui-triage-chip[data-tone='warn'] {");
+    expect(warnChip).toContain('var(--warn-soft)');
+  });
+
+  it('状态带格使用表面底色与加粗数值，抽屉键值与横幅对齐规范', () => {
+    const tile = rule('.ui-statusbar-tile {');
+    expect(tile).toContain('background: var(--surface)');
+    const tileVal = rule('.ui-statusbar-value {');
+    expect(tileVal).toContain('font-weight: var(--fw-semibold)');
+
+    const kvKey = rule('.ui-kv-key {');
+    expect(kvKey).toContain('color: var(--text-3)');
+
+    const banner = rule('\n.ui-banner {');
+    expect(banner).toContain('border: 1px solid var(--border)');
+  });
+});
