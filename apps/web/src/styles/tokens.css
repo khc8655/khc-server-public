@@ -52,7 +52,7 @@
 }
 [data-theme="dark"] {
   --bg: #0A0A0B; --surface: #111113; --surface-2: #18181B; --surface-3: #202024;
-  --border: #26262B; --border-strong: #34343A;
+  --border: #2A2A30; --border-strong: #3A3A42;
   --text: #F4F4F5; --text-2: #A1A1AA; --text-3: #8B8B94;
   --accent: #6E9BFF; --accent-hover: #8FB1FF; --accent-solid: #F4F4F5; --accent-solid-hover: #D4D4D8; --accent-soft: #16203A;
   --ok: #4ADE80; --ok-soft: #10261A;

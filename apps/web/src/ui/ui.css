@@ -416,8 +416,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s2);
+  min-height: 44px;
   padding: var(--s3) var(--s4);
   border-bottom: 1px solid var(--border);
+  background: var(--surface);
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
 }
@@ -521,9 +523,9 @@
   display: flex;
   align-items: center;
   gap: var(--s4);
-  min-height: 32px;
+  min-height: 36px;
   border-top: 1px solid var(--border);
-  padding: var(--s1) 0;
+  padding: var(--s15) 0;
 }
 
 .ui-kv-row:first-child {
@@ -534,7 +536,7 @@
   flex: none;
   width: 120px;
   font-size: var(--fs-sm);
-  color: var(--text-2);
+  color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -635,6 +637,7 @@
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-3);
+  background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
   overflow: hidden;
@@ -649,6 +652,7 @@
   white-space: nowrap;
   overflow: hidden;
   vertical-align: middle;
+  transition: background var(--t-fast) var(--ease);
 }
 
 /* 双行单元格（URL + 证书来源、进程名 + 用途）：行高随内容，上下留白（render.md #13）。
@@ -1252,7 +1256,8 @@
   padding: var(--s05);
   gap: var(--s05);
   background: var(--surface-2);
-  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
 }
 
 .ui-seg::-webkit-scrollbar {
@@ -1270,12 +1275,23 @@
   font-size: var(--fs-sm);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.ui-seg-item:not(.is-active):hover {
+  color: var(--text);
 }
 
 .ui-seg-item.is-active {
   background: var(--surface);
   color: var(--text);
   font-weight: var(--fw-medium);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme='dark'] .ui-seg-item.is-active {
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .ui-toggle {
@@ -1545,7 +1561,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface-2);
-  color: var(--text-2);
+  color: var(--text);
   font-family: var(--mono);
   font-size: var(--fs-mono);
   line-height: 1.7;
@@ -1816,6 +1832,7 @@
   align-items: flex-start;
   gap: var(--s3);
   padding: var(--s4) var(--s5);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
@@ -1854,6 +1871,7 @@
   flex-wrap: wrap;
   gap: var(--s2);
   padding: var(--s3) var(--s5);
+  background: var(--surface);
   border-top: 1px solid var(--border);
 }
 
@@ -2199,6 +2217,7 @@
   align-items: flex-start;
   gap: var(--s3);
   padding: var(--s3) var(--s4);
+  border: 1px solid var(--border);
   border-radius: var(--r-md);
   font-size: var(--fs-sm);
 }
@@ -2239,10 +2258,12 @@
 
 .ui-banner-warn {
   background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
   color: var(--warn);
 }
 .ui-banner-danger {
   background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
   color: var(--danger);
 }
 .ui-banner-info {
@@ -2251,6 +2272,7 @@
 }
 .ui-banner-ok {
   background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
   color: var(--ok);
 }
 .ui-banner-neutral {
@@ -2615,7 +2637,9 @@
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: var(--s2) var(--s3) var(--s4);
+  margin-bottom: var(--s1);
+  padding: var(--s2) var(--s3) var(--s3);
+  border-bottom: 1px solid var(--border);
   font-weight: var(--fw-semibold);
   min-width: 0;
 }
@@ -2672,6 +2696,7 @@
   color: var(--text-2);
   font-size: var(--fs-md);
   min-width: 0;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
 .ui-nav-item:hover {
@@ -2689,6 +2714,7 @@
   background: var(--surface-2);
   color: var(--text);
   font-weight: var(--fw-medium);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 75%, transparent);
 }
 
 .ui-nav-label {
@@ -2707,6 +2733,13 @@
 .ui-nav-hub {
   height: 30px;
   font-size: var(--fs-sm);
+}
+
+.ui-nav-hub.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  box-shadow: none;
 }
 
 .ui-nav-sep {
@@ -2729,6 +2762,7 @@
   gap: var(--s2);
   margin-top: auto;
   padding: var(--s3);
+  border-top: 1px solid var(--border);
   font-size: var(--fs-xs);
   color: var(--text-3);
 }
@@ -2863,6 +2897,18 @@
   font-size: var(--fs-sm);
   cursor: pointer;
   text-align: left;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.ui-topbar-search:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.ui-topbar-search:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
 }
 
 /* 手机顶栏搜索图标按钮（命令面板入口，ui-spec §6.2）。 */
@@ -2922,20 +2968,27 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s15);
-  height: 22px;
-  padding: 0 var(--s2);
+  height: var(--h-control-sm);
+  padding: 0 var(--s25);
+  border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--text-2);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   white-space: nowrap;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
 .ui-task-pill-btn {
-  border: 0;
   cursor: pointer;
   font-family: inherit;
+}
+
+.ui-task-pill-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
 }
 
 .ui-task-pill-btn:focus-visible {
@@ -3149,8 +3202,7 @@
   justify-content: center;
   min-height: 100vh;
   padding: var(--s6);
-  /* 仅用令牌形成的柔和渐变，不引入新颜色（ui-spec §3.1）。 */
-  background: linear-gradient(180deg, var(--surface-2), var(--bg) 58%);
+  background: var(--bg);
 }
 
 .ui-login-card {
@@ -3160,6 +3212,11 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme='dark'] .ui-login-card {
+  box-shadow: none;
 }
 
 .ui-login-brand {
@@ -3171,12 +3228,16 @@
 }
 
 .ui-login-status {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--s15);
   margin: 0 0 var(--s6);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   font-size: var(--fs-xs);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .ui-login-title {
@@ -3773,11 +3834,12 @@
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
-  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease), transform 150ms var(--ease);
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
 
 .ui-node-card--offline {
   border-color: color-mix(in srgb, var(--danger-line) 45%, var(--line));
+  opacity: 0.92;
 }
 
 .ui-node-card--warn {
@@ -3789,6 +3851,9 @@
   flex: none;
   align-items: center;
   gap: var(--s15);
+  padding: var(--s05) var(--s2);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--text-2);
@@ -3796,10 +3861,12 @@
 }
 
 .ui-node-card-status.is-ok {
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
 .ui-node-card-status.is-danger {
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -3850,10 +3917,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2) var(--s5);
-  padding: var(--s25) var(--s4);
+  padding: var(--s3) var(--s4);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
 }
 
 .ui-overview-stat {
@@ -3869,6 +3936,7 @@
 
 .ui-overview-stat-value {
   font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
@@ -4052,9 +4120,7 @@
 }
 
 .ui-node-card:hover {
-  border-color: var(--line-strong);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
+  border-color: var(--border-strong);
 }
 
 .ui-node-card:focus-visible {
@@ -4347,6 +4413,11 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
+  padding: var(--s05) var(--s2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--text-2);
 }
@@ -4625,9 +4696,9 @@
 }
 
 .ui-sidebar-hubs .ui-nav-hub.is-active {
-  background: var(--surface-2);
-  color: var(--text);
-  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--fw-medium);
 }
 
 .ui-nav-hub-status {
@@ -4683,12 +4754,32 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   cursor: pointer;
-  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 
 .ui-triage-chip:hover {
   background: var(--surface-3);
   border-color: var(--border-strong);
+}
+
+.ui-triage-chip[data-tone='danger'] {
+  background: color-mix(in srgb, var(--danger-soft) 72%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+}
+
+.ui-triage-chip[data-tone='danger']:hover {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
+}
+
+.ui-triage-chip[data-tone='warn'] {
+  background: color-mix(in srgb, var(--warn-soft) 72%, var(--surface));
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
+}
+
+.ui-triage-chip[data-tone='warn']:hover {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
 }
 
 /* render #10：长域名在 chip 内省略而不是溢出；箭头统一固定在最右 */
@@ -4707,6 +4798,13 @@
   display: inline-flex;
   flex: none;
   margin-left: auto;
+  color: var(--text-3);
+  transition: transform var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.ui-triage-chip:hover > .ui-triage-arrow {
+  color: var(--text);
+  transform: translateX(2px);
 }
 
 /* ============================== Hub 工作区单行清爽栏 ============================== */
@@ -4810,20 +4908,29 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s1);
-  padding: var(--s05) var(--s2);
+  height: var(--h-control-sm);
+  padding: 0 var(--s2);
   background: none;
   border: 1px solid var(--line);
   border-radius: 999px;
   font: inherit;
   font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 
 .ui-conn-pill:hover,
 .ui-conn-pill[aria-expanded='true'] {
   background: var(--bg-muted);
+}
+
+.ui-conn-pill.is-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 28%, var(--border));
 }
 
 .ui-conn-pill.is-danger {
@@ -4839,10 +4946,10 @@
   min-width: 320px;
   max-width: min(460px, calc(100vw - var(--s6)));
   padding: var(--s3);
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-overlay);
 }
 
 .ui-conn-panel-title {
@@ -4894,9 +5001,9 @@
 }
 
 .ui-hubbar-tab.is-active {
-  color: var(--text);
+  color: var(--accent);
   font-weight: 600;
-  border-bottom-color: var(--text);
+  border-bottom-color: var(--accent);
 }
 
 .ui-hubbar-subcount {
@@ -5139,10 +5246,11 @@
   padding: var(--s2) var(--s3);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  background: none;
+  background: var(--surface);
   color: var(--text);
   text-align: left;
   font: inherit;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
 
 button.ui-statusbar-tile {
@@ -5150,7 +5258,13 @@ button.ui-statusbar-tile {
 }
 
 button.ui-statusbar-tile:hover {
-  border-color: var(--text-2);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+button.ui-statusbar-tile:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
 }
 
 .ui-statusbar-label {
@@ -5160,6 +5274,7 @@ button.ui-statusbar-tile:hover {
 
 .ui-statusbar-value {
   font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5169,8 +5284,22 @@ button.ui-statusbar-tile:hover {
   line-height: 1.2;
 }
 
+.ui-statusbar-tile[data-tone='ok'] .ui-statusbar-value {
+  color: var(--ok);
+}
+
+.ui-statusbar-tile[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+}
+
 .ui-statusbar-tile[data-tone='warn'] .ui-statusbar-value {
   color: var(--warn);
+}
+
+.ui-statusbar-tile[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  background: color-mix(in srgb, var(--danger-soft) 50%, var(--surface));
 }
 
 .ui-statusbar-tile[data-tone='danger'] .ui-statusbar-value {
@@ -5295,6 +5424,7 @@ button.ui-statusbar-tile:hover {
 .ui-meter-val {
   color: var(--text);
   font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
 }
 
 .ui-meter-detail {

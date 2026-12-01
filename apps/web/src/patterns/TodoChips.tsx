@@ -28,6 +28,7 @@ export function TodoChips({ items, onOpen }: { items: TodoChip[]; onOpen: (to: s
             key={chip.id}
             type="button"
             role="listitem"
+            data-tone={chip.tone}
             className="ui-triage-chip"
             onClick={() => onOpen(chip.to)}
           >
