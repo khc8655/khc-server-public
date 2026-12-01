@@ -39,7 +39,7 @@
 无法登录。用 `node scripts/hash-password.mjs '<新密码>'` 重新生成并写入 secret 即可。
 
 ### 1.5 `AGENT_RELEASE_PUBKEY` 丢失
-安装/升级接口在 `ENVIRONMENT=production` 下 fail-closed（503）。公钥可从仓库常量 `agent/khc/release_verify.py` 与既有清单推出；私钥在仓库外 `<home>/Documents/alivm/.khc-local/release-keys/agent-release-private.pem`（见 `docs/agent-releases.md`）。
+安装/升级接口在 `ENVIRONMENT=production` 下 fail-closed（503）。公钥可从仓库常量 `agent/khc/release_verify.py` 与既有清单推出；私钥在仓库外 `<home>/Documents/alivm/.khc-local/release-keys/agent-release-private.pem`（见 `docs/engineering/release.md` §4）。
 
 ## 2. 重建前必须准备好的离线资料
 

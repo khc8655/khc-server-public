@@ -1,6 +1,6 @@
 # 域名与证书：统一信息架构与双入口（提案）
 
-> 状态：草案 ｜ 最后核验：2026-11-21 ｜ 关联：`docs/cf-dns.md`、`apps/web/src/apps/node-settings/AccessForm.tsx`、`apps/api/src/routes/cfDns.ts`
+> 状态：已被取代（见 `docs/archive/plans/settings-ia-and-workflows-2026-11-21.md` 与 `ui-flow-consolidation-2026-11-22.md`） ｜ 最后核验：2026-12-01 ｜ 关联：`docs/cf-dns.md`、`apps/web/src/apps/node-settings/AccessForm.tsx`
 
 > **执行者须知**：以面板（Web + Worker）为主，P4 才可能触及 Agent 站点编排。**IP 直连 / 域名 HTTPS / CF Tunnel 三种接入方式全部保留**，任何批次都不得删减或改变其语义。一个批次一个 PR。
 

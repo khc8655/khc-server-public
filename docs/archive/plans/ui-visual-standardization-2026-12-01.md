@@ -1,6 +1,6 @@
 # 面板 UI 视觉标准化（提案）
 
-> 状态：已拍板 ｜ 最后核验：2026-12-01 ｜ 关联：docs/ui-redesign/ui-guidelines.md、docs/ui-redesign/page-specs.md、apps/web/src/styles/tokens.css
+> 状态：已实施（PR #196，面板 0.49.1） ｜ 最后核验：2026-12-01 ｜ 关联：docs/ui-redesign/ui-guidelines.md、docs/ui-redesign/page-specs.md、apps/web/src/styles/tokens.css
 
 > 2026-12-01 已拍板：P-1=A / P-2=A / P-3=A，按 B1 → B2 → B3 推进；基于 `main`（`9915d70`，面板 `0.49.0`）与 Stitch 全站 12 屏原型稿（Project `4449020311239204577` / Design System `assets/c0abfaf4bedd4fcfbd67f9ec8a57c0a2`，本地对照稿位于 `.stitch/`），按批次开开发 PR。
 

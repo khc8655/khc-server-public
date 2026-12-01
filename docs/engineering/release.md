@@ -1,6 +1,6 @@
 # 发版与部署
 
-> 状态：现行 ｜ 最后核验：2026-11-20 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
+> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
 
 本文是版本规则、发版流程、Agent 发版与回滚的唯一来源。决策理由见 ADR，历史记录见 `docs/archive/2026-11/release-history.md`。
 
@@ -106,7 +106,7 @@ export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
 1. `agent/package.sh` 按 `VERSION` 打 `khc-agent-<VERSION>.tar.gz` 和 `.sha256`。打包**可复现**：同一份源码、同一 `VERSION` 每次得到逐字节相同的包（条目排序、mtime 固定为 `SOURCE_DATE_EPOCH`，缺省 1980-01-01；属主 0、权限只分 0755/0644、gzip 头不含时间和文件名）。线上包路径只按版本命名，CI 每次部署都会重建当前版本，字节一变，线上返回的旧字节就会和新签清单对不上。由 `agent/tests/test_package.py` 守住。
 2. `scripts/build-agent-release.sh` 用 Ed25519 私钥签发布清单 `release-manifest.json`。私钥只接受**文件路径**（`SIGN_KEY_FILE`），不接受环境变量内容或命令行参数。
 3. 包与清单放进 `apps/web/public/agent/`，随 Worker assets 一起部署（ADR-0011）。公开仓库不入库这些产物，由 CI 在 build 前现场生成；本地 `verify.sh` 看到目录为空会打印 `SKIP`。
-4. Worker 只接受清单内的 `url + sha256`，清单外返回 400 `release_not_in_manifest`。Agent 拉取式升级，下载后自校验；同版本升级会被拒绝。
+4. Worker 运行时优先从静态资产 `/agent/release-manifest.json` 验签（`AGENT_RELEASE_MANIFEST` 仅作环境变量兜底），在 `ENVIRONMENT=production` 下清单缺失/无效或签名失败直接 fail-closed 返回 503 `release_manifest_invalid` / 403 `release_signature_invalid`；校验通过后仅接受清单内的 `url + sha256`（清单外返回 400 `release_not_in_manifest`）。Agent 拉取式升级，通过内置 Ed25519 公钥（`agent/khc/release_verify.py`）对清单与包 `url + sha256` 自校验；同版本升级会被拒绝。
 
 ### 4.2 带回上一版（N-1，ADR-0019）
 
