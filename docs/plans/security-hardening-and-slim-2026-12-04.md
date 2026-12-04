@@ -1,6 +1,8 @@
 # 全站安全加固与架构瘦身（提案）
 
-> 状态：草案 ｜ 最后核验：2026-12-04 ｜ 关联：`docs/security-boundaries.md`、`docs/design-v3.md`、`docs/host-ops.md`
+> 状态：已拍板 ｜ 最后核验：2026-12-04 ｜ 关联：`docs/security-boundaries.md`、`docs/design-v3.md`、`docs/host-ops.md`
+
+> 2026-12-04 已拍板：P-1=A / P-2=A / P-3=A，按 B1 → B2 → B3 → B4 推进；基于 `main`（`0c0cc86`，面板 `0.49.1` / Agent `0.13.0`）按批次开开发 PR。
 
 ---
 
