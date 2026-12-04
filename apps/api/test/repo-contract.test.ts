@@ -355,8 +355,8 @@ describe('D1 专属：事务、唯一约束与密文落库（真实 sqlite）', 
     const stored = raw
       .prepare('SELECT config_json FROM app_configs WHERE node_id = ?')
       .get(node.id) as { config_json: string };
-    // A-11：新行直接带 crypto 层 enc:v2:<keyId>: 前缀（apps.ts 不再套 enc:v1:）
-    expect(stored.config_json.startsWith('enc:v2:')).toBe(true);
+    // B1：新行直接带 crypto 层 enc:v3:<keyId>: 前缀（绑定表/列/行 AAD）
+    expect(stored.config_json.startsWith('enc:v3:')).toBe(true);
     expect(stored.config_json).not.toContain('super-secret-key-material');
     expect((await apps.get(node.id, 'wireguard'))?.config).toEqual(secret);
   });
@@ -368,11 +368,10 @@ describe('D1 专属：事务、唯一约束与密文落库（真实 sqlite）', 
     const node = await nodes.create({ name: 'n', endpoint: 'https://x', tokenEnc: 'e' });
     const config = { legacy: true };
     await apps.put(node.id, 'wireguard', { config, schemaVersion: 1, actor: 'admin' });
-    // 手工把行改写成 A-11 之前的 enc:v1:<裸 crypto 密文> 格式
-    const row = raw
-      .prepare('SELECT config_json FROM app_configs WHERE node_id = ?')
-      .get(node.id) as { config_json: string };
-    const stripped = row.config_json.replace(/^enc:v2:[^:]+:/, '');
+    // 手工把行改写成 A-11 之前的 enc:v1:<裸 crypto 密文> 格式（无 AAD 旧密文）
+    const { encryptSecret } = await import('../src/lib/crypto');
+    const legacyV2 = await encryptSecret(ENC_KEY, JSON.stringify(config));
+    const stripped = legacyV2.replace(/^enc:v2:[^:]+:/, '');
     raw
       .prepare('UPDATE app_configs SET config_json = ? WHERE node_id = ?')
       .run(`enc:v1:${stripped}`, node.id);
@@ -404,8 +403,8 @@ describe('D1 专属：事务、唯一约束与密文落库（真实 sqlite）', 
     const stored = raw
       .prepare('SELECT cert_pem_enc, key_pem_enc FROM certificates')
       .get() as { cert_pem_enc: string; key_pem_enc: string };
-    // A-11：密文 = enc:v2:<keyId>:base64url(iv).base64url(cipher)，非明文
-    expect(stored.cert_pem_enc).toMatch(/^enc:v2:[^:]+:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    // B1：密文 = enc:v3:<keyId>:base64url(iv).base64url(cipher)（带 AAD 绑定），非明文
+    expect(stored.cert_pem_enc).toMatch(/^enc:v3:[^:]+:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     expect(stored.cert_pem_enc).not.toContain('BEGIN CERTIFICATE');
     expect(stored.key_pem_enc).not.toContain('BEGIN PRIVATE KEY');
     const all = await certs.list();

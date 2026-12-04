@@ -27,4 +27,15 @@ describe('LoginForm', () => {
     render(<LoginForm onSubmit={vi.fn()} error="口令错误" />);
     expect(screen.getByText('口令错误')).toBeTruthy();
   });
+
+  it('填写 6 位动态验证码后一并传给 onSubmit', async () => {
+    const onSubmit = vi.fn();
+    render(<LoginForm onSubmit={onSubmit} />);
+
+    await userEvent.type(screen.getByLabelText('管理员口令'), 'secret-pass');
+    await userEvent.type(screen.getByLabelText('动态验证码（选填）'), '123456');
+    await userEvent.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(onSubmit).toHaveBeenCalledWith('secret-pass', '123456');
+  });
 });

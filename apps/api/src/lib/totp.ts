@@ -110,6 +110,33 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 /**
+ * 校验 6 位验证码并返回命中的时间步（counter）；用于防重放（RFC 6238 §5.2）。
+ * 若提供 lastUsedStep，则仅接受严格大于 lastUsedStep 的时间步。
+ */
+export async function verifyTotpStep(
+  secret: string,
+  code: string,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  window: number = TOTP_WINDOW,
+  lastUsedStep?: number,
+): Promise<number | null> {
+  if (!/^\d{6}$/.test(code)) return null;
+  const key = base32Decode(secret);
+  if (key.length === 0) return null;
+  const counter = counterAt(nowSec);
+  for (let delta = -window; delta <= window; delta += 1) {
+    const candidate = counter + delta;
+    if (candidate < 0) continue;
+    if (typeof lastUsedStep === 'number' && Number.isFinite(lastUsedStep) && candidate <= lastUsedStep) {
+      continue;
+    }
+    const hmac = await hmacSha1(key, candidate);
+    if (constantTimeEqual(truncate(hmac, TOTP_DIGITS), code)) return candidate;
+  }
+  return null;
+}
+
+/**
  * 校验 6 位验证码；按 current、current-1、current+1 三个时间步比对，
  * 每个候选都用恒定时间比较。任何非法输入一律 false（不抛异常、不回显）。
  */
@@ -119,17 +146,7 @@ export async function verifyTotp(
   nowSec: number = Math.floor(Date.now() / 1000),
   window: number = TOTP_WINDOW,
 ): Promise<boolean> {
-  if (!/^\d{6}$/.test(code)) return false;
-  const key = base32Decode(secret);
-  if (key.length === 0) return false;
-  const counter = counterAt(nowSec);
-  for (let delta = -window; delta <= window; delta += 1) {
-    const candidate = counter + delta;
-    if (candidate < 0) continue;
-    const hmac = await hmacSha1(key, candidate);
-    if (constantTimeEqual(truncate(hmac, TOTP_DIGITS), code)) return true;
-  }
-  return false;
+  return (await verifyTotpStep(secret, code, nowSec, window)) !== null;
 }
 
 /** 生成 otpauth:// URI（供 Authenticator App 扫码） */

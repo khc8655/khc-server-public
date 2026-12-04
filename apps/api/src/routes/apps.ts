@@ -21,7 +21,11 @@ import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
 import { HubUnreachableError } from '../lib/node-client';
 import { resolveSecretRefs } from '../lib/secret-refs';
-import { assertSecureChannelForSecrets } from '../lib/secure-channel';
+import {
+  assertSecureChannelForRawSecrets,
+  assertSecureChannelForSecrets,
+  isSecretBearingAction,
+} from '../lib/secure-channel';
 import { redactAgentEnvelope } from '../lib/redact';
 import { manifestAuditDetail, resolveManifestParams } from '../lib/app-manifests';
 import {
@@ -211,8 +215,12 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
 
     const body = await parseJsonBody(c, appActionRequestSchema);
     const idempotencyKey = body.idempotencyKey ?? newIdempotencyKey();
-    // 含 $cert/$dnsCred 引用且存在明文候选通道时拒绝（HMAC 不提供保密性），不调用 Agent。
-    assertSecureChannelForSecrets(c.env, node, record?.config, body.params);
+    // 含 $cert/$dnsCred/口令/私钥字段或私钥类动作且存在明文候选通道时拒绝（HMAC 不提供保密性），不调用 Agent。
+    if (isSecretBearingAction(action)) {
+      assertSecureChannelForRawSecrets(c.env, node);
+    } else {
+      assertSecureChannelForSecrets(c.env, node, record?.config, body.params);
+    }
     // 转发前解析 $cert / $dnsCred 占位符（只发生在内存；缺失即 400，不调用 Agent）
     // V2：app-catalog + manifestId 走声明式编排（预检 / 控制面步骤 / 版本协商）；v1 recipe 保持原样。
     const resolvedParams = (await resolveSecretRefs(deps, body.params)) as Record<string, unknown>;

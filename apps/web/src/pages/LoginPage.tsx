@@ -34,9 +34,9 @@ export default function LoginPage() {
           <Banner tone="warn" title={zh.errors.sessionTitle} description={zh.login.expiredHint} />
         ) : null}
         <LoginForm
-          onSubmit={(password) => {
+          onSubmit={(password, totp) => {
             setError(null);
-            mutation.mutate(password);
+            mutation.mutate({ password, totp });
           }}
           pending={mutation.isPending}
           error={error}

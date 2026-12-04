@@ -313,6 +313,15 @@ export async function prepareManifestLifecycleAction(
 
   // hooks 渲染始终用「清单默认值 + 本次值」（Worker 拿不到节点上的安装值）。
   const mergedValues = mergeParamDefaults(defV2, parsed.data.values);
+  // 若下发了运行用户口令或任何声明为 secret:true 的非空参数，强制要求安全通道（防明文 http 泄露）。
+  const hasSecretParamValue = (defV2.params ?? []).some((spec) => {
+    if (!spec.secret) return false;
+    const rawVal = parsed.data.values[spec.key];
+    return typeof rawVal === 'string' ? rawVal.trim().length > 0 : rawVal !== undefined && rawVal !== null;
+  });
+  if (hasPassword || hasSecretParamValue) {
+    assertSecureChannelForRawSecrets(env, node);
+  }
   // 只有 install 转发「清单默认值 + 本次值」。upgrade / uninstall 转发请求原值（任务参数与预检一致）：
   // 默认值与安装记录值由 Agent 合并（本次值 > 安装记录值 > 清单默认值），
   // Worker 预先塞默认值会被当成「本次值」盖掉安装记录值。
@@ -451,10 +460,22 @@ export async function prepareManifestLifecycleAction(
       assertSecureChannelForRawSecrets(env, node);
     }
     const factsRaw = installedInfo?.facts;
-    const installedFacts =
-      factsRaw && typeof factsRaw === 'object' && !Array.isArray(factsRaw)
-        ? (factsRaw as Record<string, unknown>)
-        : {};
+    const installedFacts: Record<string, string | number | boolean> = {};
+    if (factsRaw && typeof factsRaw === 'object' && !Array.isArray(factsRaw)) {
+      let count = 0;
+      for (const [k, v] of Object.entries(factsRaw as Record<string, unknown>)) {
+        if (count >= 32) break;
+        if (!/^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/.test(k)) continue;
+        if (typeof v === 'string') {
+          if (v.length > 256 || /[\x00-\x1f\x7f]/.test(v)) continue;
+          installedFacts[k] = v;
+          count += 1;
+        } else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') {
+          installedFacts[k] = v;
+          count += 1;
+        }
+      }
+    }
     const hookResult = await executeManifestHook({
       deps,
       node: { id: node.id, name: node.name },

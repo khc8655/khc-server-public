@@ -8,10 +8,7 @@ import {
 } from '@khc/contracts';
 import type { AppBindings, AppDeps } from './types';
 import { AppError } from './lib/errors';
-import { instrumentAgent } from './lib/timing';
 import { requireAuth } from './middleware/auth';
-import { d1Session } from './middleware/d1-session';
-import { serverTiming } from './middleware/timing';
 import { authRoutes } from './routes/auth';
 import { nodeRoutes } from './routes/nodes';
 import { appRoutes } from './routes/apps';
@@ -86,14 +83,17 @@ function allowedOriginSet(raw: string | undefined): Set<string> {
   return set;
 }
 
-export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
-  const deps: AppDeps = { ...rawDeps, agent: instrumentAgent(rawDeps.agent) };
+export function createApp(deps: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
 
-  // ---- 外层分段计时（覆盖健康检查、鉴权失败与 404/5xx 错误响应）----
-  app.use('/api/*', serverTiming);
-  // ---- D1 Read Replication：按请求绑定独立会话并维护 khc_d1bm 书签 ----
-  app.use('/api/*', d1Session);
+  // ---- 所有 /api/* 响应默认禁止缓存与 MIME 嗅探 ----
+  app.use('/api/*', async (c, next) => {
+    await next();
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'private, no-store');
+    }
+    c.header('X-Content-Type-Options', 'nosniff');
+  });
 
   // ---- 无鉴权探活 ----
   app.get('/api/v1/health', (c) =>
@@ -144,7 +144,7 @@ export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
       try {
         const parsed = new URL(origin);
         allowed =
-          parsed.host === new URL(c.req.url).host ||
+          parsed.origin.toLowerCase() === new URL(c.req.url).origin.toLowerCase() ||
           allowedOriginSet(c.env.LIVE_ORIGINS).has(parsed.origin.toLowerCase());
       } catch {
         allowed = false;
@@ -204,7 +204,11 @@ export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
     const contentType = response.headers.get('content-type') ?? '';
     const headers = new Headers(response.headers);
     headers.set('X-Content-Type-Options', 'nosniff');
-    headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+    headers.set(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    );
+    headers.set('Referrer-Policy', 'no-referrer');
     headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     if (contentType.includes('text/html')) {
       headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');

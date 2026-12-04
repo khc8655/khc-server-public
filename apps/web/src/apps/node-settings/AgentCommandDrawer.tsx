@@ -22,6 +22,7 @@ import {
   Field,
   InlineError,
   Row,
+  SecretField,
   Segmented,
   Skeleton,
   Stack,
@@ -283,7 +284,9 @@ export function AgentCommandDrawer({
         {command ? (
           <>
             {command.token ? (
-              <CodeBlock code={command.token} label={zh.agent.tokenLabel} />
+              <Field id="agent-install-token" label={zh.agent.tokenLabel}>
+                <SecretField kind="once" text={command.token} />
+              </Field>
             ) : null}
             <CodeBlock code={command.command} label={commandLabel(kind)} />
           </>

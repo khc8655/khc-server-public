@@ -127,7 +127,12 @@ export function parseHttpResponseBytes(raw: Uint8Array): Response {
   for (const line of headerLines) {
     const colon = line.indexOf(':');
     if (colon <= 0) continue;
-    headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    if (key === 'content-length' && headers[key] !== undefined && headers[key] !== val) {
+      throw new Error(`TCP 响应存在冲突的 Content-Length 头: ${headers[key]} / ${val}`);
+    }
+    headers[key] = val;
   }
 
   let body: Uint8Array = rawBody;
@@ -157,6 +162,14 @@ export function parseHttpResponse(raw: string): Response {
   return parseHttpResponseBytes(new TextEncoder().encode(raw));
 }
 
+const CRLF_OR_NUL_RE = /[\r\n\0]/;
+
+function assertSafeHeaderToken(value: string, label: string): void {
+  if (CRLF_OR_NUL_RE.test(value)) {
+    throw new Error(`TCP 请求 ${label} 含非法控制字符`);
+  }
+}
+
 function buildRequest(
   url: URL,
   method: string,
@@ -166,6 +179,9 @@ function buildRequest(
   const port = url.port || (url.protocol === 'https:' ? '443' : '80');
   const hostHeader = port === '80' || port === '443' ? url.hostname : `${url.hostname}:${port}`;
   const path = `${url.pathname || '/'}${url.search}`;
+  assertSafeHeaderToken(method, 'method');
+  assertSafeHeaderToken(path, 'path');
+  assertSafeHeaderToken(hostHeader, 'host');
   const lines = [
     `${method} ${path} HTTP/1.1`,
     `Host: ${hostHeader}`,
@@ -175,6 +191,8 @@ function buildRequest(
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
     if (lower === 'host' || lower === 'connection' || lower === 'content-length') continue;
+    assertSafeHeaderToken(key, 'header name');
+    assertSafeHeaderToken(value, `header ${key}`);
     lines.push(`${key}: ${value}`);
   }
   if (body) {
@@ -194,6 +212,8 @@ export async function tcpFetch(rawUrl: string, init: TcpFetchInit = {}): Promise
   const maxBytes = init.maxBytes ?? DEFAULT_MAX_BYTES;
   const body = init.body ?? '';
 
+  const rawRequest = buildRequest(url, method, init.headers ?? {}, body);
+
   const socketOptions = {
     allowHalfOpen: false,
     ...(isTls ? { secureTransport: 'on' as const } : {}),
@@ -206,9 +226,7 @@ export async function tcpFetch(rawUrl: string, init: TcpFetchInit = {}): Promise
       await socket.opened;
       const writer = socket.writable.getWriter();
       try {
-        await writer.write(
-          new TextEncoder().encode(buildRequest(url, method, init.headers ?? {}, body)),
-        );
+        await writer.write(new TextEncoder().encode(rawRequest));
       } finally {
         writer.releaseLock();
       }

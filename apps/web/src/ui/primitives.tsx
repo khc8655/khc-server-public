@@ -167,6 +167,23 @@ export interface LinkProps {
   children?: ReactNode;
 }
 
+/** 仅放行 http(s) 外链，阻断 javascript: / data: / vbscript: 等危险协议。 */
+export function isSafeExternalUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** 仅放行站内相对路径（以单 `/` 开头且不含控制字符）。 */
+function isSafeInternalPath(raw: string): boolean {
+  return raw.startsWith('/') && !raw.startsWith('//') && !/[\x00-\x1f\x7f]/.test(raw);
+}
+
 /** 内部链接：拦截点击走客户端路由；外链新标签打开并带 ↗。 */
 export function Link({
   to,
@@ -178,6 +195,9 @@ export function Link({
 }: LinkProps) {
   const router = useRouter();
   if (external) {
+    if (!isSafeExternalUrl(to)) {
+      return <span className={className ?? 'ui-link'}>{children ?? label}</span>;
+    }
     return (
       <a className={className ?? 'ui-link'} href={to} target="_blank" rel="noreferrer noopener">
         {children ?? label}
@@ -186,6 +206,9 @@ export function Link({
     );
   }
   const classes = className ?? (muted ? 'ui-link ui-link-muted' : 'ui-link');
+  if (!isSafeInternalPath(to)) {
+    return <span className={classes}>{children ?? label}</span>;
+  }
   return (
     <a
       className={classes}

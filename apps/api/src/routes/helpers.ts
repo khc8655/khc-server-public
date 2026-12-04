@@ -93,5 +93,6 @@ export async function nodeToken(env: Env, node: StoredNode): Promise<string> {
   if (!env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
   return decryptSecret(env.MASTER_ENC_KEY, node.tokenEnc, {
     previousKey: env.MASTER_ENC_KEY_PREVIOUS,
+    aad: 'nodes.token_enc',
   });
 }

@@ -36,7 +36,10 @@ export class D1SettingsRepo implements SettingsRepo {
       .first<SettingRow>();
     if (!row) return null;
     return JSON.parse(
-      await decryptSecret(this.key(), row.value_enc, { previousKey: this.enc?.previousKey }),
+      await decryptSecret(this.key(), row.value_enc, {
+        previousKey: this.enc?.previousKey,
+        aad: `settings.value_enc|${key}`,
+      }),
     ) as unknown;
   }
 
@@ -44,6 +47,7 @@ export class D1SettingsRepo implements SettingsRepo {
     const now = nowSec();
     const encrypted = await encryptSecret(this.key(), JSON.stringify(value), {
       keyId: this.enc?.keyId,
+      aad: `settings.value_enc|${key}`,
     });
     await this.db
       .prepare(

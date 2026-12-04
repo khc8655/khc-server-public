@@ -44,6 +44,68 @@ import {
   touchNodeLastSeen,
 } from './helpers';
 
+function isDisallowedProductionHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::') return true;
+    if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+    if (host.startsWith('::ffff:')) {
+      const mapped = host.slice('::ffff:'.length);
+      if (isDisallowedProductionHost(mapped)) return true;
+      // hex form ::ffff:7f00:1 / ::ffff:a9fe:a9fe
+      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+      if (hex) {
+        const hi = Number.parseInt(hex[1]!, 16);
+        const lo = Number.parseInt(hex[2]!, 16);
+        const ip4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isDisallowedProductionHost(ip4);
+      }
+    }
+  }
+  return false;
+}
+
+/** 生产环境禁止把节点入口指向回环、私网或云元数据地址（防 SSRF）。 */
+function assertProductionEndpointSafe(
+  env: Pick<Env, 'ENVIRONMENT'>,
+  fields: { endpoint?: string; tunnelEndpoint?: string | null },
+): void {
+  if (env.ENVIRONMENT !== 'production') return;
+  const bad: Record<string, string> = {};
+  for (const [key, raw] of [
+    ['endpoint', fields.endpoint],
+    ['tunnelEndpoint', fields.tunnelEndpoint],
+  ] as const) {
+    if (!raw) continue;
+    const host = endpointHostname(raw);
+    if (!host || isDisallowedProductionHost(host)) {
+      bad[key] = '生产环境不允许使用回环、私网或保留地址作为节点入口';
+    }
+  }
+  const keys = Object.keys(bad);
+  if (keys.length === 0) return;
+  throw new AppError(
+    400,
+    'forbidden_endpoint',
+    `生产环境禁止将 ${keys.join('、')} 指向回环、私网或云元数据地址`,
+    bad,
+  );
+}
+
 /**
  * §3.2 控制通道强制 TLS：production 下新建/编辑节点时，请求显式写入的
  * endpoint（必填）与 tunnelEndpoint（选填）都必须是 https://。
@@ -411,16 +473,21 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       body.domain ?? null,
       body.tlsCertId ?? null,
     );
-    // §3.2：新建节点一律按 production 强制 TLS 校验；仅显式允许明文（IP 直连）时放行。
+    // §3.2：新建节点一律按 production 强制 TLS 与入口地址安全校验；仅显式允许明文（IP 直连）时放行。
+    assertProductionEndpointSafe(c.env, {
+      endpoint: access.endpoint,
+      tunnelEndpoint: access.tunnelEndpoint,
+    });
     assertProductionTls(
       c.env,
-      { endpoint: access.endpoint, tunnelEndpoint: body.tunnelEndpoint },
+      { endpoint: access.endpoint, tunnelEndpoint: access.tunnelEndpoint },
       access.allowInsecure,
     );
     if (!c.env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
     const token = newNodeToken();
     const tokenEnc = await encryptSecret(c.env.MASTER_ENC_KEY, token, {
       keyId: c.env.MASTER_ENC_KEY_ID,
+      aad: 'nodes.token_enc',
     });
     const node = await deps.nodes.create({
       name: body.name,
@@ -483,13 +550,37 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       tunnelId: patch.tunnelId !== undefined ? patch.tunnelId : current.tunnelId,
       allowInsecure: patch.allowInsecure ?? current.allowInsecure,
     });
-    // §3.2：存量 http 节点不阻断——仅当本次「显式改 endpoint」或「切换接入方式」时校验；
+    // §3.2：存量 http 节点不阻断——仅当本次显式改入口 / 改隧道入口 / 改明文开关 / 切换接入方式时校验；
     // 改名 / 轮换 token / 仅改路由等请求完全不触发。
-    // 显式允许明文（IP 直连）时跳过 https 门禁。
-    if (patch.endpoint !== undefined || accessMode !== current.accessMode) {
+    if (
+      patch.endpoint !== undefined ||
+      patch.tunnelEndpoint !== undefined ||
+      patch.allowInsecure !== undefined ||
+      accessMode !== current.accessMode
+    ) {
+      assertProductionEndpointSafe(c.env, {
+        endpoint: patch.endpoint !== undefined || accessMode !== current.accessMode ? access.endpoint : undefined,
+        tunnelEndpoint:
+          patch.tunnelEndpoint !== undefined || accessMode !== current.accessMode
+            ? access.tunnelEndpoint
+            : undefined,
+      });
       assertProductionTls(
         c.env,
-        { endpoint: access.endpoint, tunnelEndpoint: patch.tunnelEndpoint },
+        {
+          endpoint:
+            patch.endpoint !== undefined ||
+            patch.allowInsecure !== undefined ||
+            accessMode !== current.accessMode
+              ? access.endpoint
+              : undefined,
+          tunnelEndpoint:
+            patch.tunnelEndpoint !== undefined ||
+            patch.allowInsecure !== undefined ||
+            accessMode !== current.accessMode
+              ? access.tunnelEndpoint
+              : undefined,
+        },
         access.allowInsecure,
       );
     }
@@ -530,6 +621,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       if (!c.env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
       tokenEnc = await encryptSecret(c.env.MASTER_ENC_KEY, patch.token, {
         keyId: c.env.MASTER_ENC_KEY_ID,
+        aad: 'nodes.token_enc',
       });
     }
     const { token: _token, ...safePatch } = patch;

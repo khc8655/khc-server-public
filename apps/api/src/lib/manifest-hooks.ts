@@ -3,12 +3,12 @@ import {
   appSecretValueSchema,
   listTemplateVars,
   renderTemplate,
+  renderUrlTemplate,
   TemplateRenderError,
   type AppManifestHookStepV2,
 } from '@khc/contracts';
 import type { AppDeps } from '../types';
 import { AppError } from './errors';
-import { timed } from './timing';
 
 const MAX_HOOK_RESPONSE_BYTES = 64 * 1024;
 const MAX_EXTRACT_BYTES = 4096;
@@ -180,7 +180,7 @@ export async function executeManifestHook(input: ExecuteHookInput): Promise<Exec
   };
   let renderedUrl: string;
   try {
-    renderedUrl = renderTemplate(hook.url, baseVars);
+    renderedUrl = renderUrlTemplate(hook.url, baseVars);
   } catch (err) {
     mapTemplateError(err);
   }
@@ -253,15 +253,13 @@ export async function executeManifestHook(input: ExecuteHookInput): Promise<Exec
 
   try {
     try {
-      response = await timed('ext', () =>
-        fetchImpl(renderedUrl, {
-          method: hook.method,
-          headers,
-          ...(serializedBody !== undefined ? { body: serializedBody } : {}),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(HOOK_TIMEOUT_MS),
-        }),
-      );
+      response = await fetchImpl(renderedUrl, {
+        method: hook.method,
+        headers,
+        ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(HOOK_TIMEOUT_MS),
+      });
     } catch {
       outcome = 'hook_failed';
       throw new AppError(502, 'hook_failed', `控制面步骤 ${stage} 请求失败`, undefined, {

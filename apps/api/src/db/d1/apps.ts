@@ -28,28 +28,52 @@ export class D1AppConfigRepo implements AppConfigRepo {
     private readonly enc?: { keyId?: string; previousKey?: string },
   ) {}
 
-  private async encryptConfig(config: Record<string, unknown>): Promise<string> {
-    if (!this.encKey) throw misconfigured('MASTER_ENC_KEY 未配置，无法保存应用配置');
-    return encryptSecret(this.encKey, JSON.stringify(config), { keyId: this.enc?.keyId });
+  private aad(nodeId: string, app: string): string {
+    return `app_configs.config_json|${nodeId}|${app}`;
   }
 
-  private async decryptConfig(raw: string): Promise<Record<string, unknown>> {
+  private async encryptConfig(
+    nodeId: string,
+    app: string,
+    config: Record<string, unknown>,
+  ): Promise<string> {
+    if (!this.encKey) throw misconfigured('MASTER_ENC_KEY 未配置，无法保存应用配置');
+    return encryptSecret(this.encKey, JSON.stringify(config), {
+      keyId: this.enc?.keyId,
+      aad: this.aad(nodeId, app),
+    });
+  }
+
+  private async decryptConfig(
+    nodeId: string,
+    app: string,
+    raw: string,
+  ): Promise<Record<string, unknown>> {
     if (!raw.startsWith('enc:')) {
-      return JSON.parse(raw) as Record<string, unknown>;
+      throw misconfigured('应用配置密文格式非法（拒绝未加密明文行）');
     }
     if (!this.encKey) throw misconfigured('MASTER_ENC_KEY 未配置，无法读取应用配置');
     const body = raw.startsWith(ENC_V1_PREFIX) ? raw.slice(ENC_V1_PREFIX.length) : raw;
     return JSON.parse(
-      await decryptSecret(this.encKey, body, { previousKey: this.enc?.previousKey }),
+      await decryptSecret(this.encKey, body, {
+        previousKey: this.enc?.previousKey,
+        aad: this.aad(nodeId, app),
+      }),
     ) as Record<string, unknown>;
   }
 
   private async decryptRow(row: AppConfigRow): Promise<AppConfigRow> {
-    return { ...row, config_json: JSON.stringify(await this.decryptConfig(row.config_json)) };
+    return {
+      ...row,
+      config_json: JSON.stringify(await this.decryptConfig(row.node_id, row.app, row.config_json)),
+    };
   }
 
   private async decryptRevision(row: RevisionRow): Promise<RevisionRow> {
-    return { ...row, config_json: JSON.stringify(await this.decryptConfig(row.config_json)) };
+    return {
+      ...row,
+      config_json: JSON.stringify(await this.decryptConfig(row.node_id, row.app, row.config_json)),
+    };
   }
 
   async listByNode(nodeId: string): Promise<AppConfigRecord[]> {
@@ -80,7 +104,9 @@ export class D1AppConfigRepo implements AppConfigRepo {
         .bind(pageSize, offset)
         .all<{ node_id: string; app: string; config_json: string }>();
       const page = result.results ?? [];
-      const configs = await Promise.all(page.map((row) => this.decryptConfig(row.config_json)));
+      const configs = await Promise.all(
+        page.map((row) => this.decryptConfig(row.node_id, row.app, row.config_json)),
+      );
       page.forEach((row, index) => {
         rows.push({ nodeId: row.node_id, app: row.app, config: configs[index]! });
       });
@@ -145,7 +171,7 @@ export class D1AppConfigRepo implements AppConfigRepo {
 
   async put(nodeId: string, app: string, input: PutAppConfigInput): Promise<AppConfigRecord> {
     const now = nowSec();
-    const configJson = await this.encryptConfig(input.config);
+    const configJson = await this.encryptConfig(nodeId, app, input.config);
     // 明文摘要只含模式与计数，供 GET /nodes 零解密派生；与 config 同一次写入落库。
     const summaryJson = JSON.stringify(summarizeAppConfig(app, input.config));
 
@@ -180,10 +206,10 @@ export class D1AppConfigRepo implements AppConfigRepo {
            updated_at = excluded.updated_at,
            summary_json = excluded.summary_json
          WHERE excluded.rev > app_configs.rev
-         RETURNING rev`,
+         RETURNING rev, applied_rev`,
       )
       .bind(nodeId, app, input.schemaVersion, configJson, rev, now, summaryJson)
-      .first<{ rev: number }>();
+      .first<{ rev: number; applied_rev: number | null }>();
 
     if (!upsert?.rev) {
       const current = await this.get(nodeId, app);
@@ -198,7 +224,7 @@ export class D1AppConfigRepo implements AppConfigRepo {
       config: input.config,
       secretsEnc: null,
       rev: upsert.rev,
-      appliedRev: null,
+      appliedRev: upsert.applied_rev ?? null,
       lastApplyError: null,
       updatedAt: now,
     };

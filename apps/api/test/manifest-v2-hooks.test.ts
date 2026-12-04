@@ -183,8 +183,10 @@ describe('应用清单 v2 控制面步骤与出站安全约束（V2）', () => {
       ctx.env,
     );
     expect(okRes.status).toBe(200);
-    expect(okRes.headers.get('Server-Timing')).toContain('ext;');
-    expect(receivedRequests[0]?.url).toBe('https://hub.example.com/nodes/hn_99?env=prod&node=测试 Hub');
+    expect(okRes.headers.get('Server-Timing')).toBeNull();
+    expect(receivedRequests[0]?.url).toBe(
+      'https://hub.example.com/nodes/hn_99?env=prod&node=%E6%B5%8B%E8%AF%95%20Hub',
+    );
     expect(receivedRequests[0]?.init?.redirect).toBe('manual');
     expect((receivedRequests[0]?.init?.headers as Record<string, string>).authorization).toBe(`Bearer ${SECRET_RAW}`);
     const hookAudits = ctx.audit.entries.filter((e) => e.action === 'app.hook');

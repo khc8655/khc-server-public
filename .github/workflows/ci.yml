@@ -13,13 +13,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   agent:
     name: Agent tests (Python)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - name: Compile
@@ -31,14 +34,14 @@ jobs:
     name: Typecheck / Test / Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       # 版本取自 package.json 的 packageManager（pnpm@9.15.0），这里不能再写 version，否则报 Multiple versions of pnpm specified
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -104,7 +107,7 @@ jobs:
       group: deploy-production
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # fail-closed：缺凭据时给出明确中文提示并阻断，不静默跳过、不部署到错误账号。
       - name: Check deploy credentials
@@ -126,8 +129,8 @@ jobs:
           fi
           echo "OK: 部署凭据已配置（Cloudflare token / account id / 发布私钥）"
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -154,28 +157,26 @@ jobs:
           : "${KHC_WORKERS_DEV_ORIGIN:?请在仓库 Secrets 配置 KHC_WORKERS_DEV_ORIGIN}"
           cp wrangler.toml wrangler.ci.toml
           python3 - <<'PY'
-          import os, re, sys
+          import json, os, re, sys
 
           path = 'wrangler.ci.toml'
           text = open(path, encoding='utf-8').read()
 
           def replace_line(pattern, value, label):
               global text
-              new, n = re.subn(pattern, value, text, count=1, flags=re.M)
+              new, n = re.subn(pattern, lambda _: value, text, count=1, flags=re.M)
               if n != 1:
                   sys.exit(f'ERROR: 未在 wrangler.toml 找到 {label} 行')
               text = new
 
           replace_line(r'^name = ".*"$',
-                       f'name = "{os.environ["KHC_WORKER_NAME"]}"', 'name')
+                       f'name = {json.dumps(os.environ["KHC_WORKER_NAME"])}', 'name')
           replace_line(r'^database_name = ".*"$',
-                       f'database_name = "{os.environ["KHC_D1_NAME"]}"', 'database_name')
+                       f'database_name = {json.dumps(os.environ["KHC_D1_NAME"])}', 'database_name')
           replace_line(r'^database_id = ".*"$',
-                       f'database_id = "{os.environ["KHC_D1_ID"]}"', 'database_id')
+                       f'database_id = {json.dumps(os.environ["KHC_D1_ID"])}', 'database_id')
           replace_line(r'^LIVE_ORIGINS = ".*"$',
-                       'LIVE_ORIGINS = "'
-                       + os.environ['KHC_PANEL_ORIGIN'] + ',' + os.environ['KHC_WORKERS_DEV_ORIGIN']
-                       + '"', 'LIVE_ORIGINS')
+                       f'LIVE_ORIGINS = {json.dumps(os.environ["KHC_PANEL_ORIGIN"] + "," + os.environ["KHC_WORKERS_DEV_ORIGIN"])}', 'LIVE_ORIGINS')
 
           open(path, 'w', encoding='utf-8').write(text)
           print('OK: wrangler.ci.toml 已用 Secrets 覆盖部署标识')
@@ -330,10 +331,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
         run: |
           # --tag 写入 Worker version metadata，运行时经 env.CF_VERSION_METADATA.tag 暴露为
           # /api/v1/version 的 commit（ADR-0013 L3）——线上能反查到具体提交。
-          SHA12="$(printf '%s' "${{ github.sha }}" | cut -c1-12)"
+          SHA12="$(printf '%s' "$GITHUB_SHA_VAL" | cut -c1-12)"
           PANEL="$(node -p "require('./package.json').version")"
           AGENT="$(python3 agent/khc_agent.py version | awk '{print $2}')"
           npx wrangler deploy --config wrangler.ci.toml --tag "$SHA12" --message "panel v${PANEL} / agent v${AGENT} (${SHA12})" \
@@ -358,11 +360,11 @@ jobs:
         env:
           PROD_ORIGIN: ${{ secrets.KHC_PANEL_ORIGIN }}
           WORKERS_DEV_ORIGIN: ${{ secrets.KHC_WORKERS_DEV_ORIGIN }}
+          WANT_SHA: ${{ steps.deploy.outputs.sha12 }}
+          WANT_WID: ${{ steps.deploy.outputs.version_id }}
         run: |
           set -uo pipefail
           URL="${PROD_ORIGIN}"
-          WANT_SHA="${{ steps.deploy.outputs.sha12 }}"
-          WANT_WID="${{ steps.deploy.outputs.version_id }}"
           HEALTH_CODE="$(curl -sS -o /tmp/prod-health.json -w '%{http_code}' --max-time 20 "$URL/api/v1/health" || echo 000)"
           VERSION_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$URL/api/v1/version" || echo 000)"
           if [ "$HEALTH_CODE" != "200" ] || [ "$VERSION_CODE" != "200" ] \
@@ -448,15 +450,13 @@ jobs:
       - name: Tag release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA12: ${{ steps.deploy.outputs.sha12 }}
+          WID: ${{ steps.deploy.outputs.version_id }}
         run: |
           set -euo pipefail
           PANEL="$(node -p "require('./package.json').version")"
           RELEASE_DATE="$(node -p "require('./package.json').khcRelease")"
           AGENT="$(python3 agent/khc_agent.py version | awk '{print $2}')"
-          # 取自 Deploy 输出（权威），不从边缘 curl —— 边缘回源有传播延迟，
-          # 2026-11-07 首次落地时标签就因此记到了上一个版本的 ID。
-          SHA12="${{ steps.deploy.outputs.sha12 }}"
-          WID="${{ steps.deploy.outputs.version_id }}"
 
           BASE="release-${RELEASE_DATE}"
           TAG="$BASE"

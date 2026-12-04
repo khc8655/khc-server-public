@@ -391,12 +391,10 @@ export function normalizeResultCards(schema: 1 | 2, rawCards: unknown): ResultCa
     const rec = asRecord(raw);
     if (!rec || typeof rec.title !== 'string' || typeof rec.value !== 'string') continue;
     let kind: ResultCardView['kind'] = 'text';
-    if (
-      rec.kind === 'url' ||
-      rec.kind === 'secret' ||
-      rec.kind === 'text' ||
-      rec.kind === 'command'
-    ) {
+    if (rec.kind === 'url') {
+      // 外链仅放行 http(s) 协议，非安全协议（javascript:/data:）降级为纯文本展示。
+      kind = /^https?:\/\//i.test(rec.value.trim()) ? 'url' : 'text';
+    } else if (rec.kind === 'secret' || rec.kind === 'text' || rec.kind === 'command') {
       kind = rec.kind;
     } else if (schema === 1 && /^https?:\/\//i.test(rec.value.trim())) {
       // v1 兼容，v1 下线时删除（ADR-0023 §决策 5）

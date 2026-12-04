@@ -11,7 +11,10 @@ export const MANIFEST_TEMPLATE_VAR_REGEX =
 const SINGLE_VAR_RE =
   /^(node\.(?:id|name)|instance|params\.[a-z][a-z0-9_]*|secret\.[a-z][a-z0-9_]*|facts\.[a-z][a-z0-9_]*)$/;
 
-export type TemplateRenderErrorCode = 'template_invalid_syntax' | 'template_missing_var';
+export type TemplateRenderErrorCode =
+  | 'template_invalid_syntax'
+  | 'template_missing_var'
+  | 'template_invalid_value';
 
 export class TemplateRenderError extends Error {
   readonly code: TemplateRenderErrorCode;
@@ -124,6 +127,60 @@ export function renderTemplate(text: string, vars: Record<string, unknown>): str
       );
     }
     out += String(val);
+    cursor = token.end;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
+const URL_CONTROL_RE = /[\x00-\x1f\x7f]/;
+const URL_PATH_FORBIDDEN_RE = /[/\\?#%]/;
+
+/**
+ * 渲染 URL 模板：强制对所有插值变量执行 `encodeURIComponent`，
+ * 路径段（首个 `?` 之前）额外拒绝 `.`、`..` 与 `/ \ ? # %`，防止路径穿越与查询串注入。
+ */
+export function renderUrlTemplate(text: string, vars: Record<string, unknown>): string {
+  const tokens = scanTemplateTokens(text);
+  if (tokens.length === 0) return text;
+
+  const queryStart = text.indexOf('?');
+  let out = '';
+  let cursor = 0;
+  for (const token of tokens) {
+    out += text.slice(cursor, token.start);
+    const val = lookupTemplateVar(vars, token.name);
+    if (val === undefined || val === null) {
+      throw new TemplateRenderError(
+        'template_missing_var',
+        `模板缺少变量：${token.name}`,
+        token.name,
+      );
+    }
+    if (typeof val === 'object') {
+      throw new TemplateRenderError(
+        'template_missing_var',
+        `模板变量值必须为标量：${token.name}`,
+        token.name,
+      );
+    }
+    const raw = String(val);
+    if (URL_CONTROL_RE.test(raw)) {
+      throw new TemplateRenderError(
+        'template_invalid_value',
+        `URL 模板变量含非法控制字符：${token.name}`,
+        token.name,
+      );
+    }
+    const inPath = queryStart === -1 || token.start < queryStart;
+    if (inPath && (raw === '.' || raw === '..' || URL_PATH_FORBIDDEN_RE.test(raw))) {
+      throw new TemplateRenderError(
+        'template_invalid_value',
+        `URL 路径变量含非法字符或路径穿越：${token.name}`,
+        token.name,
+      );
+    }
+    out += encodeURIComponent(raw);
     cursor = token.end;
   }
   out += text.slice(cursor);

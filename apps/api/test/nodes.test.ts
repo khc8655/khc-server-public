@@ -635,7 +635,7 @@ describe('§3.2 生产强制 TLS（路由层，ENVIRONMENT=production）', () =>
       const { ctx, headers, id } = await seedLegacyHttpNode();
       const res = await ctx.app.request(
         `/api/v1/nodes/${id}`,
-        { method: 'PATCH', headers, body: JSON.stringify({ endpoint: 'http://10.0.0.9:8880' }) },
+        { method: 'PATCH', headers, body: JSON.stringify({ endpoint: 'http://203.0.113.9:8880' }) },
         ctx.env,
       );
       expect(res.status).toBe(400);
@@ -647,12 +647,12 @@ describe('§3.2 生产强制 TLS（路由层，ENVIRONMENT=production）', () =>
       const { ctx, headers, id } = await seedLegacyHttpNode();
       const migrated = await ctx.app.request(
         `/api/v1/nodes/${id}`,
-        { method: 'PATCH', headers, body: JSON.stringify({ endpoint: 'https://10.0.0.5:8443' }) },
+        { method: 'PATCH', headers, body: JSON.stringify({ endpoint: 'https://203.0.113.5:8443' }) },
         ctx.env,
       );
       expect(migrated.status).toBe(200);
       const migratedBody = (await migrated.json()) as { node: { endpoint: string } };
-      expect(migratedBody.node.endpoint).toBe('https://10.0.0.5:8443');
+      expect(migratedBody.node.endpoint).toBe('https://203.0.113.5:8443');
 
       // 改 endpoint 的同时把 tunnelEndpoint 写成 http：仍被拒（避免明文隧道绕过）
       const withTunnel = await ctx.app.request(
@@ -661,8 +661,8 @@ describe('§3.2 生产强制 TLS（路由层，ENVIRONMENT=production）', () =>
           method: 'PATCH',
           headers,
           body: JSON.stringify({
-            endpoint: 'https://10.0.0.5:8443',
-            tunnelEndpoint: 'http://10.0.0.5:8881',
+            endpoint: 'https://203.0.113.5:8443',
+            tunnelEndpoint: 'http://203.0.113.5:8881',
           }),
         },
         ctx.env,
