@@ -230,6 +230,7 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     if (isManifestLifecycleAction(app, action, resolvedParams)) {
       prepared = await prepareManifestLifecycleAction({
         env: c.env,
+        origin: new URL(c.req.url).origin,
         deps,
         node,
         token,

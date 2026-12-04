@@ -1,17 +1,15 @@
 """app-catalog 适配器：应用清单（manifest）执行通道。
 
-契约（Worker 透传，应用定义由 Worker 从 D1 注入 ``params.manifest``）：
+契约（Worker 透传内置只读清单与 Ed25519 签名）：
 
 - ``POST /apps/app-catalog/manifest_install`` / ``manifest_upgrade`` / ``manifest_uninstall``
-  ``{"params": {"manifestId": "...", "manifest": {...}, "values": {...}}, "idempotencyKey": "..."}``（后台任务）。
+  ``{"params": {"manifestId": "...", "manifest": {...}, "manifestSignature": {...}, "values": {...}}, "idempotencyKey": "..."}``（后台任务）。
 - ``manifest_preflight`` / ``manifest_control`` / ``manifest_logs`` / ``manifest_installed``：同步动作。
-- ``recipe_install`` / ``recipe_uninstall`` / ``recipe_installed``：清单动作的别名（v1 清单仍使用这些名字）；
-  ``recipe_install`` / ``recipe_uninstall`` 不带 ``manifest`` 时返回 400 ``manifest_required``。
 
 安全边界：
-- 脚本正文只来自控制面下发的清单，节点侧校验 sha256 后降权执行；随包不再携带任何应用脚本；
-- 参数走 ``KHC_PARAM_*`` 环境变量，不拼接 shell 命令；
-- 结果文件 0600；secret 参数值不进任务日志。
+- 仅执行 schema=2 且经 Ed25519 发布签名校验通过的清单（`khc.release_verify.verify_app_manifest_signature`）；
+- 脚本写于 `/run/khc-agent/exec/` 隔离临时目录（属主 root，运行完即清理）；
+- 参数走 ``KHC_PARAM_*`` 环境变量，不拼接 shell 命令；结果仅由子进程 stdout `KHC_RESULT=` 返回。
 """
 
 from __future__ import annotations
@@ -30,21 +28,16 @@ from khc.app_manifests import (
     read_manifest_logs,
     run_manifest,
 )
-from khc.util import KhcError
 
 APP_NAME = "app-catalog"
 VERSION = "1.0.0"
-
-class ManifestRequired(KhcError):
-    status = 400
-    code = "manifest_required"
 
 
 class AppCatalog(Adapter):
     name = APP_NAME
     version = VERSION
     api = 1
-    description = "应用目录：执行控制面下发的应用清单（安装 / 升级 / 卸载 / 启停 / 日志）"
+    description = "应用目录：执行已签名的控制面内置应用清单（安装 / 升级 / 卸载 / 启停 / 日志）"
     requires_root = True
     capabilities = {
         "pkgInstall": True,
@@ -52,9 +45,6 @@ class AppCatalog(Adapter):
     }
     schema: dict[str, Any] = {}
     actions = {
-        "recipe_install": {"mode": "task", "write": True, "description": "安装应用清单（manifest_install 的别名）"},
-        "recipe_uninstall": {"mode": "task", "write": True, "description": "卸载应用清单（manifest_uninstall 的别名）"},
-        "recipe_installed": {"mode": "sync", "write": False, "description": "已安装应用清单（manifest_installed 的别名）"},
         "manifest_preflight": {"mode": "sync", "write": False, "description": "应用清单安装/升级/卸载预检"},
         "manifest_install": {"mode": "task", "write": True, "description": "安装应用清单（后台任务）"},
         "manifest_upgrade": {"mode": "task", "write": True, "description": "升级应用清单（后台任务）"},
@@ -75,9 +65,6 @@ class AppCatalog(Adapter):
             "installed": sorted(installed),
             "installedDetail": installed,
         }
-
-    def action_recipe_installed(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self.action_manifest_installed(ctx, body)
 
     @staticmethod
     def _manifest_id(params: Mapping[str, Any]) -> str:
@@ -104,22 +91,11 @@ class AppCatalog(Adapter):
             runtime_mode=self._opt_str(params, "runtimeMode"),
             runtime_user=self._opt_str(params, "runtimeUser"),
             runtime_password=self._opt_str(params, "runtimePassword"),
+            manifest_signature=params.get("manifestSignature"),
             hook_outputs=params.get("hookOutputs"),
             hook_facts=params.get("hookFacts"),
             hooks_skipped=bool(params.get("hooksSkipped", False)),
         )
-
-    def _run_alias(self, ctx: Ctx, body: Mapping[str, Any], action: str) -> dict[str, Any]:
-        params = action_params(body)
-        if "manifest" not in params:
-            raise ManifestRequired("缺少 manifest：应用只能通过控制面下发的清单安装或卸载", details={"field": "manifest"})
-        return self._run_manifest_action(ctx, params, action)
-
-    def action_recipe_install(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._run_alias(ctx, body, "install")
-
-    def action_recipe_uninstall(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
-        return self._run_alias(ctx, body, "uninstall")
 
     def action_manifest_preflight(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
         params = action_params(body)

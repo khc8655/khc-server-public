@@ -16,7 +16,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from khc import app_manifests as mod
+from khc import app_manifests as mod, release_verify
 from khc.adapters import Ctx, RunResult
 from khc.app_manifests import (
     AGENT_MANIFEST_FEATURES,
@@ -27,14 +27,29 @@ from khc.app_manifests import (
     manifest_installed,
     manifest_preflight,
     read_manifest_logs,
-    run_manifest,
+    run_manifest as _raw_run_manifest,
     to_manifest_v2,
     validate_manifest,
 )
 from khc.manifest_template import TemplateRenderError, list_template_vars, render_template
 from khc.state import agent_info
 
-from .support import FakeRunner, HttpHarness, TEST_TOKEN, make_kernel, make_paths, wait_task
+from .support import (
+    FakeRunner,
+    HttpHarness,
+    TEST_RELEASE_PUBKEY_B64,
+    TEST_TOKEN,
+    make_kernel,
+    make_paths,
+    sign_app_manifest,
+    wait_task,
+)
+
+
+def run_manifest(ctx, **kwargs):
+    if "manifest_signature" not in kwargs:
+        kwargs["manifest_signature"] = sign_app_manifest(kwargs["manifest_id"], kwargs["manifest"])
+    return _raw_run_manifest(ctx, **kwargs)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEMPLATE_VECTORS_PATH = os.path.join(
@@ -53,14 +68,17 @@ APP_USER = "khc-app-v2"
 
 
 _bus_patch = mock.patch.object(mod, "_user_bus_exists", return_value=True)
+_pubkey_patch = mock.patch.object(release_verify, "RELEASE_PUBKEY_B64", TEST_RELEASE_PUBKEY_B64)
 
 
 def setUpModule():
     # 单测机没有 /run/user/<uid>/bus：默认视为总线已就绪，免得每个用例等 15s。
     _bus_patch.start()
+    _pubkey_patch.start()
 
 
 def tearDownModule():
+    _pubkey_patch.stop()
     _bus_patch.stop()
 
 
@@ -71,12 +89,16 @@ class RecordingRunner:
         self.stderr = stderr
         self.calls: list[list[str]] = []
         self.envs: list[dict[str, str] | None] = []
+        self.script_texts: list[str] = []
         self.handler = None
 
     def __call__(self, cmd, *, timeout=None, input=None, env=None, cwd=None):
         argv = [str(part) for part in cmd]
         self.calls.append(argv)
         self.envs.append(dict(env) if env else None)
+        if argv and argv[-1].endswith(".sh") and os.path.isfile(argv[-1]):
+            with open(argv[-1], encoding="utf-8") as handle:
+                self.script_texts.append(handle.read())
         if self.handler is not None:
             res = self.handler(argv, env)
             if res is not None:
@@ -139,32 +161,19 @@ class TemplateEngineTests(unittest.TestCase):
 
 
 class ManifestV2ValidationTests(unittest.TestCase):
-    def test_v1_to_v2_normalization_is_pure_and_prefers_port_param(self) -> None:
+    def test_v1_manifest_without_schema2_is_rejected(self) -> None:
         raw = {
             "name": "Legacy Pub",
             "version": "1.0.0",
             "runtime": {"mode": "shared"},
-            "params": [
-                {"key": "port", "type": "integer", "default": 8080},
-                {"key": "public_url", "type": "string", "default": ""},
-                {"key": "api_key", "type": "string", "default": "", "secret": True},
-            ],
+            "params": [{"key": "port", "type": "integer", "default": 8080}],
             "scripts": {"install": INSTALL_OK, "uninstall": UNINSTALL_OK},
             "sha256": {"install": sha(INSTALL_OK), "uninstall": sha(UNINSTALL_OK)},
             "publish": {"port": 8080, "portParam": "port", "host": "127.0.0.1", "label": "UI"},
             "writes": ["~/cfg"],
         }
-        snapshot = json.dumps(raw, sort_keys=True)
-        v2 = to_manifest_v2(raw)
-        self.assertEqual(json.dumps(raw, sort_keys=True), snapshot)
-        self.assertEqual(v2["schema"], 2)
-        self.assertEqual(v2["runtime"]["mode"], "create")
-        self.assertEqual(
-            v2["endpoints"],
-            [{"id": "web", "label": "UI", "protocol": "http", "bind": "loopback", "publish": "caddy", "portParam": "port"}],
-        )
-        self.assertNotIn("port", v2["endpoints"][0])
-        self.assertEqual(v2["params"][1]["derive"], "endpoint:web.publicUrl")
+        with self.assertRaises(ManifestError):
+            to_manifest_v2(raw)
 
     def test_v2_enum_units_health_validation_rules(self) -> None:
         with self.assertRaises(ManifestError):
@@ -624,8 +633,8 @@ class InstallUpgradeHealthTests(unittest.TestCase):
         run_manifest(self._ctx(runner_fb), manifest=m_fallback, manifest_id="demo", action="upgrade")
         script_file = runner_fb.calls[-1][-1]
         self.assertTrue(os.path.basename(script_file) == "upgrade.sh")
-        with open(script_file, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), INSTALL_OK)
+        self.assertEqual(runner_fb.script_texts[-1], INSTALL_OK)
+        self.assertFalse(os.path.exists(script_file))
 
 
 class UnitsControlLogsAndStatusTests(unittest.TestCase):
@@ -763,14 +772,14 @@ class UnitsControlLogsAndStatusTests(unittest.TestCase):
         kernel = make_kernel(self.paths, runner=FakeRunner())
         info = agent_info(kernel)
         self.assertEqual(info["capabilities"]["appManifest"]["features"], list(AGENT_MANIFEST_FEATURES))
-        self.assertEqual(info["capabilities"]["appManifest"]["schemas"], [1, 2])
+        self.assertEqual(info["capabilities"]["appManifest"]["schemas"], [2])
 
         harness = HttpHarness(kernel, token=TEST_TOKEN)
         harness.start()
         try:
             code, state, _ = harness.request("GET", "/state")
             self.assertEqual(code, 200)
-            self.assertEqual(state["agent"]["capabilities"]["appManifest"]["schemas"], [1, 2])
+            self.assertEqual(state["agent"]["capabilities"]["appManifest"]["schemas"], [2])
 
             code, pre, _ = harness.request(
                 "POST",
@@ -799,6 +808,7 @@ class UnitsControlLogsAndStatusTests(unittest.TestCase):
                     "params": {
                         "manifestId": "demo",
                         "manifest": v2_manifest(),
+                        "manifestSignature": sign_app_manifest("demo", v2_manifest()),
                         "hookFacts": {"hub_node_id": "hn_42"},
                     },
                     "idempotencyKey": "v2-http-hookfacts",

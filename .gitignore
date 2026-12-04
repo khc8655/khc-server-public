@@ -50,6 +50,7 @@ backups/
 apps/web/public/agent/*.tar.gz
 apps/web/public/agent/*.sha256
 apps/web/public/agent/release-manifest.json
+apps/web/public/agent/app-manifests-signatures.json
 
 # python
 __pycache__/

@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from adapters.app_catalog import AppCatalog, ManifestRequired
-from khc import app_manifests as mod
+from adapters.app_catalog import AppCatalog
+from khc import app_manifests as mod, release_verify
 from khc.adapters import Ctx, RunResult
 from khc.app_manifests import (
     ManifestError,
@@ -20,7 +20,7 @@ from khc.app_manifests import (
     run_manifest,
 )
 
-from .support import make_paths
+from .support import TEST_RELEASE_PUBKEY_B64, make_paths, sign_app_manifest
 from .test_app_manifests import (
     APP_USER,
     CREDS,
@@ -54,6 +54,7 @@ class ValuesTestBase(unittest.TestCase):
             mock.patch.object(mod.pwd, "getpwnam", side_effect=lambda n: account(n)),
             mock.patch.object(mod.grp, "getgrall", return_value=[]),
             mock.patch.object(mod, "_user_bus_exists", return_value=True),
+            mock.patch.object(release_verify, "RELEASE_PUBKEY_B64", TEST_RELEASE_PUBKEY_B64),
         ]
         for item in patches:
             item.start()
@@ -63,11 +64,13 @@ class ValuesTestBase(unittest.TestCase):
         return Ctx(self.paths, command_runner=runner, log=self.logs.append)
 
     def run_m(self, runner, action, *, values=None, spec=None, **kwargs):
+        chosen_spec = spec if spec is not None else manifest(params=params_spec())
         options = {
-            "manifest": spec if spec is not None else manifest(params=params_spec()),
+            "manifest": chosen_spec,
             "manifest_id": "test-app",
             "action": action,
             "values": values,
+            "manifest_signature": sign_app_manifest("test-app", chosen_spec),
         }
         if action == "install":
             options.update(CREDS)
@@ -115,7 +118,7 @@ class RecordedValuesTests(ValuesTestBase):
                 {"key": "port", "type": "integer", "default": 3425},
                 {"key": "public_url", "type": "string", "default": "", "derive": "endpoint:web.publicUrl"},
             ],
-            publish={"label": "Web", "portParam": "port"},
+            endpoints=[{"id": "web", "label": "Web", "protocol": "http", "portParam": "port", "bind": "loopback", "publish": "caddy"}],
         )
         self.run_m(RecordingRunner(stdout="KHC_RESULT={}\n"), "install", values={"public_url": "https://a.example"}, spec=spec)
         self.assertEqual(self.record()[1]["values"]["public_url"], "https://a.example")
@@ -229,7 +232,7 @@ class UninstallAndPreflightTests(ValuesTestBase):
         self.install({"tag": "T1", "port": 4000})
         spec = manifest(
             params=params_spec(),
-            publish={"label": "Web", "portParam": "port"},
+            endpoints=[{"id": "web", "label": "Web", "protocol": "http", "portParam": "port", "bind": "loopback", "publish": "caddy"}],
         )
         res = manifest_preflight(
             self.ctx(RecordingRunner()),
@@ -261,9 +264,14 @@ class LogMaskingTests(ValuesTestBase):
 
         ctx = Ctx(self.paths, log=self.logs.append)
         ctx._streaming_runner = streaming
+        spec = manifest(params=params_spec())
         run_manifest(
-            ctx, manifest=manifest(params=params_spec()), manifest_id="test-app",
-            action="upgrade", values={},
+            ctx,
+            manifest=spec,
+            manifest_id="test-app",
+            action="upgrade",
+            values={},
+            manifest_signature=sign_app_manifest("test-app", spec),
         )
         joined = "\n".join(self.logs)
         self.assertNotIn(SECRET, joined)
@@ -330,15 +338,14 @@ class UserBusTests(ValuesTestBase):
         self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/990/bus")
 
 
-class RecipeAliasTests(unittest.TestCase):
-    def test_recipe_actions_without_manifest_return_400_manifest_required(self):
-        tmp = tempfile.mkdtemp(prefix="khc-alias-")
-        ctx = Ctx(make_paths(tmp), command_runner=RecordingRunner(), log=lambda _: None)
-        for name in ("action_recipe_install", "action_recipe_uninstall"):
-            with self.assertRaises(ManifestRequired) as caught:
-                getattr(AppCatalog(), name)(ctx, {"params": {"recipeId": "demo-echo", "values": {}}})
-            self.assertEqual(caught.exception.status, 400)
-            self.assertEqual(caught.exception.code, "manifest_required")
+class RecipeAliasRemovedTests(unittest.TestCase):
+    def test_legacy_recipe_actions_removed_from_catalog(self):
+        catalog = AppCatalog()
+        self.assertNotIn("recipe_install", catalog.actions)
+        self.assertNotIn("recipe_uninstall", catalog.actions)
+        self.assertNotIn("recipe_installed", catalog.actions)
+        self.assertFalse(hasattr(catalog, "action_recipe_install"))
+        self.assertFalse(hasattr(catalog, "action_recipe_uninstall"))
 
     def test_status_has_no_recipes_key(self):
         tmp = tempfile.mkdtemp(prefix="khc-alias-")

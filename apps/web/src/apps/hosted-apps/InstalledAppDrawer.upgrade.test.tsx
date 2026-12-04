@@ -210,7 +210,7 @@ function stubUpgradeNode(opts: {
       if (url.endsWith('/manifest_uninstall') && opts.uninstallHttpError) {
         return json({ error: opts.uninstallHttpError }, 400);
       }
-      if (url.endsWith('/recipe_uninstall') || url.endsWith('/manifest_uninstall')) {
+      if (url.endsWith('/manifest_uninstall')) {
         return json({ ok: true, taskId: 'task-un-1' });
       }
       if (url.includes('/tasks/task-un-1')) {
@@ -379,33 +379,17 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).queryByRole('button', { name: '补填后重试升级' })).toBeNull();
   });
 
-  it('v1 清单（D1 schema 1）+ 记录 schema 2：徽标 v1、卸载发 recipe_uninstall、无启停与升级按钮', async () => {
-    const v1Manifest = {
-      id: 'demo-v1',
-      enabled: true,
-      createdAt: 1,
-      updatedAt: 2,
-      manifest: {
-        name: 'demo-v1',
-        version: '0.1.0',
-        runtime: { mode: 'create', user: 'khc-app-demo', linger: true },
-        params: [{ key: 'web_port', type: 'integer', default: 3430 }],
-        scripts: { install: '#!/bin/sh\n', uninstall: '#!/bin/sh\n' },
-        sha256: { install: '0'.repeat(64), uninstall: '0'.repeat(64) },
-        publish: { label: 'Web', host: '127.0.0.1', portParam: 'web_port', port: 3430 },
-        writes: [],
-      },
-    };
+  it('旧安装记录（schema 1）且清单已不在目录中：徽标 v1、卸载发 manifest_uninstall、无启停与升级按钮', async () => {
     const calls: Call[] = [];
     stubUpgradeNode({
       calls,
-      manifests: [v1Manifest],
+      manifests: [],
       installedDetail: {
         'demo-v1/demo-v1': {
           manifestId: 'demo-v1',
           instance: 'demo-v1',
           version: '0.1.0',
-          schema: 2,
+          schema: 1,
           source: 'manifest',
           units: [{ name: 'demo-v1.service', scope: 'user', active: true, state: 'active' }],
         },
@@ -425,8 +409,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     await userEvent.type(within(drawer).getByLabelText('输入 demo-v1 确认卸载'), 'demo-v1');
     const btns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(btns[btns.length - 1]!);
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/recipe_uninstall'))).toBe(true));
-    expect(calls.some((c) => c.url.endsWith('/manifest_uninstall'))).toBe(false);
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/manifest_uninstall'))).toBe(true));
   });
 
   it('清单已被删除时退回记录里的 schema；单元 failed 显示 failed 与 danger 色调', async () => {

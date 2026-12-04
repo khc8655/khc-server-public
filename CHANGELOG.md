@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.51.0] - 2026-12-04
+### Security
+- 应用清单只读化与签名闭环：下线控制面在线增删改及 v1 兼容，改为仓库 `apps/manifests/` 只读适配并由 CI Ed25519 签名（`khc-app-manifest-v1`），Agent `0.15.0` 强验签后执行。
+- 隔离执行目录与清单加固：脚本及 `.env` 改写入 `/run/khc-agent/exec/`（`0700 root:root`），结果仅读 `stdout` `KHC_RESULT=`；`magpie`/`sing-box` 锁定版本与 `sha256sum -c`。
+
 ## [0.50.1] - 2026-12-04
 ### Security
 - Agent `0.14.0` 内核加固：强制 `Connection: close` 与 TLS 1.2+，修非 ASCII 签名 500、远程自检头绕过与写盘符号链接逃逸；落盘剥离私钥，下载仅限 HTTPS，卸载移除 `pkill -f`。

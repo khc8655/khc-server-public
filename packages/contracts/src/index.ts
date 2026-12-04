@@ -1682,29 +1682,12 @@ export type CfDnsRecordCreateForZoneRequest = z.infer<
 >;
 
 // ---------------------------------------------------------------------------
-// R1：应用清单（脚本正文存 D1，安装时由 Worker 随请求下发）
+// R1：应用清单（只读仓库内置 schema=2 清单，随 Worker 构建并附 Ed25519 签名下发）
 // ---------------------------------------------------------------------------
-
-/** 脚本正文与哈希成对；哈希是脚本内容的 sha256，节点侧落盘前复核。 */
-export const appManifestScriptsSchema = z
-  .object({
-    install: z.string().min(1).max(64 * 1024),
-    uninstall: z.string().min(1).max(64 * 1024),
-  })
-  .strict();
-export type AppManifestScripts = z.infer<typeof appManifestScriptsSchema>;
-
-export const appManifestSha256Schema = z
-  .object({
-    install: agentSha256Schema,
-    uninstall: agentSha256Schema,
-  })
-  .strict();
-export type AppManifestSha256 = z.infer<typeof appManifestSha256Schema>;
 
 /**
  * 运行身份，安装时二选一：
- * - root：脚本以 root 执行（不签名，靠审计兜底，主人 2026-11-16 定案）；
+ * - root：脚本以 root 执行；
  * - create：安装时按填写的用户名/密码建应用账号，脚本以该用户执行。
  * 旧值 shared 按 create 读入，绝不升级成 root。
  * manifest 里的 mode 只是安装表单的默认选项；manifest 不存密码。
@@ -1714,80 +1697,6 @@ export const appRuntimeModeSchema = z.preprocess(
   z.enum(['root', 'create']),
 );
 export type AppRuntimeMode = 'root' | 'create';
-
-export const appManifestRuntimeSchema = z
-  .object({
-    mode: appRuntimeModeSchema.default('create'),
-    user: z
-      .string()
-      .trim()
-      .min(1)
-      .max(32)
-      .regex(/^[a-z][a-z0-9_-]*$/, '运行用户必须是小写字母开头的 POSIX 用户名')
-      .optional(),
-    linger: z.boolean().default(true),
-  })
-  .strict();
-export type AppManifestRuntime = z.infer<typeof appManifestRuntimeSchema>;
-
-export const appManifestParamSchema = z
-  .object({
-    key: z
-      .string()
-      .trim()
-      .min(1)
-      .max(32)
-      .regex(/^[a-z][a-z0-9_]*$/, '参数名必须是小写字母开头'),
-    type: z.enum(['string', 'integer', 'boolean']),
-    label: z.string().trim().min(1).max(64).optional(),
-    default: z.union([z.string(), z.number(), z.boolean()]).optional(),
-    min: z.number().int().optional(),
-    max: z.number().int().optional(),
-    maxLength: z.number().int().positive().optional(),
-    pattern: z.string().max(256).optional(),
-    secret: z.boolean().optional(),
-  })
-  .strict();
-export type AppManifestParam = z.infer<typeof appManifestParamSchema>;
-
-/**
- * 应用「可发布」声明：告诉面板这个应用在本机哪条端口上提供 HTTP 服务，
- * 以便安装完成后一键发布（Caddy 站点，上游指向本机这条端口）。
- *
- * - `portParam`：端口来自哪个安装参数（用户装的时候可能改过），优先用它；
- * - `port`：没写 `portParam` 或拿不到参数值时用这个默认端口。
- */
-export const appManifestPublishSchema = z
-  .object({
-    label: z.string().trim().min(1).max(64).optional(),
-    host: z.string().trim().min(1).max(64).default('127.0.0.1'),
-    portParam: z
-      .string()
-      .trim()
-      .regex(/^[a-z][a-z0-9_]*$/, '参数名必须是小写字母开头')
-      .optional(),
-    port: z.number().int().min(1).max(65535).optional(),
-  })
-  .strict()
-  .refine((value) => Boolean(value.portParam) || Boolean(value.port), {
-    message: 'publish 需要 portParam 或 port 之一',
-  });
-export type AppManifestPublish = z.infer<typeof appManifestPublishSchema>;
-
-/** 应用定义本体。未知字段一律拒绝，避免悄悄把可执行内容塞进库。 */
-export const appManifestDefinitionSchema = z
-  .object({
-    name: z.string().trim().min(1).max(64),
-    version: z.string().trim().min(1).max(32),
-    runtime: appManifestRuntimeSchema,
-    params: z.array(appManifestParamSchema).max(32).default([]),
-    scripts: appManifestScriptsSchema,
-    sha256: appManifestSha256Schema,
-    writes: z.array(z.string().min(1).max(256)).max(32).default([]),
-    publish: appManifestPublishSchema.optional(),
-  })
-  .strict();
-export type AppManifestDefinition = z.infer<typeof appManifestDefinitionSchema>;
 
 export const MANIFEST_V2_MIN_AGENT = '0.8.0';
 
@@ -1806,15 +1715,12 @@ export const appManifestSecretsResponseSchema = z.object({
 });
 export type AppManifestSecretsResponse = z.infer<typeof appManifestSecretsResponseSchema>;
 
-export const appManifestAnyDefinitionSchema = z.union([
-  appManifestDefinitionSchema,
-  appManifestDefinitionV2Schema,
-]);
-export type AppManifestAnyDefinition = z.infer<typeof appManifestAnyDefinitionSchema>;
+export const appManifestAnyDefinitionSchema = appManifestDefinitionV2Schema;
+export type AppManifestAnyDefinition = z.infer<typeof appManifestDefinitionV2Schema>;
 
 export const appManifestSchema = z.object({
   id: z.string().min(1),
-  manifest: appManifestAnyDefinitionSchema.optional(),
+  manifest: appManifestDefinitionV2Schema.optional(),
   invalid: z.boolean().optional(),
   error: z.string().optional(),
   enabled: z.boolean(),
@@ -1823,42 +1729,14 @@ export const appManifestSchema = z.object({
 });
 export type AppManifest = z.infer<typeof appManifestSchema>;
 
-/** 写入请求：id 由前端给出（小写 slug），便于以后在面板里编辑同一条。 */
-export const createAppManifestRequestSchema = z
-  .object({
-    id: z
-      .string()
-      .trim()
-      .min(1)
-      .max(48)
-      .regex(/^[a-z][a-z0-9-]*$/, '应用 id 必须是小写字母开头的 slug'),
-    manifest: appManifestAnyDefinitionSchema,
-    enabled: z.boolean().default(true),
-  })
-  .strict();
-export type CreateAppManifestRequest = z.infer<typeof createAppManifestRequestSchema>;
-
-export const updateAppManifestRequestSchema = z
-  .object({
-    manifest: appManifestAnyDefinitionSchema,
-    enabled: z.boolean().optional(),
-  })
-  .strict();
-export type UpdateAppManifestRequest = z.infer<typeof updateAppManifestRequestSchema>;
-
-export const appManifestResponseSchema = z.object({
-  appManifest: appManifestSchema,
-  warnings: z.array(z.string()).optional(),
-});
-export type AppManifestResponse = z.infer<typeof appManifestResponseSchema>;
 export const appManifestListResponseSchema = z.object({
   appManifests: z.array(appManifestSchema),
 });
 export type AppManifestListResponse = z.infer<typeof appManifestListResponseSchema>;
 
 /**
- * 安装动作的请求参数：只允许带 manifestId，由 Worker 从 D1 读出正文后注入
- * params.manifest。浏览器直接传 manifest 正文会被拒绝（见 routes/apps.ts）。
+ * 安装动作的请求参数：只允许带 manifestId，由 Worker 从只读目录取出正文与签名后注入
+ * params.manifest / params.manifestSignature。浏览器直接传 manifest 正文会被拒绝。
  */
 export const manifestActionParamsSchema = z
   .object({

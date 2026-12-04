@@ -5,9 +5,9 @@
     "bin/magpie-0.1.4265",
     ".config/khc-magpie-default.web.key",
     ".config/systemd/user/khc-magpie-default.service",
-    ".local/data/",
-    ".local/state/",
-    ".local/cache/"
+    ".local/khc-magpie-default/data/",
+    ".local/khc-magpie-default/state/",
+    ".local/khc-magpie-default/cache/"
   ],
   "appHome": ["config/web.key"],
   "root": [],

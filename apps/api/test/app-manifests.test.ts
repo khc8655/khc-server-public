@@ -1,179 +1,135 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resetRateLimitForTests } from '../src/lib/rate-limit';
+import { BuiltinAppManifestRepo } from '../src/lib/builtin-app-manifests';
 import { authHeaders, loginAsAdmin, makeTestContext } from './helpers/context';
 
 const INSTALL = '#!/usr/bin/env bash\necho KHC_RESULT={}\n';
 const UNINSTALL = '#!/usr/bin/env bash\necho removed\n';
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
-function definition(overrides: Record<string, unknown> = {}): import('@khc/contracts').AppManifestDefinition {
+function v2Definition(overrides: Record<string, unknown> = {}): import('@khc/contracts').AppManifestAnyDefinition {
   return {
+    schema: 2,
     name: '测试应用',
     version: '0.1.0',
-    runtime: { mode: 'root', linger: true },
+    runtime: { mode: 'create', user: 'khc-app-test', linger: true },
     params: [{ key: 'port', type: 'integer', default: 3425 }],
     scripts: { install: INSTALL, uninstall: UNINSTALL },
     sha256: { install: sha(INSTALL), uninstall: sha(UNINSTALL) },
     writes: ['~/.local/share/khc-apps/test'],
     ...overrides,
-  };
-}
-
-async function create(ctx: ReturnType<typeof makeTestContext>, cookie: string, body: unknown) {
-  return ctx.app.request(
-    '/api/v1/app-manifests',
-    {
-      method: 'POST',
-      headers: authHeaders(cookie),
-      body: JSON.stringify(body),
-    },
-    ctx.env,
-  );
+  } as import('@khc/contracts').AppManifestAnyDefinition;
 }
 
 beforeEach(() => resetRateLimitForTests());
 
-describe('全局应用清单 /app-manifests（R1 架子）', () => {
-  it('未登录不能读写', async () => {
+describe('全局应用清单只读目录 /app-manifests（R1 / B3）', () => {
+  it('未登录不能读取目录或凭据状态', async () => {
     const ctx = makeTestContext();
-    const res = await ctx.app.request('/api/v1/app-manifests', {}, ctx.env);
-    expect(res.status).toBe(401);
+    expect((await ctx.app.request('/api/v1/app-manifests', {}, ctx.env)).status).toBe(401);
+    expect((await ctx.app.request('/api/v1/app-manifests/demo/secrets', {}, ctx.env)).status).toBe(401);
   });
 
-  it('新增后列出来，字段与写入一致', async () => {
+  it('BuiltinAppManifestRepo 从仓库索引加载 schema=2 清单且返回防御性拷贝', async () => {
+    const repo = new BuiltinAppManifestRepo();
+    const list = await repo.list();
+    expect(list.length).toBeGreaterThan(0);
+    for (const item of list) {
+      expect(item.invalid).toBeUndefined();
+      expect(item.manifest?.schema).toBe(2);
+    }
+    const first = list[0]!;
+    first.manifest!.writes.push('/tmp/mutated');
+    const reread = await repo.get(first.id);
+    expect(reread?.manifest?.writes).not.toContain('/tmp/mutated');
+    expect(await repo.get('not-found-app')).toBeNull();
+  });
+
+  it('GET /app-manifests 与 GET /app-manifests/:id/secrets 正常返回（value 绝不回显）', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const res = await create(ctx, cookie, {
-      id: 'test-app',
-      manifest: definition(),
+    await ctx.appManifests.create({
+      id: 'sec-demo',
+      enabled: true,
+      manifest: v2Definition({ secrets: [{ name: 'api_key', label: 'API Key', hint: '只写凭据' }] }),
     });
-    expect(res.status).toBe(201);
-    const created = (await res.json()) as {
-      appManifest: { id: string; manifest: { version: string }; enabled: boolean };
-    };
-    expect(created.appManifest.id).toBe('test-app');
-    expect(created.appManifest.enabled).toBe(true);
+    await ctx.settings.put('app.sec-demo.api_key', {
+      value: 'super-secret-value',
+      allowHosts: ['api.example.com'],
+    });
 
-    const list = await ctx.app.request(
+    const listRes = await ctx.app.request(
       '/api/v1/app-manifests',
       { headers: authHeaders(cookie) },
       ctx.env,
     );
-    expect(list.status).toBe(200);
-    const body = (await list.json()) as { appManifests: Array<{ id: string }> };
-    expect(body.appManifests.map((item) => item.id)).toContain('test-app');
-  });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { appManifests: Array<{ id: string }> };
+    expect(listBody.appManifests.map((item) => item.id)).toContain('sec-demo');
 
-  it('列表是纯读取：空库返回空数组，不会补任何内置记录（去打包回归）', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const created: string[] = [];
-    const updated: string[] = [];
-    const origCreate = ctx.appManifests.create.bind(ctx.appManifests);
-    const origUpdate = ctx.appManifests.update.bind(ctx.appManifests);
-    ctx.appManifests.create = async (input) => {
-      created.push(input.id);
-      return origCreate(input);
-    };
-    ctx.appManifests.update = async (id, patch) => {
-      updated.push(id);
-      return origUpdate(id, patch);
-    };
-    for (let i = 0; i < 2; i += 1) {
-      const res = await ctx.app.request(
-        '/api/v1/app-manifests',
-        { headers: authHeaders(cookie) },
-        ctx.env,
-      );
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as { appManifests: unknown[] }).appManifests).toEqual([]);
-    }
-    expect(created).toEqual([]);
-    expect(updated).toEqual([]);
-  });
-
-  it('脚本正文与 sha256 不一致时拒绝写入，不落库', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const bad = definition({ sha256: { install: '0'.repeat(64), uninstall: sha(UNINSTALL) } });
-    const res = await create(ctx, cookie, { id: 'bad-hash', manifest: bad });
-    expect(res.status).toBe(400);
-    expect((await res.json() as { error: { message: string } }).error.message).toContain('sha256');
-    expect(await ctx.appManifests.get('bad-hash')).toBeNull();
-  });
-
-  it('未知字段被 .strict() 拒绝', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const res = await create(ctx, cookie, {
-      id: 'extra-field',
-      manifest: definition({ unexpected: 'shell-injection' }),
+    const secRes = await ctx.app.request(
+      '/api/v1/app-manifests/sec-demo/secrets',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(secRes.status).toBe(200);
+    const secText = await secRes.text();
+    expect(secText).not.toContain('super-secret-value');
+    expect(JSON.parse(secText)).toMatchObject({
+      secrets: [
+        {
+          name: 'api_key',
+          label: 'API Key',
+          configured: true,
+          allowHosts: ['api.example.com'],
+        },
+      ],
     });
-    expect(res.status).toBe(400);
-    expect(await ctx.appManifests.get('extra-field')).toBeNull();
+    expect(
+      (
+        await ctx.app.request(
+          '/api/v1/app-manifests/missing-id/secrets',
+          { headers: authHeaders(cookie) },
+          ctx.env,
+        )
+      ).status,
+    ).toBe(404);
   });
 
-  it('超长脚本被拒绝', async () => {
+  it('已下线在线写入口：POST / PUT / DELETE /app-manifests 一律返回 404', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const long = 'x'.repeat(64 * 1024 + 1);
-    const bad = definition({
-      scripts: { install: long, uninstall: UNINSTALL },
-      sha256: { install: sha(long), uninstall: sha(UNINSTALL) },
-    });
-    const res = await create(ctx, cookie, { id: 'too-long', manifest: bad });
-    expect(res.status).toBe(400);
-  });
+    await ctx.appManifests.create({ id: 'test-app', enabled: true, manifest: v2Definition() });
 
-  it('更新时审计记录新旧脚本哈希', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    await create(ctx, cookie, { id: 'audit-app', manifest: definition() });
-    const nextInstall = `${INSTALL}echo updated\n`;
-    const next = definition({
-      scripts: { install: nextInstall, uninstall: UNINSTALL },
-      sha256: { install: sha(nextInstall), uninstall: sha(UNINSTALL) },
-    });
-    const res = await ctx.app.request(
-      '/api/v1/app-manifests/audit-app',
+    const postRes = await ctx.app.request(
+      '/api/v1/app-manifests',
       {
-        method: 'PUT',
+        method: 'POST',
         headers: authHeaders(cookie),
-        body: JSON.stringify({ manifest: next }),
+        body: JSON.stringify({ id: 'new-app', manifest: v2Definition() }),
       },
       ctx.env,
     );
-    expect(res.status).toBe(200);
-    const update = ctx.audit.entries.find((entry) => entry.action === 'appManifest.update');
-    expect(update?.detail).toMatchObject({
-      id: 'audit-app',
-      oldInstallSha256: sha(INSTALL),
-      newInstallSha256: sha(nextInstall),
-    });
-  });
+    expect(postRes.status).toBe(404);
 
-  it('新增与删除都写审计', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    await create(ctx, cookie, { id: 'del-app', manifest: definition() });
-    const del = await ctx.app.request(
-      '/api/v1/app-manifests/del-app',
+    const putRes = await ctx.app.request(
+      '/api/v1/app-manifests/test-app',
+      {
+        method: 'PUT',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({ manifest: v2Definition() }),
+      },
+      ctx.env,
+    );
+    expect(putRes.status).toBe(404);
+
+    const delRes = await ctx.app.request(
+      '/api/v1/app-manifests/test-app',
       { method: 'DELETE', headers: authHeaders(cookie) },
       ctx.env,
     );
-    expect(del.status).toBe(200);
-    const actions = ctx.audit.entries.map((entry) => entry.action);
-    expect(actions).toContain('appManifest.create');
-    expect(actions).toContain('appManifest.delete');
-    expect(await ctx.appManifests.get('del-app')).toBeNull();
-  });
-
-  it('重复 id 返回 409', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const payload = { id: 'dup', manifest: definition() };
-    expect((await create(ctx, cookie, payload)).status).toBe(201);
-    expect((await create(ctx, cookie, payload)).status).toBe(409);
+    expect(delRes.status).toBe(404);
+    expect(ctx.audit.entries.some((e) => e.action.startsWith('appManifest.'))).toBe(false);
   });
 });

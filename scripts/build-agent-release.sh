@@ -97,7 +97,15 @@ PY
     --sha256 "$SHA" --out "$MANIFEST" \
     "${CARRY_ARGS[@]+"${CARRY_ARGS[@]}"}"
   stage_if_tracked "$MANIFEST"
-  echo "==> 签名清单 ${MANIFEST} 已生成（随 assets 部署生效，无需 wrangler secret）"
+
+  APP_SIGS="$DEST_DIR/app-manifests-signatures.json"
+  node "$SCRIPT_DIR/scripts/sign-app-manifests.mjs" \
+    --key "$SIGN_KEY_FILE" \
+    --index "$SCRIPT_DIR/apps/manifests/index.json" \
+    --out "$APP_SIGS"
+  stage_if_tracked "$APP_SIGS"
+
+  echo "==> 签名清单 ${MANIFEST} 与内置应用签名 ${APP_SIGS} 已生成（随 assets 部署生效）"
   echo "==> 清单内公钥须与 AGENT_RELEASE_PUBKEY secret 一致（换钥时同步）"
   echo "==> 部署后在面板 GET /api/v1/agent/releases 核对版本与 sha 前缀"
   PUBKEY="$(node --input-type=module -e \

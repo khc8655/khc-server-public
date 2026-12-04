@@ -8,7 +8,9 @@
 #   4. 订阅链接经 KHC_RESULT 保存到节点记录，可在面板「查看访问凭据」随时取回
 #   5. 配合 systemd user unit 实现启动 / 停止 / 重启 / 查看日志 / 更新 / 卸载
 set -euo pipefail
+umask 077
 
+PINNED_VER="1.14.7"
 ENABLE_TUIC="${KHC_PARAM_ENABLE_TUIC:-1}"
 TUIC_PORT="${KHC_PARAM_TUIC_PORT:-24443}"
 ENABLE_HY2="${KHC_PARAM_ENABLE_HY2:-1}"
@@ -18,12 +20,14 @@ UUID_PARAM="${KHC_PARAM_UUID:-}"
 SERVER_HOST="${KHC_PARAM_SERVER_HOST:-}"
 SNI="${KHC_PARAM_SNI:-www.bing.com}"
 NODE_TAG="${KHC_PARAM_NODE_TAG:-}"
-VER_PARAM="${KHC_PARAM_VERSION:-}"
 DOWNLOAD_MIRROR="${KHC_PARAM_DOWNLOAD_MIRROR:-}"
 HTTP_PROXY_URL="${KHC_PARAM_HTTP_PROXY:-}"
 
 APP_HOME="${KHC_APP_HOME:?缺少 KHC_APP_HOME}"
 INSTANCE="${KHC_INSTANCE:-default}"
+case "$INSTANCE" in
+  *$'\n'*|*$'\r'*) echo "INSTANCE 不允许包含换行符" >&2; exit 1 ;;
+esac
 UNIT_NAME="khc-sing-box-${INSTANCE}.service"
 
 USER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
@@ -76,8 +80,8 @@ if [ -n "$UUID_PARAM" ] && { [ "${#UUID_PARAM}" -lt 8 ] || [ "${#UUID_PARAM}" -g
   exit 1
 fi
 
-if [ -n "$DOWNLOAD_MIRROR" ] && [[ ! "$DOWNLOAD_MIRROR" =~ ^https?://[^[:space:]]+$ ]]; then
-  echo "download_mirror 必须是 http:// 或 https:// 开头的地址" >&2
+if [ -n "$DOWNLOAD_MIRROR" ] && [[ ! "$DOWNLOAD_MIRROR" =~ ^https://[^[:space:]]+$ ]]; then
+  echo "download_mirror 必须是 https:// 开头的地址" >&2
   exit 1
 fi
 if [ -n "$HTTP_PROXY_URL" ] && [[ ! "$HTTP_PROXY_URL" =~ ^(https?|socks4a?|socks5h?)://[^[:space:]]+$ ]]; then
@@ -86,45 +90,27 @@ if [ -n "$HTTP_PROXY_URL" ] && [[ ! "$HTTP_PROXY_URL" =~ ^(https?|socks4a?|socks
 fi
 
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=amd64 ;;
-  aarch64|arm64) ARCH=arm64 ;;
+  x86_64|amd64)
+    ARCH=amd64
+    EXPECTED_SHA256="f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a"
+    ;;
+  aarch64|arm64)
+    ARCH=arm64
+    EXPECTED_SHA256="281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a"
+    ;;
   *) echo "不支持的 CPU 架构: $(uname -m)" >&2; exit 1 ;;
 esac
 
 mkdir -p "$BIN_DIR" "$CONF_DIR" "$UNIT_DIR"
+chmod 0755 "$BIN_DIR"
 chmod 0700 "$CONF_DIR"
 
 CURL_PROXY_ARGS=()
 [ -n "$HTTP_PROXY_URL" ] && CURL_PROXY_ARGS=(--proxy "$HTTP_PROXY_URL")
 
-# ---- 2. 下载或更新官方 SagerNet/sing-box 二进制 ----
-VER_TRIMMED="${VER_PARAM//[[:space:]]/}"
-FALLBACK_VER="1.14.4"
-if [ ! -x "$BIN" ] || [ -n "$VER_TRIMMED" ] || [ "${KHC_ACTION:-install}" = "upgrade" ]; then
-  if [ -z "$VER_TRIMMED" ] || [ "$VER_TRIMMED" = "latest" ]; then
-    echo "KHC_PROGRESS=8 解析 sing-box 最新正式版本..."
-    LATEST_URL="https://github.com/SagerNet/sing-box/releases/latest"
-    if [ -n "$DOWNLOAD_MIRROR" ] && [[ "$DOWNLOAD_MIRROR" != *.tar.gz ]]; then
-      LATEST_URL="${DOWNLOAD_MIRROR%/}/${LATEST_URL}"
-    fi
-    RESOLVED_URL=""
-    if command -v curl >/dev/null 2>&1; then
-      RESOLVED_URL="$(curl -fsSL --connect-timeout 10 --max-time 20 "${CURL_PROXY_ARGS[@]}" -o /dev/null -w '%{url_effective}' "$LATEST_URL" 2>/dev/null || true)"
-    fi
-    if [[ "$RESOLVED_URL" =~ /releases/tag/v?([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._-]*) ]]; then
-      TARGET_VER="${BASH_REMATCH[1]}"
-    else
-      TARGET_VER="$FALLBACK_VER"
-      echo "未能获取最新版本号，回退使用 ${TARGET_VER}"
-    fi
-  else
-    TARGET_VER="${VER_TRIMMED#[vV]}"
-    if [[ ! "$TARGET_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._-]{0,32}$ ]]; then
-      echo "version 格式非法：${VER_PARAM}" >&2
-      exit 1
-    fi
-  fi
-
+# ---- 2. 下载或更新官方 SagerNet/sing-box 二进制（锁定版本 + SHA256 强校验）----
+TARGET_VER="$PINNED_VER"
+if [ ! -x "$BIN" ] || [ "${KHC_ACTION:-install}" = "upgrade" ]; then
   TAR_URL="https://github.com/SagerNet/sing-box/releases/download/v${TARGET_VER}/sing-box-${TARGET_VER}-linux-${ARCH}.tar.gz"
   DOWNLOAD_URL="$TAR_URL"
   if [ -n "$DOWNLOAD_MIRROR" ]; then
@@ -234,7 +220,19 @@ if [ ! -x "$BIN" ] || [ -n "$VER_TRIMMED" ] || [ "${KHC_ACTION:-install}" = "upg
   fi
 
   [ -s "$TMP" ] || dl_fail "下载到的是空文件"
-  echo "KHC_PROGRESS=80 解压并安装 sing-box..."
+  echo "KHC_PROGRESS=78 校验下载包 SHA256..."
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP" | sha256sum -c - >/dev/null || dl_fail "SHA256 校验失败（期望 ${EXPECTED_SHA256}）"
+  else
+    python3 - "$EXPECTED_SHA256" "$TMP" <<'PY' || dl_fail "SHA256 校验失败（期望 ${EXPECTED_SHA256}）"
+import hashlib, sys
+want, p = sys.argv[1], sys.argv[2]
+with open(p, "rb") as fh:
+    got = hashlib.sha256(fh.read()).hexdigest()
+sys.exit(0 if got == want else 1)
+PY
+  fi
+  echo "KHC_PROGRESS=80 校验通过，解压并安装 sing-box..."
   tar -xzf "$TMP" -C "$EXT_DIR"
   NEW_BIN="$(find "$EXT_DIR" -type f -name 'sing-box' | head -n 1 || true)"
   if [ -z "$NEW_BIN" ] || [ ! -s "$NEW_BIN" ]; then
@@ -393,6 +391,13 @@ if ! "$BIN" check -c "$CONF_FILE"; then
 fi
 
 # ---- 7. 写入 systemd user unit 并启动 ----
+for _pair in "BIN:$BIN" "CONF_FILE:$CONF_FILE"; do
+  _k="${_pair%%:*}"
+  _v="${_pair#*:}"
+  case "$_v" in
+    *$'\n'*|*$'\r'*) echo "路径 ${_k} 不允许包含换行符" >&2; exit 1 ;;
+  esac
+done
 echo "KHC_PROGRESS=90 启动 systemd 服务..."
 cat > "$UNIT" <<EOF
 [Unit]

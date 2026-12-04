@@ -176,7 +176,7 @@ describe('设置页：账号与域名管理分离（S1）', () => {
 
   it('旧 ?tab=catalog 兼容落到「应用管理」', async () => {
     await renderSettings('/settings?tab=catalog');
-    expect(await screen.findByText('应用定义存在控制面')).toBeTruthy();
+    expect(await screen.findByText('内置只读应用清单')).toBeTruthy();
   });
 
   it('添加凭据抽屉含服务商栏位，提交后进入编辑态可取消勾选 Zone', async () => {

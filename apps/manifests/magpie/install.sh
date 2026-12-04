@@ -9,10 +9,10 @@
 #   KHC_APP_HOME     应用可写根目录（属主 = 运行用户）
 #   KHC_INSTANCE     实例名
 #   KHC_PARAM_*      安装表单里填的参数
-#   KHC_RESULT_FILE  也可把结果写这里
 set -euo pipefail
+umask 077
 
-VER_PARAM="${KHC_PARAM_VERSION:-}"
+PINNED_VER="0.1.5606"
 PORT="${KHC_PARAM_PORT:-3425}"
 WEB_PORT="${KHC_PARAM_WEB_PORT:-3430}"
 PUBLIC_URL="${KHC_PARAM_PUBLIC_URL:-}"
@@ -22,50 +22,60 @@ HTTP_PROXY_URL="${KHC_PARAM_HTTP_PROXY:-}"
 
 APP_HOME="${KHC_APP_HOME:?缺少 KHC_APP_HOME}"
 INSTANCE="${KHC_INSTANCE:-default}"
+
+for _pair in \
+  "INSTANCE:$INSTANCE" \
+  "PORT:$PORT" \
+  "WEB_PORT:$WEB_PORT" \
+  "PUBLIC_URL:$PUBLIC_URL" \
+  "WEB_KEY:$WEB_KEY"; do
+  _k="${_pair%%:*}"
+  _v="${_pair#*:}"
+  case "$_v" in
+    *$'\n'*|*$'\r'*) echo "参数 ${_k} 不允许包含换行符" >&2; exit 1 ;;
+  esac
+done
+
 UNIT_NAME="khc-magpie-${INSTANCE}.service"
 # systemd user manager 只在 $HOME/.config/systemd/user 找 unit（路径由 user@.service
 # 启动时固定），所以 unit 必须写进真实家目录；执行器 create 模式已把家目录
-# 建在 /var/lib/khc-apps/home/<user>。其余文件也统一放家目录下，便于卸载清理。
+# 建在 /var/lib/khc-apps/home/<user>。其余文件也统一放受控子目录下，便于安全卸载清理。
 USER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
 [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ] || USER_HOME="$APP_HOME"
 BIN_DIR="$USER_HOME/bin"
 CONF_DIR="$USER_HOME/.config"
 UNIT_DIR="$CONF_DIR/systemd/user"
-STATE_DIR="$USER_HOME/.local"
+STATE_DIR="$USER_HOME/.local/khc-magpie-${INSTANCE}"
 KEY_FILE="$CONF_DIR/khc-magpie-${INSTANCE}.web.key"
 BIN="$BIN_DIR/magpie"
 UNIT="$UNIT_DIR/$UNIT_NAME"
 
 mkdir -p "$BIN_DIR" "$CONF_DIR" "$UNIT_DIR" "$STATE_DIR/data" "$STATE_DIR/state" "$STATE_DIR/cache"
+chmod 0755 "$BIN_DIR"
 # 兼容：若之前装在 KHC_APP_HOME 下，把登录 key 迁过来，保持登录链接不变
 if [ ! -s "$KEY_FILE" ] && [ -s "$APP_HOME/config/web.key" ]; then
-  cp "$APP_HOME/config/web.key" "$KEY_FILE"
+  install -m 0600 "$APP_HOME/config/web.key" "$KEY_FILE"
 fi
 
-# ---- 1. 下载二进制（默认拉取 latest，也可填 version 锁定；不用官方 install.sh 避免自更新）----
+# ---- 1. 下载二进制（锁定上游发布版本 + 强制 SHA256 校验；仅允许 HTTPS 镜像）----
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=amd64 ;;
-  aarch64|arm64) ARCH=arm64 ;;
+  x86_64|amd64)
+    ARCH=amd64
+    EXPECTED_SHA256="1966fbd1301b9d76ba9ec227ec99d921b5de2e99b0266f365206d99a165d5d57"
+    ;;
+  aarch64|arm64)
+    ARCH=arm64
+    EXPECTED_SHA256="75705820393ea092ee93ab15942d9739cce424524bd1bdf1ccafed8e444fc50c"
+    ;;
   *) echo "不支持的 CPU 架构: $(uname -m)" >&2; exit 1 ;;
 esac
 
-VER_TRIMMED="${VER_PARAM//[[:space:]]/}"
-if [ -z "$VER_TRIMMED" ] || [ "$VER_TRIMMED" = "latest" ]; then
-  VER_LABEL="latest"
-  URL="https://github.com/yetone/magpie-releases/releases/latest/download/magpie-cli-linux-${ARCH}"
-else
-  VER_CLEAN="${VER_TRIMMED#[vV]}"
-  if [[ ! "$VER_CLEAN" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$ ]]; then
-    echo "version 格式非法：${VER_PARAM}" >&2
-    exit 1
-  fi
-  VER_LABEL="$VER_CLEAN"
-  URL="https://github.com/yetone/magpie-releases/releases/download/v${VER_CLEAN}/magpie-cli-linux-${ARCH}"
-fi
+VER_LABEL="$PINNED_VER"
+URL="https://github.com/yetone/magpie-releases/releases/download/v${PINNED_VER}/magpie-cli-linux-${ARCH}"
 DOWNLOAD_URL="$URL"
 if [ -n "$DOWNLOAD_MIRROR" ]; then
-  if [[ ! "$DOWNLOAD_MIRROR" =~ ^https?://[^[:space:]]+$ ]]; then
-    echo "download_mirror 必须是 http:// 或 https:// 开头的地址" >&2
+  if [[ ! "$DOWNLOAD_MIRROR" =~ ^https://[^[:space:]]+$ ]]; then
+    echo "download_mirror 必须是 https:// 开头的地址" >&2
     exit 1
   fi
   if [[ "$DOWNLOAD_MIRROR" == */magpie-cli-linux-${ARCH} ]]; then
@@ -81,8 +91,16 @@ if [ -n "$HTTP_PROXY_URL" ]; then
   fi
 fi
 
-# 首次安装缺二进制、指定了 version、或点「更新 / 重装」（KHC_ACTION=upgrade）时重新下载
-if [ ! -x "$BIN" ] || [ -n "$VER_TRIMMED" ] || [ "${KHC_ACTION:-install}" = "upgrade" ]; then
+# 首次安装缺二进制、版本不匹配或点「更新 / 重装」（KHC_ACTION=upgrade）时重新下载
+CUR_SHA256=""
+if [ -x "$BIN" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    CUR_SHA256="$(sha256sum "$BIN" | awk '{print $1}')"
+  else
+    CUR_SHA256="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$BIN" 2>/dev/null || true)"
+  fi
+fi
+if [ ! -x "$BIN" ] || [ "$CUR_SHA256" != "$EXPECTED_SHA256" ] || [ "${KHC_ACTION:-install}" = "upgrade" ]; then
   TMP="$(mktemp "${TMPDIR:-/tmp}/khc-magpie.XXXXXX")"
   ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/khc-magpie-err.XXXXXX")"
   WATCHER_PID=""
@@ -205,7 +223,19 @@ if [ ! -x "$BIN" ] || [ -n "$VER_TRIMMED" ] || [ "${KHC_ACTION:-install}" = "upg
   fi
 
   [ -s "$TMP" ] || dl_fail "下载到的是空文件"
-  echo "KHC_PROGRESS=85 下载完成，安装二进制..."
+  echo "KHC_PROGRESS=83 校验下载包 SHA256..."
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP" | sha256sum -c - >/dev/null || dl_fail "SHA256 校验失败（期望 ${EXPECTED_SHA256}）"
+  else
+    python3 - "$EXPECTED_SHA256" "$TMP" <<'PY' || dl_fail "SHA256 校验失败（期望 ${EXPECTED_SHA256}）"
+import hashlib, sys
+want, p = sys.argv[1], sys.argv[2]
+with open(p, "rb") as fh:
+    got = hashlib.sha256(fh.read()).hexdigest()
+sys.exit(0 if got == want else 1)
+PY
+  fi
+  echo "KHC_PROGRESS=85 校验通过，安装二进制..."
   install -m 0755 "$TMP" "$BIN"
   rm -f "$BIN_DIR"/magpie-* 2>/dev/null || true
   cleanup_dl

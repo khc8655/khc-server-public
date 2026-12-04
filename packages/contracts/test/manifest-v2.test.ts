@@ -7,7 +7,6 @@ import {
   TemplateRenderError,
   agentSelfSchema,
   appManifestAnyDefinitionSchema,
-  appManifestDefinitionSchema,
   appManifestDefinitionV2Schema,
   appSecretKey,
   appSecretValueSchema,
@@ -26,8 +25,6 @@ const SHA_C = 'c'.repeat(64);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VECTORS_PATH = path.resolve(HERE, '../test-vectors/manifest-template.json');
 const MAGPIE_PATH = path.resolve(HERE, '../../../apps/manifests/magpie/manifest.json');
-/** v1 清单样本（仓内应用已转 v2，v1 归一化用固定样本守住） */
-const V1_SAMPLE_PATH = path.resolve(HERE, 'fixtures/v1-sample.json');
 
 interface TemplateVector {
   template: string;
@@ -693,46 +690,24 @@ describe('manifest-v2: 模板引擎与共享测试向量', () => {
   });
 });
 
-describe('manifest-v2: v1 → v2 归一化与能力推导', () => {
-  it('v1 样本清单归一化后通过 v2 schema，不修改入参，快照匹配 endpoints 与 derive', () => {
-    const rawJson = JSON.parse(fs.readFileSync(V1_SAMPLE_PATH, 'utf8')) as { manifest: unknown };
-    const parsedV1 = appManifestDefinitionSchema.parse(rawJson.manifest);
-    const frozenInput = deepFreeze(structuredClone(parsedV1));
+describe('manifest-v2: schema=2 归一化与能力推导', () => {
+  it('拒绝无 schema=2 的旧版清单，并对 schema=2 返回深拷贝而不修改入参', () => {
+    const v1Like = {
+      name: 'Legacy V1',
+      version: '1.0.0',
+      runtime: { mode: 'root', linger: true },
+      params: [{ key: 'port', type: 'integer', default: 8080 }],
+      scripts: { install: 'i', uninstall: 'u' },
+      sha256: { install: SHA_A, uninstall: SHA_B },
+      writes: [],
+    };
+    expect(appManifestAnyDefinitionSchema.safeParse(v1Like).success).toBe(false);
+    expect(() => toManifestV2(v1Like as unknown as AppManifestDefinitionV2Input)).toThrow();
 
-    const v2 = toManifestV2(frozenInput);
+    const v2 = toManifestV2(deepFreeze(minimalV2()));
     expect(appManifestDefinitionV2Schema.safeParse(v2).success).toBe(true);
     expect(v2.schema).toBe(2);
-    expect(v2.endpoints).toEqual([
-      {
-        id: 'web',
-        label: 'Web 管理页',
-        protocol: 'http',
-        portParam: 'web_port',
-        bind: 'loopback',
-        publish: 'caddy',
-      },
-    ]);
-    const publicUrlParam = v2.params.find((p) => p.key === 'public_url');
-    expect(publicUrlParam?.derive).toBe('endpoint:web.publicUrl');
 
-    // v1 publish 非 loopback host 且无 portParam 时映射为 bind: any 与 port
-    const customV1 = {
-      ...parsedV1,
-      publish: { label: 'UI', host: '0.0.0.0', port: 9090 },
-    };
-    const customV2 = toManifestV2(customV1);
-    expect(customV2.endpoints).toEqual([
-      {
-        id: 'web',
-        label: 'UI',
-        protocol: 'http',
-        port: 9090,
-        bind: 'any',
-        publish: 'caddy',
-      },
-    ]);
-
-    // v2 输入原样返回深拷贝
     const copyV2 = toManifestV2(v2);
     expect(copyV2).toEqual(v2);
     expect(copyV2).not.toBe(v2);

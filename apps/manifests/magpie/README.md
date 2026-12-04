@@ -1,18 +1,17 @@
 # magpie 适配脚本（第一份应用定义）
 
-> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：`docs/hosted-apps.md`、PR #58
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：`docs/hosted-apps.md`、PR #58
 
 ## 这是什么
 
-一份可直接导入面板「应用管理」的 v2 应用定义（`manifest.json`，含 `units`、`health`、`endpoints`、`cards` 结果）。装完**不需要登录 VM**：脚本自动下载校验二进制、生成 Web 登录 key、写 systemd user unit、启动，并把**带 key 的登录链接回传到面板**，点一下就进 Web UI。
+随仓库内置并由 CI Ed25519 签名的 v2 应用定义（`manifest.json`，含 `units`、`health`、`endpoints`、`cards` 结果）。装完**不需要登录 VM**：脚本自动下载并校验固定版本的官方二进制、生成 Web 登录 key（`umask 077`）、写 systemd user unit、启动，并把**带 key 的登录链接回传到面板**，点一下就进 Web UI。
 
-Caddy 反代由主人在面板里「发布本机端口」自行发布，脚本不碰 Caddy。
+Caddy 反代由主人在面板里「安装并发布应用」自行发布，脚本不碰 Caddy。
 
-## 怎么导入
+## 怎么安装
 
-1. 面板 → 设置 → **应用管理** → [导入应用]，粘贴 / 上传 `manifest.json`，或填它的 raw https 地址；也可用 `node scripts/publish-app-manifest.mjs --base <面板地址> magpie --yes`。
-2. 确认差异后保存。
-3. 节点 → **应用目录** → 选 magpie → 安装：
+1. 清单随仓库 `apps/manifests/index.json` 打包并在 CI 生成签名后发布生效（「设置 → 应用管理」提供只读查看）。
+2. 节点 → **应用** → **安装并发布应用** → 选 magpie → 安装：
    - 运行身份选「**新建应用用户**」，用户名填 `khc-app-magpie`（或自定义），密码任意（仅用于建立系统账号，不用于 Web 登录）。
    - 参数：`port`（网关，默认 3425）、`web_port`（Web 管理页，默认 3430）。
    - `public_url`：填 Caddy 发布后的对外地址，例如 `https://magpie.example.com`。填了之后回传的登录链接直接是这个域名；留空则回传 `http://127.0.0.1:3430/?k=...`。
@@ -24,7 +23,7 @@ Caddy 反代由主人在面板里「发布本机端口」自行发布，脚本�
 - 网关与 Web 页**都只绑 `127.0.0.1`**（脚本里写死 `MAGPIE_ADDR=127.0.0.1:<port>` 和 `serve --web=127.0.0.1:<web_port>`），不暴露公网。
 - Web 页用 `MAGPIE_WEB_KEY` 保护：无 key 返回 401，带 key 303 跳转并种下长期 cookie（官方说 400 天）。
 - **登录链接里的 `?k=` 就是凭据**。如果通过 Caddy 发到公网，建议 Caddy 侧自己做访问控制，或至少不要外链传播该 URL。
-- 默认从 GitHub Releases 拉取官方 `latest` CLI 二进制（**不跑官方 `install.sh`**，不启用自更新），也可通过 `version` 参数锁定指定版本。
+- 脚本锁定发布版本号 `v0.1.5606` 并强制校验对应架构（amd64/arm64）官方 SHA256（**不跑官方 `install.sh`**，不启用自更新，不使用 `/releases/latest` 动态探测）。
 
 ## 参数
 
@@ -50,7 +49,7 @@ Caddy 反代由主人在面板里「发布本机端口」自行发布，脚本�
 
 ## 卸载
 
-节点应用页点「卸载」：停 unit、删 unit 与二进制，**保留登录 key**，重装后链接不变。系统账号不随卸载删除（避免遗留文件属主变孤儿），需要时运维手工清理。
+节点应用详情抽屉点「卸载」：停并删除 unit、二进制、登录 key 及 `.local/khc-magpie-<instance>` 状态/数据目录；`~/.local/share` 其它应用目录保留。系统账号不随卸载删除（避免遗留文件属主变孤儿），需要时运维手工清理。
 
 ## 真机验证（2026-11-15，oracle-x86-2）
 

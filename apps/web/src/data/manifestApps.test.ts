@@ -15,20 +15,21 @@ import {
   unitStatusView,
 } from './manifestApps';
 
-const validV1Manifest: AppManifest = {
-  id: 'demo-v1',
+const validV2WithEndpointManifest: AppManifest = {
+  id: 'demo-endpoint',
   enabled: true,
   createdAt: 1,
   updatedAt: 2,
   manifest: {
-    name: 'Demo V1',
+    schema: 2,
+    name: 'Demo Endpoint',
     version: '1.0.0',
     runtime: { mode: 'create', user: 'khc-app-demo', linger: true },
     params: [{ key: 'web_port', type: 'integer', default: 3000 }],
     scripts: { install: '#!/bin/sh\n', uninstall: '#!/bin/sh\n' },
     sha256: { install: '0'.repeat(64), uninstall: '0'.repeat(64) },
     writes: [],
-    publish: { label: 'Web', host: '127.0.0.1', portParam: 'web_port', port: 3000 },
+    endpoints: [{ id: 'web', label: 'Web', protocol: 'http', bind: 'loopback', portParam: 'web_port', publish: 'caddy' }],
   },
 };
 
@@ -87,14 +88,14 @@ function makeState(
 }
 
 describe('manifestApps 纯函数单测（V4）', () => {
-  it('toAppView：v1 归一化为 v2、计算 dynamicScript 与 requiredFeatures，坏清单不调用 toManifestV2', () => {
-    const v1 = toAppView(validV1Manifest);
-    expect(v1.schema).toBe(1);
-    expect(v1.invalid).toBe(false);
-    expect(v1.dynamicScript).toBe(false);
-    expect(v1.def.endpoints?.[0]?.id).toBe('web');
-    expect(installActionForSchema(v1.schema)).toBe('recipe_install');
-    expect(uninstallActionForSchema(v1.schema)).toBe('recipe_uninstall');
+  it('toAppView：解析 schema=2 清单、计算 dynamicScript 与 requiredFeatures，坏清单不调用 toManifestV2', () => {
+    const epView = toAppView(validV2WithEndpointManifest);
+    expect(epView.schema).toBe(2);
+    expect(epView.invalid).toBe(false);
+    expect(epView.dynamicScript).toBe(false);
+    expect(epView.def.endpoints?.[0]?.id).toBe('web');
+    expect(installActionForSchema(epView.schema)).toBe('manifest_install');
+    expect(uninstallActionForSchema(epView.schema)).toBe('manifest_uninstall');
 
     const v2 = toAppView(validV2Manifest);
     expect(v2.schema).toBe(2);
@@ -198,11 +199,11 @@ describe('manifestApps 纯函数单测（V4）', () => {
 
   it('canUpgrade 与 missingNodeFeatures：按契约能力推导判定', () => {
     const v2View = toAppView(validV2Manifest);
-    const v1View = toAppView(validV1Manifest);
+    const epView = toAppView(validV2WithEndpointManifest);
     const oldState = makeState({}, { schemas: [1], features: [] });
     const fullState = makeState({}, { schemas: [1, 2], features: ['schema2', 'upgrade', 'units', 'health.http', 'params.enum'] });
 
-    expect(missingNodeFeatures(v1View, oldState)).toEqual([]);
+    expect(missingNodeFeatures(epView, oldState)).toEqual(['schema2']);
     expect(missingNodeFeatures(v2View, oldState)).toEqual(v2View.requiredFeatures);
     expect(missingNodeFeatures(v2View, fullState)).toEqual([]);
 
@@ -218,10 +219,9 @@ describe('manifestApps 纯函数单测（V4）', () => {
     expect(canUpgrade(v2View, entry, fullState)).toBe(true);
     expect(canUpgrade(v2View, { ...entry, version: '2.0.0' }, fullState)).toBe(false);
     expect(canUpgrade(v2View, entry, oldState)).toBe(false);
-    expect(canUpgrade(v1View, { ...entry, schema: 1 }, fullState)).toBe(false);
   });
 
-  it('normalizeResultCards：v2 按 kind/primary 渲染，v1 仅将 http(s):// 值转为 url', () => {
+  it('normalizeResultCards：仅按明确 kind/primary 渲染，不隐式将文本升为外链', () => {
     const v2Cards = normalizeResultCards(2, [
       { title: '打开', value: 'https://a.example.com', kind: 'url', primary: true, copy: true },
       { title: '密钥', value: 'sec-123', kind: 'secret' },
@@ -235,12 +235,12 @@ describe('manifestApps 纯函数单测（V4）', () => {
       { title: '说明', value: 'ok', kind: 'text', primary: false, copy: false },
     ]);
 
-    const v1Cards = normalizeResultCards(1, [
+    const untypedCards = normalizeResultCards(1, [
       { title: 'Web 登录', value: 'https://legacy.example.com/?k=1', copy: true },
       { title: '监听', value: '127.0.0.1:3430' },
     ]);
-    expect(v1Cards[0]?.kind).toBe('url');
-    expect(v1Cards[1]?.kind).toBe('text');
+    expect(untypedCards[0]?.kind).toBe('text');
+    expect(untypedCards[1]?.kind).toBe('text');
   });
 
   it('manifestErrorView：覆盖 §3.1 全部错误码映射', () => {
@@ -395,10 +395,8 @@ describe('manifestApps 纯函数单测（V4）', () => {
     });
   });
 
-  it('effectiveSchema：有清单取清单 schema，无清单退回安装记录', () => {
-    const v1View = toAppView(validV1Manifest);
+  it('effectiveSchema：有清单取清单 schema=2，无清单退回安装记录', () => {
     const v2View = toAppView(validV2Manifest);
-    expect(effectiveSchema(v1View, { schema: 2 })).toBe(1);
     expect(effectiveSchema(v2View, { schema: 1 })).toBe(2);
     expect(effectiveSchema(undefined, { schema: 2 })).toBe(2);
     expect(effectiveSchema(undefined, { schema: 1 })).toBe(1);

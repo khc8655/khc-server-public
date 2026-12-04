@@ -49,6 +49,7 @@ const magpie = {
   createdAt: 1,
   updatedAt: 2,
   manifest: {
+    schema: 2,
     name: 'magpie',
     version: '0.1.4265',
     runtime: { mode: 'create', user: 'khc-app-magpie', linger: true },
@@ -62,11 +63,11 @@ const magpie = {
         min: 1024,
         max: 65535,
       },
-      { key: 'public_url', type: 'string', label: 'Caddy 发布后的对外地址（可选）', default: '' },
+      { key: 'public_url', type: 'string', label: 'Caddy 发布后的对外地址（可选）', default: '', derive: 'endpoint:web.publicUrl' },
     ],
     scripts: { install: '#!/bin/sh\n', uninstall: '#!/bin/sh\n' },
     sha256: { install: '0'.repeat(64), uninstall: '0'.repeat(64) },
-    publish: { label: 'Web 管理页', host: '127.0.0.1', portParam: 'web_port', port: 3430 },
+    endpoints: [{ id: 'web', label: 'Web 管理页', protocol: 'http', bind: 'loopback', portParam: 'web_port', publish: 'caddy' }],
     writes: [],
   },
 };
@@ -80,7 +81,7 @@ function stubApi() {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/v1/app-manifests') return json({ appManifests: [magpie] });
-      if (url === '/api/v1/nodes/hub-1/apps/app-catalog/recipe_install') {
+      if (url === '/api/v1/nodes/hub-1/apps/app-catalog/manifest_install') {
         return json({ ok: true, accepted: true, taskId: 'task-9', result: { taskId: 'task-9' } });
       }
       if (url === '/api/v1/nodes/hub-1/tasks/task-9') {

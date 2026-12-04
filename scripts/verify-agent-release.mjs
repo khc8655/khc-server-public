@@ -27,11 +27,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { verifyAppManifestSignature } from './lib/agent-manifest.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const AGENT_DIR = path.join(REPO_ROOT, 'agent');
 const PKG_DIR = path.join(REPO_ROOT, 'apps/web/public/agent');
 const MANIFEST_FILE = path.join(PKG_DIR, 'release-manifest.json');
+const APP_SIGNATURES_FILE = path.join(PKG_DIR, 'app-manifests-signatures.json');
+const APP_MANIFESTS_INDEX = path.join(REPO_ROOT, 'apps/manifests/index.json');
 
 export const VERSION_RE = /^[ \t]*VERSION[ \t]*=[ \t]*["']([^"']+)["']/m;
 /** 视为"运行代码变更、必须 bump 版本"的 agent 路径（tests 与纯文档不算） */
@@ -387,7 +390,8 @@ if (isMain() && (hasFlag('repo') || process.argv.length <= 2)) {
       problems.push(`仓库内 Agent 包与 VERSION 漂移：`, ...repoProblems);
     } else {
       console.log(`OK: khc-agent-${repoVersion}.tar.gz 与仓库 VERSION 一致 (sha256 ${sha256File(archive).slice(0, 12)}…)`);
-      const manifestProblems = checkCommittedManifest(MANIFEST_FILE, readBuiltinPubkey(), archive);
+      const repoPubkey = arg('pubkey') ?? readBuiltinPubkey();
+      const manifestProblems = checkCommittedManifest(MANIFEST_FILE, repoPubkey, archive);
       if (manifestProblems.length > 0) {
         problems.push(`随部署发布的签名清单无效/与当前包不一致：`, ...manifestProblems);
       } else {
@@ -398,6 +402,26 @@ if (isMain() && (hasFlag('repo') || process.argv.length <= 2)) {
         problems.push(`包内 Agent 源码与仓库 agent/ 漂移：`, ...sourceProblems);
       } else {
         console.log(`OK: 包内 Agent 源码与仓库 agent/ 一致`);
+      }
+      if (fs.existsSync(APP_SIGNATURES_FILE) && fs.existsSync(APP_MANIFESTS_INDEX)) {
+        try {
+          const bundle = JSON.parse(fs.readFileSync(APP_SIGNATURES_FILE, 'utf8'));
+          const entries = JSON.parse(fs.readFileSync(APP_MANIFESTS_INDEX, 'utf8'));
+          const missingOrBad = [];
+          for (const entry of entries) {
+            const sig = bundle?.signatures?.[entry.id];
+            if (!verifyAppManifestSignature(sig, repoPubkey, entry.id, entry.manifest)) {
+              missingOrBad.push(entry.id);
+            }
+          }
+          if (missingOrBad.length > 0) {
+            problems.push(`app-manifests-signatures.json 验签失败或缺失条目：${missingOrBad.join(', ')}`);
+          } else {
+            console.log(`OK: app-manifests-signatures.json 签名有效（${entries.length} 份）`);
+          }
+        } catch (err) {
+          problems.push(`读取 app-manifests-signatures.json 失败：${err.message}`);
+        }
       }
     }
   }

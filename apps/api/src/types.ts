@@ -39,6 +39,8 @@ export interface Env {
   /** #32：Ed25519 公钥（base64 raw）与签名清单；设置清单后只接受清单内 URL/sha */
   AGENT_RELEASE_PUBKEY?: string;
   AGENT_RELEASE_MANIFEST?: string;
+  /** B3：内置应用清单签名束（apps/web/public/agent/app-manifests-signatures.json 兜底） */
+  APP_MANIFEST_SIGNATURES?: string;
   /** '1'/'true' 时强制要求清单；production 默认强制 */
   AGENT_RELEASE_REQUIRE_MANIFEST?: string;
   /** 面板对外入口白名单（逗号分隔的 origin，如 https://panel.example.com）；
