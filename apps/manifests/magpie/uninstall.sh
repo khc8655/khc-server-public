@@ -13,7 +13,7 @@ USER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
 [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ] || USER_HOME="$APP_HOME"
 CONF_DIR="$USER_HOME/.config"
 UNIT_DIR="$CONF_DIR/systemd/user"
-STATE_DIR="$USER_HOME/.local"
+STATE_DIR="$USER_HOME/.local/khc-magpie-${INSTANCE}"
 BIN_DIR="$USER_HOME/bin"
 KEY_FILE="$CONF_DIR/khc-magpie-${INSTANCE}.web.key"
 
@@ -30,9 +30,9 @@ rm -f "$UNIT_DIR/default.target.wants/$UNIT_NAME"
 rm -f "$BIN_DIR/magpie" "$BIN_DIR"/magpie-* 2>/dev/null || true
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 
-# ---- 3. 配置、登录 key、数据与缓存（magpie 会在这里放索引与模型）----
+# ---- 3. 配置、登录 key、数据与缓存（限定 khc-magpie 实例子目录，不动其他 ~/.local 数据）----
 rm -f "$KEY_FILE"
-rm -rf "$STATE_DIR/data" "$STATE_DIR/state" "$STATE_DIR/cache"
+rm -rf "$STATE_DIR"
 if [ -n "$APP_HOME" ] && [ -d "$APP_HOME" ]; then
   rm -rf "${APP_HOME:?}"/.[!.]* "${APP_HOME:?}"/* 2>/dev/null || true
 fi
@@ -44,9 +44,7 @@ for path in \
   "$UNIT_DIR/$UNIT_NAME" \
   "$UNIT_DIR/default.target.wants/$UNIT_NAME" \
   "$KEY_FILE" \
-  "$STATE_DIR/data" \
-  "$STATE_DIR/state" \
-  "$STATE_DIR/cache"; do
+  "$STATE_DIR"; do
   [ -e "$path" ] && LEFTOVERS+=("$path")
 done
 while IFS= read -r leftover; do

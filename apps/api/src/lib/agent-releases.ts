@@ -53,7 +53,7 @@ export function canonicalManifestPayload(payload: unknown): string {
   return canonical(payload);
 }
 
-function base64Bytes(value: string): Uint8Array {
+export function decodeBase64Bytes(value: string): Uint8Array {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
   const binary = atob(padded);
@@ -85,7 +85,7 @@ export async function verifyAgentReleaseManifest(
   try {
     key = await crypto.subtle.importKey(
       'raw',
-      base64Bytes(publicKeyRaw),
+      decodeBase64Bytes(publicKeyRaw),
       { name: 'Ed25519' },
       false,
       ['verify'],
@@ -98,7 +98,7 @@ export async function verifyAgentReleaseManifest(
     ok = await crypto.subtle.verify(
       'Ed25519',
       key,
-      base64Bytes(manifest.signature),
+      decodeBase64Bytes(manifest.signature),
       new TextEncoder().encode(canonicalManifestPayload(payload)),
     );
   } catch {

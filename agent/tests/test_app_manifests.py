@@ -12,9 +12,10 @@ import unittest
 from unittest import mock
 
 from khc.adapters import Ctx, RunResult
-from khc import app_manifests as mod
+from khc import app_manifests as mod, release_verify
 from khc.app_manifests import (
     APP_ROOT,
+    EXEC_ROOT,
     ManifestError,
     read_installed_manifests,
     read_manifest_access,
@@ -22,7 +23,7 @@ from khc.app_manifests import (
     validate_manifest,
 )
 
-from .support import make_paths
+from .support import TEST_RELEASE_PUBKEY_B64, make_paths, sign_app_manifest
 
 INSTALL = "#!/usr/bin/env bash\necho KHC_RESULT={\"ok\":true}\n"
 UNINSTALL = "#!/usr/bin/env bash\necho removed\n"
@@ -31,14 +32,17 @@ CREDS = {"runtime_user": APP_USER, "runtime_password": "p"}
 
 
 _bus_patch = mock.patch.object(mod, "_user_bus_exists", return_value=True)
+_pubkey_patch = mock.patch.object(release_verify, "RELEASE_PUBKEY_B64", TEST_RELEASE_PUBKEY_B64)
 
 
 def setUpModule():
     # 单测机没有 /run/user/<uid>/bus：默认视为总线已就绪，免得每个用例等 15s。
     _bus_patch.start()
+    _pubkey_patch.start()
 
 
 def tearDownModule():
+    _pubkey_patch.stop()
     _bus_patch.stop()
 
 
@@ -48,6 +52,7 @@ def sha(text: str) -> str:
 
 def manifest(**overrides):
     data = {
+        "schema": 2,
         "name": "测试应用",
         "version": "0.1.0",
         "runtime": {"mode": "create", "user": APP_USER, "linger": True},
@@ -77,13 +82,16 @@ class RecordingRunner:
         self.envs: list[dict | None] = []
         self.inputs: list[str | None] = []
         self.env_files: list[str] = []
+        self.script_modes: list[str] = []
 
     def __call__(self, cmd, *, timeout=None, input=None, env=None, cwd=None):
         argv = [str(part) for part in cmd]
         self.calls.append(argv)
         self.envs.append(dict(env) if env else None)
         self.inputs.append(input)
-        # root 模式的参数在 0600 环境文件里，执行时读出来供断言。
+        # 脚本落在隔离 /run 目录且退出后删除：在执行瞬间采样权限与 env 文件。
+        if argv and argv[-1].endswith(".sh") and os.path.isfile(argv[-1]):
+            self.script_modes.append(oct(os.stat(argv[-1]).st_mode & 0o777))
         if argv and argv[0] == "systemd-run" and "/bin/bash" in argv:
             path = argv[-2]
             with open(path, encoding="utf-8") as fh:
@@ -117,6 +125,11 @@ class ManifestTests(unittest.TestCase):
     def install(self, runner, **kwargs):
         options = {"manifest": manifest(), "manifest_id": "test-app", "action": "install"}
         options.update(kwargs)
+        if "manifest_signature" not in options:
+            try:
+                options["manifest_signature"] = sign_app_manifest(options["manifest_id"], options["manifest"])
+            except ManifestError:
+                options["manifest_signature"] = {}
         if options.get("runtime_mode") != "root":
             for key, value in CREDS.items():
                 options.setdefault(key, value)
@@ -198,11 +211,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(out["mode"], "create")
         self.assertEqual(runner.calls[-1][:3], ["runuser", "-u", APP_USER])
 
-    def test_legacy_shared_mode_is_treated_as_create_not_root(self):
+    def test_legacy_shared_mode_is_rejected(self):
         runner = RecordingRunner(stdout="KHC_RESULT={}\n")
-        out = self.install(runner, manifest=manifest(runtime={"mode": "shared"}))
-        self.assertEqual(out["mode"], "create")
-        self.assertEqual(runner.calls[-1][:3], ["runuser", "-u", APP_USER])
+        with self.assertRaises(ManifestError):
+            self.install(runner, manifest=manifest(runtime={"mode": "shared"}))
 
     def test_unknown_runtime_mode_rejected(self):
         with self.assertRaises(ManifestError):
@@ -242,7 +254,13 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(installed["magpie"]["source"], "manifest")
         self.assertTrue(installed["magpie"]["installedAt"])
         # 卸载后自动从已安装清单移除
-        run_manifest(ctx, manifest=manifest(), manifest_id="magpie", action="uninstall")
+        run_manifest(
+            ctx,
+            manifest=manifest(),
+            manifest_id="magpie",
+            action="uninstall",
+            manifest_signature=sign_app_manifest("magpie", manifest()),
+        )
         self.assertEqual(read_installed_manifests(ctx), {})
 
     def test_uninstall_reuses_identity_recorded_at_install(self):
@@ -252,7 +270,11 @@ class ManifestTests(unittest.TestCase):
         runner = RecordingRunner(stdout="KHC_RESULT={}\n")
         # manifest 默认是 create，卸载不带身份时必须沿用安装时的 root。
         out = run_manifest(
-            self.ctx(runner), manifest=manifest(), manifest_id="test-app", action="uninstall"
+            self.ctx(runner),
+            manifest=manifest(),
+            manifest_id="test-app",
+            action="uninstall",
+            manifest_signature=sign_app_manifest("test-app", manifest()),
         )
         self.assertEqual(out["mode"], "root")
         self.assertEqual(runner.calls[-1][0], "systemd-run")
@@ -277,13 +299,16 @@ class ManifestTests(unittest.TestCase):
 
     # ---- 通用校验 ----
 
-    def test_script_dir_is_app_owned_root_not_agent_data_dir(self):
+    def test_script_dir_is_isolated_exec_root_not_app_or_agent_data_dir(self):
         runner = RecordingRunner(stdout="KHC_RESULT={}\n")
         self.install(runner)
         script = runner.calls[-1][-1]
-        self.assertTrue(script.startswith(os.path.join(mod.APP_ROOT, "test-app")))
+        self.assertIn(os.path.join("run", "khc-agent", "exec"), script)
+        self.assertFalse(script.startswith(os.path.join(mod.APP_ROOT, "test-app")))
+        self.assertFalse(os.path.exists(os.path.dirname(script)))
         env = runner.envs[-1] or {}
         self.assertTrue(env["KHC_APP_HOME"].startswith(os.path.join(mod.APP_ROOT, "data")))
+        self.assertNotIn("KHC_RESULT_FILE", env)
         self.assertNotIn("/home/", env["KHC_WRITES"])
 
     def test_access_and_cards_are_returned_at_top_level(self):
@@ -304,10 +329,11 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(env["KHC_PARAM_PORT"], "3425")
         self.assertEqual(env["KHC_APP_USER"], APP_USER)
         self.assertEqual(env["KHC_APP_HOME"], os.path.join(mod.APP_ROOT, "data", APP_USER, "a"))
-        self.assertTrue(os.path.isfile(cmd[-1]))
-        self.assertEqual(oct(os.stat(cmd[-1]).st_mode & 0o777), "0o755")
-        self.assertGreaterEqual(self.chown.call_count, 3)
+        self.assertEqual(runner.script_modes, ["0o755"])
+        self.assertFalse(os.path.exists(cmd[-1]))
+        self.assertGreaterEqual(self.chown.call_count, 1)
         self.assertEqual(APP_ROOT, "/var/lib/khc-apps")
+        self.assertEqual(EXEC_ROOT, "/run/khc-agent/exec")
 
     def test_sha256_mismatch_aborts_before_writing_or_running(self):
         runner = RecordingRunner()
@@ -391,6 +417,7 @@ class ManifestTests(unittest.TestCase):
                 "download_mirror": "https://mirror.example.com/",
                 "http_proxy": "http://u:secretpass@127.0.0.1:7890",
             },
+            manifest_signature=sign_app_manifest("test-app", spec),
             **CREDS,
         )
         for pct in (5, 10, 42, 88, 90):

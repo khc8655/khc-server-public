@@ -72,111 +72,10 @@ function v2Manifest(overrides: Record<string, unknown> = {}): import('@khc/contr
   } as import('@khc/contracts').AppManifestAnyDefinition;
 }
 
-function v1Manifest(overrides: Record<string, unknown> = {}): import('@khc/contracts').AppManifestAnyDefinition {
-  return {
-    name: 'Legacy V1',
-    version: '1.0.0',
-    runtime: { mode: 'root' as const, linger: true },
-    params: [{ key: 'port', type: 'integer' as const, default: 3425 }],
-    scripts: { install: INSTALL, uninstall: UNINSTALL },
-    sha256: { install: sha(INSTALL), uninstall: sha(UNINSTALL) },
-    writes: [],
-    ...overrides,
-  } as import('@khc/contracts').AppManifestAnyDefinition;
-}
-
 beforeEach(() => resetRateLimitForTests());
 
-describe('应用清单 v2 写入与生命周期编排（V2）', () => {
-  it('写入：v2 合法清单 201 含 schema/sha256 审计，upgrade sha256 不符 400，v1 照旧', async () => {
-    const ctx = makeV2AppContext();
-    const cookie = await loginAsAdmin(ctx as never);
-
-    const okRes = await ctx.app.request(
-      '/api/v1/app-manifests',
-      {
-        method: 'POST',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ id: 'v2-app', manifest: v2Manifest() }),
-      },
-      ctx.env,
-    );
-    expect(okRes.status).toBe(201);
-    const createAudit = ctx.audit.entries.find((e) => e.action === 'appManifest.create');
-    expect(createAudit?.detail).toMatchObject({
-      id: 'v2-app',
-      schema: 2,
-      upgradeSha256: sha(UPGRADE),
-    });
-
-    const badRes = await ctx.app.request(
-      '/api/v1/app-manifests',
-      {
-        method: 'POST',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({
-          id: 'v2-bad-sha',
-          manifest: v2Manifest({
-            sha256: { install: sha(INSTALL), uninstall: sha(UNINSTALL), upgrade: '0'.repeat(64) },
-          }),
-        }),
-      },
-      ctx.env,
-    );
-    expect(badRes.status).toBe(400);
-
-    const v1Res = await ctx.app.request(
-      '/api/v1/app-manifests',
-      {
-        method: 'POST',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ id: 'v1-app', manifest: v1Manifest() }),
-      },
-      ctx.env,
-    );
-    expect(v1Res.status).toBe(201);
-  });
-
-  it('v2 保存：secrets allowHosts 未覆盖 hook 主机返回非阻断 warnings[]', async () => {
-    const ctx = makeV2AppContext();
-    const cookie = await loginAsAdmin(ctx as never);
-    await ctx.app.request(
-      '/api/v1/settings/app.warn-app.token',
-      {
-        method: 'PUT',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ value: { value: 'sec-123', allowHosts: ['other.example.com'] } }),
-      },
-      ctx.env,
-    );
-
-    const res = await ctx.app.request(
-      '/api/v1/app-manifests',
-      {
-        method: 'POST',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({
-          id: 'warn-app',
-          manifest: v2Manifest({
-            secrets: [{ name: 'token', label: 'Token' }],
-            hooks: {
-              preInstall: {
-                method: 'POST',
-                url: 'https://hub.example.com/enroll',
-                headers: { authorization: 'Bearer {{secret.token}}' },
-              },
-            },
-          }),
-        }),
-      },
-      ctx.env,
-    );
-    expect(res.status).toBe(201);
-    const body = (await res.json()) as { warnings?: string[] };
-    expect(body.warnings?.[0]).toContain('hub.example.com');
-  });
-
-  it('编排顺序：预检 → hook → 转发；v1 recipe_install 不调用预检', async () => {
+describe('应用清单 v2 生命周期编排（V2）', () => {
+  it('编排顺序：预检 → hook → 转发', async () => {
     const events: string[] = [];
     const hookFetch = vi.fn(async () => {
       events.push('hook');
@@ -248,22 +147,6 @@ describe('应用清单 v2 写入与生命周期编排（V2）', () => {
     const forwarded = (ctx.agent.requests[1]?.body as { params: Record<string, unknown> }).params;
     expect(forwarded.hookOutputs).toEqual({ key: 'hk_live', pub: 'pub_9' });
     expect(forwarded.hookFacts).toEqual({ pub: 'pub_9' });
-
-    // v1 清单走 recipe_install 不预检、不调 hook
-    await ctx.appManifests.create({ id: 'legacy-v1', enabled: true, manifest: v1Manifest() });
-    const reqsBefore = ctx.agent.requests.length;
-    const v1Res = await ctx.app.request(
-      `/api/v1/nodes/${nodeId}/apps/app-catalog/recipe_install`,
-      {
-        method: 'POST',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ params: { manifestId: 'legacy-v1' }, idempotencyKey: 'v1-k1' }),
-      },
-      ctx.env,
-    );
-    expect(v1Res.status).toBe(200);
-    expect(ctx.agent.requests.length - reqsBefore).toBe(1);
-    expect(ctx.agent.requests.at(-1)?.path).toBe('/apps/app-catalog/recipe_install');
   });
 
   it('幂等重放（§8 #3）：同一 idempotencyKey 重放时不重复执行控制面 hook', async () => {
@@ -653,6 +536,7 @@ describe('应用清单 v2 写入与生命周期编排（V2）', () => {
       'apps/api/src/routes/appManifests.ts',
       'apps/api/src/routes/settings.ts',
       'apps/api/src/lib/app-manifests.ts',
+      'apps/api/src/lib/builtin-app-manifests.ts',
       'apps/api/src/lib/manifest-lifecycle.ts',
       'apps/api/src/lib/manifest-hooks.ts',
     ];
@@ -792,48 +676,6 @@ describe('应用清单 v2 写入与生命周期编排（V2）', () => {
     });
   });
 
-  it('保存提醒：preUpgrade / preUninstall 引用 params.* 时提示，仅 preInstall 或不引用时无此提醒', async () => {
-    const ctx = makeV2AppContext();
-    const cookie = await loginAsAdmin(ctx as never);
-    const post = async (id: string, hooks: Record<string, unknown>) => {
-      const res = await ctx.app.request(
-        '/api/v1/app-manifests',
-        {
-          method: 'POST',
-          headers: authHeaders(cookie),
-          body: JSON.stringify({ id, manifest: v2Manifest({ hooks }) }),
-        },
-        ctx.env,
-      );
-      expect(res.status).toBe(201);
-      return ((await res.json()) as { warnings?: string[] }).warnings ?? [];
-    };
-
-    const upgradeWarn = await post('warn-up', {
-      preUpgrade: { method: 'POST', url: 'https://hub.example.com/u', body: { p: '{{params.port}}' } },
-    });
-    expect(upgradeWarn).toHaveLength(1);
-    expect(upgradeWarn[0]).toContain('preUpgrade');
-    expect(upgradeWarn[0]).toContain('{{params.port}}');
-    expect(upgradeWarn[0]).toContain('拿不到安装时填的值');
-
-    const uninstallWarn = await post('warn-un', {
-      preUninstall: { method: 'POST', url: 'https://hub.example.com/{{params.port}}' },
-    });
-    expect(uninstallWarn.join('\n')).toContain('preUninstall');
-
-    expect(
-      await post('warn-in', {
-        preInstall: { method: 'POST', url: 'https://hub.example.com/i', body: { p: '{{params.port}}' } },
-      }),
-    ).toEqual([]);
-    expect(
-      await post('warn-none', {
-        preUpgrade: { method: 'POST', url: 'https://hub.example.com/u', body: { p: '{{instance}}' } },
-      }),
-    ).toEqual([]);
-  });
-
   describe('控制面步骤引用无默认值参数（V4.2）', () => {
     const noDefaultParams = [
       { key: 'tag', type: 'string' as const },
@@ -844,106 +686,6 @@ describe('应用清单 v2 写入与生命周期编排（V2）', () => {
       url: 'https://hub.example.com/h',
       body: { tag: '{{params.tag}}' },
       ...extra,
-    });
-
-    it('保存拒绝：preUpgrade / preUninstall 引用无默认值参数 → 400 manifest_invalid（POST 与 PUT）', async () => {
-      const ctx = makeV2AppContext();
-      const cookie = await loginAsAdmin(ctx as never);
-
-      for (const stage of ['preUpgrade', 'preUninstall'] as const) {
-        const res = await ctx.app.request(
-          '/api/v1/app-manifests',
-          {
-            method: 'POST',
-            headers: authHeaders(cookie),
-            body: JSON.stringify({
-              id: `rej-${stage.toLowerCase()}`,
-              manifest: v2Manifest({ params: noDefaultParams, hooks: { [stage]: hookRef() } }),
-            }),
-          },
-          ctx.env,
-        );
-        expect(res.status).toBe(400);
-        const body = (await res.json()) as { error: { code: string; message: string; fields?: Record<string, string> } };
-        expect(body.error.code).toBe('manifest_invalid');
-        expect(body.error.message).toContain(stage);
-        expect(body.error.message).toContain('tag');
-        expect(Object.keys(body.error.fields ?? {})).toEqual([`manifest.hooks.${stage}`]);
-      }
-      expect(await ctx.appManifests.get('rej-preupgrade')).toBeNull();
-
-      // PUT：先存一份合法清单，再改成引用无默认值参数
-      await ctx.appManifests.create({
-        id: 'rej-put',
-        enabled: true,
-        manifest: v2Manifest({ params: noDefaultParams }),
-      });
-      const putRes = await ctx.app.request(
-        '/api/v1/app-manifests/rej-put',
-        {
-          method: 'PUT',
-          headers: authHeaders(cookie),
-          body: JSON.stringify({
-            manifest: v2Manifest({ params: noDefaultParams, hooks: { preUninstall: hookRef() } }),
-          }),
-        },
-        ctx.env,
-      );
-      expect(putRes.status).toBe(400);
-      expect(((await putRes.json()) as { error: { code: string } }).error.code).toBe('manifest_invalid');
-    });
-
-    it('保存拒绝：derive 参数没有默认值时同样拒绝', async () => {
-      const ctx = makeV2AppContext();
-      const cookie = await loginAsAdmin(ctx as never);
-      const res = await ctx.app.request(
-        '/api/v1/app-manifests',
-        {
-          method: 'POST',
-          headers: authHeaders(cookie),
-          body: JSON.stringify({
-            id: 'rej-derive',
-            manifest: v2Manifest({
-              params: [
-                { key: 'web_port', type: 'integer', default: 18080 },
-                { key: 'link', type: 'string', derive: 'endpoint:web.publicUrl' },
-              ],
-              endpoints: [{ id: 'web', label: 'Web', protocol: 'http', portParam: 'web_port', publish: 'none' }],
-              hooks: {
-                preUninstall: { method: 'POST', url: 'https://hub.example.com/h', body: { l: '{{params.link}}' } },
-              },
-            }),
-          }),
-        },
-        ctx.env,
-      );
-      expect(res.status).toBe(400);
-      expect(((await res.json()) as { error: { message: string } }).error.message).toContain('link');
-    });
-
-    it('引用有默认值参数仍保存成功并给 warning；preInstall 引用无默认值参数不受限', async () => {
-      const ctx = makeV2AppContext();
-      const cookie = await loginAsAdmin(ctx as never);
-      const post = (id: string, hooks: Record<string, unknown>) =>
-        ctx.app.request(
-          '/api/v1/app-manifests',
-          {
-            method: 'POST',
-            headers: authHeaders(cookie),
-            body: JSON.stringify({ id, manifest: v2Manifest({ params: noDefaultParams, hooks }) }),
-          },
-          ctx.env,
-        );
-
-      const withDefault = await post('ok-default', {
-        preUpgrade: { method: 'POST', url: 'https://hub.example.com/h', body: { p: '{{params.port}}' } },
-      });
-      expect(withDefault.status).toBe(201);
-      expect(((await withDefault.json()) as { warnings?: string[] }).warnings?.[0]).toContain('params.port');
-
-      const preInstall = await post('ok-preinstall', { preInstall: hookRef() });
-      expect(preInstall.status).toBe(201);
-      expect(((await preInstall.json()) as { warnings?: string[] }).warnings).toBeUndefined();
     });
 
     it('执行兜底：旧清单（绕过保存校验）升级不填参数 → 400 param_invalid + details.field；填了正常；其他变量仍为 template_missing_var', async () => {

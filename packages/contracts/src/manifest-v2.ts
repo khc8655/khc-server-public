@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { AppManifestDefinition } from './index';
 
 // ---------------------------------------------------------------------------
 // 模板语法（Worker 与 Agent 必须一致）
@@ -937,83 +936,20 @@ export type AppManifestDefinitionV2Input = z.input<typeof appManifestDefinitionV
 export type AppManifestDefinitionV2 = z.output<typeof appManifestDefinitionV2Schema>;
 
 // ---------------------------------------------------------------------------
-// v1 → v2 归一化（纯函数、不改输入）
+// 归一化（纯函数、不改输入）
 // ---------------------------------------------------------------------------
 
 function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function isV2Definition(
-  def: AppManifestDefinition | AppManifestDefinitionV2Input | AppManifestDefinitionV2,
-): def is AppManifestDefinitionV2Input | AppManifestDefinitionV2 {
-  return (def as { schema?: unknown }).schema === 2;
-}
-
 /**
- * 将 v1 或 v2 清单归一化为 v2 结构（纯函数，绝不修改入参；v2 深拷贝后按 schema 归一化）。
+ * 将 v2 清单归一化（纯函数，绝不修改入参；深拷贝后按 schema=2 校验归一化）。
  */
 export function toManifestV2(
-  def: AppManifestDefinition | AppManifestDefinitionV2Input | AppManifestDefinitionV2,
+  def: AppManifestDefinitionV2Input | AppManifestDefinitionV2,
 ): AppManifestDefinitionV2 {
-  if (isV2Definition(def)) {
-    return appManifestDefinitionV2Schema.parse(deepClone(def));
-  }
-
-  const copy = deepClone(def);
-  const endpoints: Array<z.input<typeof appManifestEndpointV2Schema>> = [];
-
-  if (copy.publish) {
-    const host = copy.publish.host ?? '127.0.0.1';
-    const bind: 'loopback' | 'any' =
-      host === '127.0.0.1' || host === '::1' || host === '[::1]' ? 'loopback' : 'any';
-    const endpoint: z.input<typeof appManifestEndpointV2Schema> = {
-      id: 'web',
-      label: copy.publish.label ?? 'Web',
-      protocol: 'http',
-      bind,
-      publish: 'caddy',
-      // v1 publish 可同时写 portParam 与 port（优先 portParam）；v2 endpoint 只能二选一
-      ...(copy.publish.portParam !== undefined
-        ? { portParam: copy.publish.portParam }
-        : copy.publish.port !== undefined
-          ? { port: copy.publish.port }
-          : {}),
-    };
-    endpoints.push(endpoint);
-  }
-
-  const params = (copy.params ?? []).map((param) => {
-    const mapped: z.input<typeof appManifestParamV2Schema> = { ...param };
-    if (copy.publish && param.key === 'public_url') {
-      mapped.derive = 'endpoint:web.publicUrl';
-    }
-    return mapped;
-  });
-
-  const normalizedInput: AppManifestDefinitionV2Input = {
-    schema: 2,
-    name: copy.name,
-    version: copy.version,
-    runtime: {
-      mode: copy.runtime.mode,
-      ...(copy.runtime.user !== undefined ? { user: copy.runtime.user } : {}),
-      linger: copy.runtime.linger ?? true,
-    },
-    params,
-    scripts: {
-      install: copy.scripts.install,
-      uninstall: copy.scripts.uninstall,
-    },
-    sha256: {
-      install: copy.sha256.install,
-      uninstall: copy.sha256.uninstall,
-    },
-    writes: copy.writes ?? [],
-    ...(endpoints.length > 0 ? { endpoints } : {}),
-  };
-
-  return appManifestDefinitionV2Schema.parse(normalizedInput);
+  return appManifestDefinitionV2Schema.parse(deepClone(def));
 }
 
 // ---------------------------------------------------------------------------

@@ -10,8 +10,8 @@ import {
 import type { NodeRepo, StoredNode } from '../domain/repos';
 import type { AppDeps, Env } from '../types';
 import { AppError, badRequest, notFound } from './errors';
+import { loadAppManifestSignature, type AppManifestSignatureEnv } from './builtin-app-manifests';
 import { executeManifestHook, type HookScalar } from './manifest-hooks';
-import { resolveManifestParams } from './app-manifests';
 import { assertSecureChannelForRawSecrets } from './secure-channel';
 
 export type ManifestStage = 'install' | 'upgrade' | 'uninstall';
@@ -30,10 +30,8 @@ const SYNC_MANIFEST_ACTIONS = new Set([
 
 const ACTION_STAGE_MAP: Record<string, ManifestStage> = {
   manifest_install: 'install',
-  recipe_install: 'install',
   manifest_upgrade: 'upgrade',
   manifest_uninstall: 'uninstall',
-  recipe_uninstall: 'uninstall',
 };
 
 const HOOK_REPLAY_TTL_MS = 10 * 60 * 1000;
@@ -190,7 +188,8 @@ function putHookReplay(
 }
 
 export interface PrepareManifestActionInput {
-  env: Pick<Env, 'ENVIRONMENT'>;
+  env: AppManifestSignatureEnv;
+  origin?: string;
   deps: AppDeps;
   node: StoredNode;
   token: string;
@@ -212,15 +211,14 @@ export interface PreparedManifestAction {
 }
 
 /**
- * 编排 `app-catalog` + `manifestId` 的生命周期请求（§3）：
- * - v1 清单走 recipe_install/recipe_uninstall 保持原有直转，不做预检与 hooks（保证旧 Agent 可用）
- * - sync 动作（control/logs/installed）不跑预检，读 `/state` 缓存能力
- * - install/upgrade/uninstall 按「取清单 → 预检 + 能力协商 → 控制面步骤 → 保密通道校验 → 转发」执行
+ * 编排 `app-catalog` + `manifestId` 的生命周期请求（§3 / B3）：
+ * - sync 动作（control/logs/access/installed）不跑预检，读 `/state` 缓存能力
+ * - install/upgrade/uninstall 按「取内置清单与签名 → 预检 + 能力协商 → 控制面步骤 → 保密通道校验 → 转发」执行
  */
 export async function prepareManifestLifecycleAction(
   input: PrepareManifestActionInput,
 ): Promise<PreparedManifestAction> {
-  const { env, deps, node, token, actor, app, action, params, idempotencyKey, onAgentFailure } = input;
+  const { env, origin, deps, node, token, actor, app, action, params, idempotencyKey, onAgentFailure } = input;
 
   if ('manifest' in params) {
     throw badRequest('不接受直接传入 manifest，请改用 manifestId');
@@ -234,20 +232,6 @@ export async function prepareManifestLifecycleAction(
   if (!record) throw notFound('应用不存在');
   if (record.invalid || !record.manifest) {
     throw new AppError(400, 'manifest_invalid', record.error ?? '应用清单格式不合法');
-  }
-
-  const isV1Record = !('schema' in record.manifest) || record.manifest.schema !== 2;
-  const isLegacyV1Action = action === 'recipe_install' || action === 'recipe_uninstall';
-  if (isV1Record && isLegacyV1Action) {
-    if (parsed.data.skipHooks) {
-      throw badRequest('v1 应用清单不支持 skipHooks');
-    }
-    const legacyParams = await resolveManifestParams(deps, params);
-    return {
-      actionParams: legacyParams,
-      isSyncCapabilityCheckOnly: false,
-      neededFeatures: [],
-    };
   }
 
   const defV2 = safeToManifestV2(record.manifest);
@@ -326,6 +310,7 @@ export async function prepareManifestLifecycleAction(
   // 默认值与安装记录值由 Agent 合并（本次值 > 安装记录值 > 清单默认值），
   // Worker 预先塞默认值会被当成「本次值」盖掉安装记录值。
   const forwardValues = stage === 'install' ? mergedValues : parsed.data.values;
+  const manifestSignature = await loadAppManifestSignature(env, parsed.data.manifestId, defV2, origin);
   const replayKey = replayCacheKey(node.id, app, action, idempotencyKey);
   const replayed = getHookReplay(deps.agent, replayKey);
   if (replayed) {
@@ -337,6 +322,7 @@ export async function prepareManifestLifecycleAction(
         ...restParams,
         manifest: defV2,
         manifestId: parsed.data.manifestId,
+        ...(manifestSignature ? { manifestSignature } : {}),
         instance,
         values: forwardValues,
         ...(explicitMode ? { runtimeMode: explicitMode } : {}),
@@ -501,6 +487,7 @@ export async function prepareManifestLifecycleAction(
       ...restParams,
       manifest: defV2,
       manifestId: parsed.data.manifestId,
+      ...(manifestSignature ? { manifestSignature } : {}),
       instance,
       values: forwardValues,
       ...(explicitMode ? { runtimeMode: explicitMode } : {}),

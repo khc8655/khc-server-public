@@ -1,35 +1,13 @@
 import { manifestActionParamsSchema, toManifestV2 } from '@khc/contracts';
-import type { AppManifestAnyDefinition } from '@khc/contracts';
 import type { AppDeps } from '../types';
 import { AppError, badRequest, notFound } from './errors';
-
-/**
- * 写入时校验全部脚本正文与声明的 sha256 是否一致（支持 v1 与 v2 optional upgrade）。
- * Worker 侧先挡一次，让填错哈希的人在保存时就看到错误；节点侧落盘前再校一次。
- */
-export async function assertManifestSha256(
-  manifest: AppManifestAnyDefinition,
-): Promise<void> {
-  const scripts = manifest.scripts as Record<string, string | undefined>;
-  const hashes = manifest.sha256 as Record<string, string | undefined>;
-  for (const [action, script] of Object.entries(scripts)) {
-    if (typeof script !== 'string') continue;
-    const expected = hashes[action]?.toLowerCase();
-    const actual = await sha256Hex(script);
-    if (!expected || actual !== expected) {
-      throw badRequest(
-        `${action} 脚本与 sha256 不一致（expected=${hashes[action] ?? ''} actual=${actual}）`,
-      );
-    }
-  }
-}
 
 export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** 浏览器不得直接传 manifest 正文，只能给 manifestId 由 Worker 从 D1 注入。 */
+/** 浏览器不得直接传 manifest 正文，只能给 manifestId 由 Worker 从内置目录注入。 */
 export function assertNoInlineManifest(params: Record<string, unknown>): void {
   if ('manifest' in params) {
     throw badRequest('不接受直接传入 manifest，请改用 manifestId');

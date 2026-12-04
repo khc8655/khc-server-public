@@ -113,6 +113,62 @@ export function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+/** 构造内置应用清单签名规范化载荷（与 Worker / Agent 逐字节一致，纯 ASCII）。 */
+export function buildAppManifestSignPayload(id, manifest) {
+  if (typeof id !== 'string' || !id) throw new Error('manifestId 不能为空');
+  if (!manifest || typeof manifest !== 'object') throw new Error('manifest 必须是对象');
+  const hashes = manifest.sha256 && typeof manifest.sha256 === 'object' ? manifest.sha256 : {};
+  const installSha = String(hashes.install ?? '').toLowerCase();
+  const uninstallSha = String(hashes.uninstall ?? '').toLowerCase();
+  if (!SHA256_RE.test(installSha) || !SHA256_RE.test(uninstallSha)) {
+    throw new Error(`应用 ${id} 缺少合法的 install/uninstall sha256`);
+  }
+  const shaObj = {
+    install: installSha,
+    uninstall: uninstallSha,
+  };
+  if (typeof hashes.upgrade === 'string' && hashes.upgrade) {
+    const upgradeSha = hashes.upgrade.toLowerCase();
+    if (!SHA256_RE.test(upgradeSha)) {
+      throw new Error(`应用 ${id} upgrade sha256 格式非法`);
+    }
+    shaObj.upgrade = upgradeSha;
+  }
+  const units = Array.isArray(manifest.units) ? manifest.units : [];
+  const writes = Array.isArray(manifest.writes) ? manifest.writes : [];
+  const runtime = manifest.runtime && typeof manifest.runtime === 'object' ? manifest.runtime : {};
+  const mode = runtime.mode === 'root' ? 'root' : 'create';
+  const user = mode === 'create' && typeof runtime.user === 'string' ? runtime.user : '';
+  return {
+    id,
+    kind: 'khc-app-manifest-v1',
+    mode,
+    sha256: shaObj,
+    unitsSha256: sha256(Buffer.from(units.map((u) => `${u.scope}:${u.name}`).join('\n'), 'utf8')),
+    user,
+    version: String(manifest.version ?? ''),
+    writesSha256: sha256(Buffer.from(writes.join('\n'), 'utf8')),
+  };
+}
+
+/** 用内置公钥（raw 32B base64）验证单个应用清单签名；任何异常或载荷不匹配一律 false。 */
+export function verifyAppManifestSignature(envelope, pubkeyB64, expectedId, v2Manifest) {
+  try {
+    if (!envelope || typeof envelope !== 'object') return false;
+    const { payload, signature } = envelope;
+    if (!payload || typeof payload !== 'object' || typeof signature !== 'string') return false;
+    const expected = buildAppManifestSignPayload(expectedId, v2Manifest);
+    if (canonical(payload) !== canonical(expected)) return false;
+    const raw = Buffer.from(String(pubkeyB64).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (raw.length !== 32) return false;
+    const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
+    const key = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(canonical(expected), 'utf8'), key, Buffer.from(signature, 'base64'));
+  } catch {
+    return false;
+  }
+}
+
 /** 仅用于测试/工具：从 PEM 私钥导出 raw 公钥（base64） */
 export function rawPublicKeyFrom(privateKeyPem) {
   const privateKey = crypto.createPrivateKey(privateKeyPem);

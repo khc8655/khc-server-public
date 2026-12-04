@@ -1,6 +1,6 @@
 # khc-server v3：冻结核心 + 应用适配器 + 无损密钥轮换
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
 > 范围：架构与冻结契约（核心/适配器/连接/数据模型）
 > **取代**：`design-v1.md`（现 `docs/archive/2026-11/design-v1.md`）的连接层、插件包、transports 抽象；`design-v2-simple.md`（现 `docs/archive/2026-11/design-v2-simple.md`）的接口清单。v2 的原则（按需连接、无心跳、失败要快）继续有效。
 > **定位**：面板**不是监控面板**，是"替我安装 / 卸载 / 配置常用软件"的遥控器 + 配置仓库。一个月大约打开 10 次。
@@ -116,7 +116,7 @@
 | `GET/POST /ssh-keys`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 公钥库（0009；只存公钥，Worker 侧规范化并计算 `SHA256:` 指纹，重复指纹 409） | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
 | `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|upgrade` | Agent 生命周期命令与升级（见 `docs/agent-lifecycle.md`）；`bootstrap/tls` 走节点 token HMAC 鉴权、限流与 `no-store`，用于 `install.sh --tls-bootstrap-url` 零 `acme.sh` 拉取控制通道证书 | `agent_lifecycle.ts`（`lib/agent-commands.ts`、`lib/agent-releases.ts`） |
-| `GET/POST /app-manifests`，`PUT/DELETE /app-manifests/:id`，`GET /app-manifests/:id/secrets` | 应用清单 CRUD（支持 v1/v2、坏记录按条目返回 `invalid: true`）与凭据配置状态（不回显 value） | `appManifests.ts` |
+| `GET /app-manifests`，`GET /app-manifests/:id/secrets` | 只读仓库内置清单目录与凭据配置状态（不回显 value；在线写入口已下线） | `appManifests.ts` |
 | `POST /nodes/:id/apps/app-catalog/manifest_*` | 清单 v2 生命周期编排：`manifest_preflight` / `manifest_install` / `manifest_upgrade` / `manifest_uninstall`（预检 + hooks + 版本协商 409）与 `manifest_control` / `manifest_logs` / `manifest_installed` | `apps.ts`（`lib/manifest-lifecycle.ts`、`lib/manifest-hooks.ts`） |
 
 `apply` 时 Worker 把 D1 里该应用最新的 `config` 和 `rev` 一起带给 Agent，前端不直接传配置给 Hub，保证"仓库是唯一事实来源"。
@@ -212,7 +212,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0009_ssh_keys.sql` | 新增 `ssh_keys`（全局 SSH 公钥库，只存公钥） |
 | `0010_node_access.sql` | `nodes` 加 `access_mode` / `tunnel_id` / `allow_insecure`；新增 `tunnels`（全局隧道配置） |
 | `0011_cert_acme_meta.sql` | `certificates` 加 ACME 元数据列（provider / 凭据设置键 / CA / 密钥类型），供一键续期 |
-| `0013_app_manifests.sql` | 新增 `app_manifests`（全局应用清单：脚本正文 + 元数据，只存配置） |
+| `0013_app_manifests.sql` | 原 `app_manifests` 表（P-1=A：B3 起代码只读内置签名清单，不再读写此表，库表暂保留不发 `DROP TABLE`） |
 | `0012_app_configs_summary.sql` | `app_configs` 加可空 `summary_json`（明文摘要，只含模式与计数），让 `GET /nodes` 摘要派生零解密；旧行 NULL 时读取路径回退解密，一次性回填后不再发生 |
 | `0014_node_expires_at.sql` | `nodes` 加可空 `expires_at`（固定公历到期日期 `YYYY-MM-DD`，不自动顺延） |
 | `0015_cert_auto_sync.sql` | `certificates` 加 `auto_sync` 列（默认开启续期自动同步关联节点与 Caddy） |
@@ -289,7 +289,7 @@ export default function Page({ config, save, run, state }: AppPageProps) { ... }
 
 ### 3.5 受控装包与应用清单执行器（P1）
 
-两个**知识层**能力。第 2 项的面板下发通道自 0.13.0 起由 Worker 的通用注入点与 D1 表 `app_manifests` 承载（见 `docs/hosted-apps.md`）：
+两个**知识层**能力。第 2 项的面板下发通道自 B3 起由仓库只读清单 `apps/manifests/index.json`、构建期 Ed25519 签名（`app-manifests-signatures.json`）与 Worker 注入点承载（不再读写 D1 `app_manifests`，见 `docs/hosted-apps.md`）：
 
 1. **受控系统包安装**（`agent/khc/pkg.py`，仅 system profile / root）
    - 白名单固定：`caddy`、`wireguard-tools`、`socat`、`nftables`；其他包名一律拒绝。
@@ -299,11 +299,11 @@ export default function Page({ config, save, run, state }: AppPageProps) { ... }
    - 适配器通过 `capabilities: {"pkgInstall": true}` 声明能力；面板只在看到该能力时展示「一键安装」，旧 Agent 不露按钮。
 
 2. **应用清单执行器**（`agent/khc/app_manifests.py` + `agent/adapters/app_catalog.py`）
-   - 应用定义存 D1，安装时由 Worker 按 `manifestId` 读出正文随请求下发，浏览器不能直传正文；随包不携带任何应用脚本。
-   - 脚本校验 sha256、`writes` 只允许 `~/` 家目录相对路径；参数走 `KHC_PARAM_*` 环境变量。
+   - 应用定义仅允许 schema=2，只读来自仓库打包清单 `apps/manifests/index.json`，安装/升级/卸载时由 Worker 注入 `manifest` 与 `manifestSignature`（Ed25519 签名），浏览器不能直传正文；节点执行前强制用 `release_verify.py` 内置公钥验签。
+   - 脚本校验 sha256、`writes` 只允许 `~/` 家目录相对路径；参数走 `KHC_PARAM_*` 环境变量；执行期临时脚本与 `.env` 仅写入 `/run/khc-agent/exec/`（`0700 root:root`，用后删除），不在降权用户目录内读写 `.result.json`。
    - 运行身份在安装时二选一（参数 `runtimeMode`，定义里的 `runtime.mode` 只是默认选项）：`root` 经 `systemd-run` 一次性单元在 Agent 沙箱外以 root 执行；`create` 新建或沿用面板建过的应用用户（家目录在 `/var/lib/khc-apps/home/`、nologin、非管理员组），以 `runuser -u` 执行。安装身份与参数值记在 Agent 数据目录（0600），升级与卸载沿用（见 `docs/security-boundaries.md` §8）。
-   - 脚本最后输出 `KHC_RESULT={"cards":[...]}`；密码类参数与 `KHC_RESULT=` 行在进入流式任务日志及失败 `stdout`/`stderr` 详情前会被剥离，脚本自动生成的密钥只经 `result.cards` 返回面板。
-   - 动作：`manifest_install` / `manifest_upgrade` / `manifest_uninstall`（后台任务，返回 `{taskId}`）；`recipe_install` / `recipe_uninstall` 是别名（不带 `manifest` 返回 400 `manifest_required`）。任务结果里的 `cards` 不写 D1、不进审计。
+   - 脚本最后向 `stdout` 输出单行 `KHC_RESULT={"cards":[...]}`；密码类参数与 `KHC_RESULT=` 行在进入流式任务日志及失败 `stdout`/`stderr` 详情前会被剥离，脚本自动生成的密钥只经 `result.cards` 返回面板。
+   - 动作：`manifest_install` / `manifest_upgrade` / `manifest_uninstall`（后台任务，返回 `{taskId}`），以及 `manifest_preflight` / `manifest_control` / `manifest_logs` / `manifest_access` / `manifest_installed`（已移除 v1 `recipe_*`）。任务结果里的 `cards` 不写 D1、不进审计。
 
 ---
 

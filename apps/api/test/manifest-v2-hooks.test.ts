@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
+import crypto, { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_MANIFEST_FEATURES } from '@khc/contracts';
 import { createApp } from '../src/app';
+import { canonicalManifestPayload } from '../src/lib/agent-releases';
+import { buildAppManifestSignPayload } from '../src/lib/builtin-app-manifests';
 import { resetRateLimitForTests } from '../src/lib/rate-limit';
 import {
   FakeAgentClient,
@@ -318,15 +320,28 @@ describe('应用清单 v2 控制面步骤与出站安全约束（V2）', () => {
       accessMode: 'ip',
       allowInsecure: true,
     });
+    const manifest = makeManifestWithHook({
+      method: 'POST',
+      url: 'https://hub.example.com/hook',
+      extract: { key: '/key' },
+    });
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const spki = publicKey.export({ format: 'der', type: 'spki' });
+    const pubB64 = spki.subarray(spki.length - 32).toString('base64');
+    const payload = await buildAppManifestSignPayload('sec-chan-app', manifest);
+    const signature = crypto
+      .sign(null, Buffer.from(canonicalManifestPayload(payload), 'utf8'), privateKey)
+      .toString('base64');
     (ctx.env as { ENVIRONMENT?: string }).ENVIRONMENT = 'production';
+    ctx.env.AGENT_RELEASE_PUBKEY = pubB64;
+    ctx.env.APP_MANIFEST_SIGNATURES = JSON.stringify({
+      version: 1,
+      signatures: { 'sec-chan-app': { payload, signature } },
+    });
     await ctx.appManifests.create({
       id: 'sec-chan-app',
       enabled: true,
-      manifest: makeManifestWithHook({
-        method: 'POST',
-        url: 'https://hub.example.com/hook',
-        extract: { key: '/key' },
-      }),
+      manifest,
     });
     ctx.agent.handler = async () => ({
       status: 200,

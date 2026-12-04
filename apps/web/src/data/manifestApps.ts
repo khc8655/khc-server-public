@@ -21,7 +21,7 @@ import { friendlyAgentError } from './apps';
 
 export interface AppView {
   id: string;
-  schema: 1 | 2;
+  schema: 2;
   def: AppManifestDefinitionV2;
   enabled: boolean;
   invalid: boolean;
@@ -135,7 +135,7 @@ export function toAppView(item: AppManifest): AppView {
   if (item.invalid === true || !item.manifest) {
     return {
       id: item.id,
-      schema: 1,
+      schema: 2,
       def: { ...FALLBACK_DEF, name: item.id },
       enabled: item.enabled,
       invalid: true,
@@ -144,13 +144,12 @@ export function toAppView(item: AppManifest): AppView {
       requiredFeatures: [],
     };
   }
-  const rawSchema = (item.manifest as { schema?: unknown }).schema === 2 ? 2 : 1;
   try {
     const def = toManifestV2(item.manifest);
     const dynamicScript = Boolean(def.sources?.some((source) => !source.pinned));
     return {
       id: item.id,
-      schema: rawSchema,
+      schema: 2,
       def,
       enabled: item.enabled,
       invalid: false,
@@ -161,7 +160,7 @@ export function toAppView(item: AppManifest): AppView {
   } catch (err) {
     return {
       id: item.id,
-      schema: rawSchema,
+      schema: 2,
       def: { ...FALLBACK_DEF, name: item.manifest.name || item.id },
       enabled: item.enabled,
       invalid: true,
@@ -182,7 +181,6 @@ export function missingNodeFeatures(
   view: Pick<AppView, 'schema' | 'requiredFeatures'>,
   state: AgentState | null | undefined,
 ): string[] {
-  if (view.schema !== 2) return [];
   const caps = nodeAppCapabilities(state);
   if (!caps || !caps.schemas.includes(2)) {
     return view.requiredFeatures.length > 0 ? [...view.requiredFeatures] : ['schema2'];
@@ -190,13 +188,12 @@ export function missingNodeFeatures(
   return view.requiredFeatures.filter((feature) => !caps.features.includes(feature));
 }
 
-export function installActionForSchema(schema: 1 | 2): 'recipe_install' | 'manifest_install' {
-  return schema === 2 ? 'manifest_install' : 'recipe_install';
+export function installActionForSchema(_schema: 1 | 2): 'manifest_install' {
+  return 'manifest_install';
 }
 
 /**
- * 条目的有效 schema：以 D1 清单为准（Agent 0.8.0 会把 v1 清单归一执行并记成 schema 2），
- * 清单已被删除时退回安装记录里的 schema。
+ * 条目的有效 schema：以清单为准（schema=2），清单不存在时退回安装记录里的 schema。
  */
 export function effectiveSchema(
   view: Pick<AppView, 'schema'> | undefined,
@@ -217,8 +214,8 @@ export function unitStatusView(unit: Pick<InstalledUnit, 'active' | 'state'>): {
   return { tone, label };
 }
 
-export function uninstallActionForSchema(schema: 1 | 2): 'recipe_uninstall' | 'manifest_uninstall' {
-  return schema === 2 ? 'manifest_uninstall' : 'recipe_uninstall';
+export function uninstallActionForSchema(_schema: 1 | 2): 'manifest_uninstall' {
+  return 'manifest_uninstall';
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -384,7 +381,7 @@ export function canUpgrade(
   return Boolean(nodeAppCapabilities(state)?.features.includes('upgrade'));
 }
 
-export function normalizeResultCards(schema: 1 | 2, rawCards: unknown): ResultCardView[] {
+export function normalizeResultCards(_schema: 1 | 2, rawCards: unknown): ResultCardView[] {
   if (!Array.isArray(rawCards)) return [];
   const cards: ResultCardView[] = [];
   for (const raw of rawCards) {
@@ -396,9 +393,6 @@ export function normalizeResultCards(schema: 1 | 2, rawCards: unknown): ResultCa
       kind = /^https?:\/\//i.test(rec.value.trim()) ? 'url' : 'text';
     } else if (rec.kind === 'secret' || rec.kind === 'text' || rec.kind === 'command') {
       kind = rec.kind;
-    } else if (schema === 1 && /^https?:\/\//i.test(rec.value.trim())) {
-      // v1 兼容，v1 下线时删除（ADR-0023 §决策 5）
-      kind = 'url';
     }
     cards.push({
       title: rec.title,

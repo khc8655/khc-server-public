@@ -30,6 +30,7 @@ import binascii
 import hashlib
 import json
 from typing import Any, Mapping, Optional
+import hashlib as _hashlib
 
 from .util import BadRequest
 
@@ -253,8 +254,81 @@ def verify_release_manifest(
     raise BadRequest("升级包不在签名清单内（自建/未发布包被拒绝）", code="release_not_in_manifest")
 
 
+APP_MANIFEST_SIGN_KIND = "khc-app-manifest-v1"
+
+
+def build_app_manifest_sign_payload(manifest_id: str, checked: Mapping[str, Any]) -> dict[str, Any]:
+    """构造内置应用清单签名规范化载荷（与 Node sign-app-manifests / Worker 逐字节一致）。"""
+
+    if not isinstance(manifest_id, str) or not manifest_id:
+        raise BadRequest("缺少 manifestId", code="manifest_signature_invalid")
+    hashes = checked.get("sha256")
+    if not isinstance(hashes, Mapping):
+        raise BadRequest("应用清单缺少 sha256", code="manifest_signature_invalid")
+    sha_obj: dict[str, str] = {
+        "install": str(hashes.get("install") or "").lower(),
+        "uninstall": str(hashes.get("uninstall") or "").lower(),
+    }
+    if isinstance(hashes.get("upgrade"), str) and hashes.get("upgrade"):
+        sha_obj["upgrade"] = str(hashes["upgrade"]).lower()
+    units = checked.get("units") or []
+    units_text = "\n".join(f"{u.get('scope', '')}:{u.get('name', '')}" for u in units if isinstance(u, Mapping))
+    writes = checked.get("writes") or []
+    writes_text = "\n".join(str(w) for w in writes)
+    mode = "root" if checked.get("mode") == "root" else "create"
+    user_raw = checked.get("user")
+    user = str(user_raw) if (mode == "create" and isinstance(user_raw, str)) else ""
+    return {
+        "id": manifest_id,
+        "kind": APP_MANIFEST_SIGN_KIND,
+        "mode": mode,
+        "sha256": sha_obj,
+        "unitsSha256": _hashlib.sha256(units_text.encode("utf-8")).hexdigest(),
+        "user": user,
+        "version": str(checked.get("version") or ""),
+        "writesSha256": _hashlib.sha256(writes_text.encode("utf-8")).hexdigest(),
+    }
+
+
+def verify_app_manifest_signature(
+    envelope: Any,
+    *,
+    manifest_id: str,
+    checked: Mapping[str, Any],
+    pubkey_b64: Optional[str] = None,
+) -> None:
+    """校验控制面随请求下发的内置应用清单 Ed25519 签名（fail-closed）。"""
+
+    if envelope is None:
+        raise BadRequest("缺少内置应用清单 Ed25519 签名，拒绝执行", code="manifest_signature_missing")
+    if not isinstance(envelope, Mapping) or "payload" not in envelope or "signature" not in envelope:
+        raise BadRequest("应用清单签名格式非法（缺少 payload/signature）", code="manifest_signature_invalid")
+    payload = envelope["payload"]
+    signature = envelope["signature"]
+    if not isinstance(payload, Mapping) or not isinstance(signature, str):
+        raise BadRequest("应用清单签名 payload/signature 类型非法", code="manifest_signature_invalid")
+
+    expected = build_app_manifest_sign_payload(manifest_id, checked)
+    try:
+        actual_canonical = canonical_json(payload)
+        expected_canonical = canonical_json(expected)
+    except ValueError as exc:
+        raise BadRequest(f"应用清单签名 payload 无法规范化: {exc}", code="manifest_signature_invalid") from exc
+
+    if actual_canonical != expected_canonical:
+        raise BadRequest("应用清单内容与签名不一致（疑似被篡改）", code="manifest_signature_mismatch")
+
+    public = _decode_b64(RELEASE_PUBKEY_B64 if pubkey_b64 is None else pubkey_b64, "公钥")
+    signature_bytes = _decode_b64(signature, "签名")
+    if not _ed25519_verify(public, signature_bytes, expected_canonical.encode("utf-8")):
+        raise BadRequest("应用清单 Ed25519 签名校验失败", code="manifest_signature_invalid")
+
+
 __all__ = [
+    "APP_MANIFEST_SIGN_KIND",
     "RELEASE_PUBKEY_B64",
+    "build_app_manifest_sign_payload",
     "canonical_json",
+    "verify_app_manifest_signature",
     "verify_release_manifest",
 ]

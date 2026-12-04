@@ -11,16 +11,17 @@
  *
  * 检查项（每个 apps/manifests/<id>/）：
  *   1. 文件齐全：manifest.json / install.sh / uninstall.sh（upgrade.sh 可选）
- *   2. manifest.json 是 {id, manifest} 对象，id 与目录名一致
+ *   2. manifest.json 是 {id, manifest} 对象，id 与目录名一致，manifest.schema === 2
  *   3. scripts.<action> 与磁盘脚本逐字节相等；磁盘有 upgrade.sh 才允许声明 scripts.upgrade，反之亦然
  *   4. sha256.<action> 与脚本内容相等
  *   5. 每个脚本 bash -n 语法通过
+ *   6. apps/manifests/index.json 与各 <id>/manifest.json 汇总数组逐字节一致
  *
  * 用法：
  *   node scripts/verify-app-manifests.mjs           # 校验，有问题 exit 1
- *   node scripts/verify-app-manifests.mjs --sync    # 从磁盘脚本回填 scripts + sha256
+ *   node scripts/verify-app-manifests.mjs --sync    # 从磁盘脚本回填 scripts + sha256 并重建 index.json
  *
- * --sync 只改 manifest.json 的 scripts 与 sha256 两个字段，其余内容原样保留。
+ * --sync 只改 manifest.json 的 scripts 与 sha256 两个字段并重建 index.json，其余内容原样保留。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,6 +57,9 @@ function checkManifestShape(dir, id, root) {
     bad(dir, 'manifest 必须是对象');
     return null;
   }
+  if (m.schema !== 2) {
+    bad(dir, `manifest.schema 必须为 2（已移除 v1 清单支持）`);
+  }
   return m;
 }
 
@@ -80,6 +84,42 @@ function checkScriptPair(dir, m, name, file, diskText) {
   if (inline !== diskText && declared !== sha256(diskText)) {
     // 两条都错时给一条可执行的提示，避免只看到两行现象
     bad(dir, `修法：node scripts/verify-app-manifests.mjs --sync 后重新提交`);
+  }
+}
+
+function collectLeafStrings(value, out) {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectLeafStrings(item, out);
+  } else if (value !== null && typeof value === 'object') {
+    for (const item of Object.values(value)) collectLeafStrings(item, out);
+  }
+}
+
+function checkHookParamDefaults(dir, m) {
+  const hooks = m && typeof m.hooks === 'object' && m.hooks !== null ? m.hooks : null;
+  if (!hooks) return;
+  const params = Array.isArray(m.params) ? m.params : [];
+  for (const stage of ['preUpgrade', 'preUninstall']) {
+    const step = hooks[stage];
+    if (!step || typeof step !== 'object') continue;
+    const texts = [];
+    if (typeof step.url === 'string') texts.push(step.url);
+    if (step.headers && typeof step.headers === 'object') collectLeafStrings(step.headers, texts);
+    if (step.body !== undefined) collectLeafStrings(step.body, texts);
+    for (const text of texts) {
+      for (const match of text.matchAll(/\{\{\s*params\.([a-z][a-z0-9_]*)\s*\}\}/g)) {
+        const key = match[1];
+        const param = params.find((item) => item && item.key === key);
+        if (param && param.default === undefined) {
+          bad(
+            dir,
+            `hooks.${stage} 引用了无默认值的参数 ${key}（升级/卸载控制面步骤拿不到安装值，请设置默认值）`,
+          );
+        }
+      }
+    }
   }
 }
 
@@ -114,6 +154,7 @@ function verifyDir(id) {
 
   const m = checkManifestShape(dir, id, root);
   if (!m) return;
+  checkHookParamDefaults(dir, m);
 
   // 磁盘上有哪些脚本：install / uninstall 必有，upgrade 可选
   const disk = {};
@@ -200,12 +241,43 @@ function main() {
   }
   for (const id of dirs) verifyDir(id);
 
+  // 汇总只读目录索引 apps/manifests/index.json（供 Worker 只读打包，不再从 D1 读写）
+  const indexEntries = [];
+  for (const id of dirs) {
+    const manifestPath = path.join(baseAbs, id, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const root = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      indexEntries.push({
+        id: root.id,
+        enabled: root.enabled === undefined ? true : Boolean(root.enabled),
+        manifest: root.manifest,
+      });
+    } catch {
+      // 解析失败已在 verifyDir 报出
+    }
+  }
+  const indexPath = path.join(baseAbs, 'index.json');
+  const expectedIndex = `${JSON.stringify(indexEntries, null, 2)}\n`;
+  if (SYNC) {
+    if (!fs.existsSync(indexPath) || fs.readFileSync(indexPath, 'utf8') !== expectedIndex) {
+      fs.writeFileSync(indexPath, expectedIndex, 'utf8');
+      console.log(`SYNC: ${BASE}/index.json 已更新（${indexEntries.length} 条内置清单）`);
+    }
+  } else {
+    if (!fs.existsSync(indexPath)) {
+      bad(BASE, `缺少 ${BASE}/index.json（请运行 node scripts/verify-app-manifests.mjs --sync）`);
+    } else if (fs.readFileSync(indexPath, 'utf8') !== expectedIndex) {
+      bad(BASE, `${BASE}/index.json 与目录清单不一致（请运行 node scripts/verify-app-manifests.mjs --sync）`);
+    }
+  }
+
   if (problems.length > 0) {
     console.error(`应用清单校验失败（${problems.length} 项）：`);
     for (const p of problems) console.error(`  - ${p}`);
     process.exit(1);
   }
-  if (!SYNC) console.log(`OK: ${dirs.length} 份应用清单一致（${dirs.join(', ')}）`);
+  if (!SYNC) console.log(`OK: ${dirs.length} 份应用清单及 index.json 一致（${dirs.join(', ')}）`);
 }
 
 main();

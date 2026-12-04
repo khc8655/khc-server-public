@@ -286,27 +286,10 @@ export interface TunnelRepo {
 }
 
 // ---------------------------------------------------------------------------
-// R1：全局应用清单（脚本正文 + 元数据，只存配置）
+// R1：全局应用清单（只读仓库内置清单；运行时不再读写 D1 app_manifests 表）
 // ---------------------------------------------------------------------------
-
-export interface NewAppManifest {
-  id: string;
-  manifest: import('@khc/contracts').AppManifestAnyDefinition;
-  enabled: boolean;
-}
-
-export interface AppManifestPatch {
-  manifest: import('@khc/contracts').AppManifestAnyDefinition;
-  enabled?: boolean;
-}
 
 export interface AppManifestRepo {
   list(): Promise<import('@khc/contracts').AppManifest[]>;
   get(id: string): Promise<import('@khc/contracts').AppManifest | null>;
-  create(input: NewAppManifest): Promise<import('@khc/contracts').AppManifest>;
-  update(
-    id: string,
-    patch: AppManifestPatch,
-  ): Promise<import('@khc/contracts').AppManifest | null>;
-  remove(id: string): Promise<boolean>;
 }

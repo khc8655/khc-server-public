@@ -2,7 +2,7 @@
  * 三步「安装并发布应用」向导抽屉（V4 通用化）：
  * 1. 从设置 → 应用管理中已启用的清单选择应用（能力协商 + 动态脚本标记 + 已装按字段定位）；
  * 2. 通用渲染声明式参数（enum / secret / 隐藏 derive）与多端点发布计划（caddy / direct / none）；
- * 3. 安装到本地（v1 用 recipe_install，v2 用 manifest_install，不传 instance）→ 顺序发布勾选端点 → 渲染结果卡片。
+ * 3. 安装到本地（manifest_install，不传 instance）→ 顺序发布勾选端点 → 渲染结果卡片。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';

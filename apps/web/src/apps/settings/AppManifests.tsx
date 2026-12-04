@@ -1,29 +1,28 @@
 /**
- * 设置 → 应用管理（R1 / V4）。
+ * 设置 → 应用管理（R1 / B3）。
  *
- * 应用定义存 D1，这里支持 v1/v2 JSON 编辑、保存提醒（warnings[]）展示，以及已保存清单的
- * 凭据管理（只写不读）、控制面步骤摘要、外部来源展示。
+ * 应用定义只读来自仓库内置签名清单；这里提供清单摘要浏览（点行展开详情抽屉），
+ * 以及控制面凭据管理（只写不读）、控制面步骤摘要、外部来源展示。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   appSecretKey,
   type AppManifest,
-  type AppManifestAnyDefinition,
   type AppManifestSecretStatus,
 } from '@khc/contracts';
 import {
   appManifestSecretsQueryOptions,
   appManifestsQueryOptions,
-  createAppManifest,
-  deleteAppManifest,
-  updateAppManifest,
 } from '../../data/appManifests';
 import { deleteSetting, putSetting } from '../../data/settings';
-import { suggestedAllowHostsForSecret, toAppView, type AppView } from '../../data/manifestApps';
+import {
+  runtimeLabel,
+  suggestedAllowHostsForSecret,
+  toAppView,
+  type AppView,
+} from '../../data/manifestApps';
 import { formatAbsoluteTime } from '../../i18n/format';
-import { ConfirmAction } from '../../patterns';
-import { action } from '../../registry/actions';
 import {
   Badge,
   Banner,
@@ -32,28 +31,17 @@ import {
   Drawer,
   Field,
   InlineError,
+  KeyValue,
   Row,
   Skeleton,
   Stack,
   Table,
   TextInput,
-  Textarea,
-  Toggle,
   useToast,
   type ColumnDef,
+  type KeyValueItem,
 } from '../../ui';
 import { zh } from '../../i18n/zh';
-import { ImportAppDrawer } from './ImportAppDrawer';
-
-interface ManifestForm {
-  mode: 'create' | 'update';
-  id: string;
-  definition: string;
-  enabled: boolean;
-  error: string | null;
-  warnings: string[];
-  busy: boolean;
-}
 
 interface SecretEditState {
   name: string;
@@ -63,17 +51,6 @@ interface SecretEditState {
   error: string | null;
   busy: boolean;
 }
-
-const EMPTY_DEFINITION = `{
-  "schema": 2,
-  "name": "",
-  "version": "0.1.0",
-  "runtime": { "mode": "create", "linger": true },
-  "params": [],
-  "scripts": { "install": "#!/usr/bin/env bash\\necho KHC_RESULT={}", "uninstall": "#!/usr/bin/env bash\\nexit 0" },
-  "sha256": { "install": "", "uninstall": "" },
-  "writes": []
-}`;
 
 function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -87,21 +64,18 @@ function hookHost(url: string): string {
   }
 }
 
-export function AppManifests({
-  createSignal = 0,
-  importSignal = 0,
-}: {
-  createSignal?: number;
-  importSignal?: number;
-}) {
+function shortSha(sha: string | undefined): string {
+  return sha ? `${sha.slice(0, 12)}…` : '—';
+}
+
+export function AppManifests() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const query = useQuery(appManifestsQueryOptions());
-  const [form, setForm] = useState<ManifestForm | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<AppManifest | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [secretEdit, setSecretEdit] = useState<SecretEditState | null>(null);
   const [secretDeleteName, setSecretDeleteName] = useState<string | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
   const autoOpenedRef = useRef(false);
 
   const rows = query.data ?? [];
@@ -113,141 +87,49 @@ export function AppManifests({
     return map;
   }, [rows]);
 
-  const openCreate = () => {
+  const openDetail = (item: AppManifest) => {
     setSecretEdit(null);
     setSecretDeleteName(null);
-    setForm({
-      mode: 'create',
-      id: '',
-      definition: EMPTY_DEFINITION,
-      enabled: true,
-      error: null,
-      warnings: [],
-      busy: false,
-    });
+    setDrawerError(item.invalid ? (item.error ?? '清单格式异常') : null);
+    setSelectedId(item.id);
   };
 
-  useEffect(() => {
-    if (createSignal > 0) openCreate();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createSignal]);
-
-  useEffect(() => {
-    if (importSignal > 0) {
-      setForm(null);
-      setImportOpen(true);
-    }
-  }, [importSignal]);
-
-  const openUpdate = (item: AppManifest) => {
+  const closeDetail = () => {
     setSecretEdit(null);
     setSecretDeleteName(null);
-    setForm({
-      mode: 'update',
-      id: item.id,
-      definition: item.manifest ? JSON.stringify(item.manifest, null, 2) : EMPTY_DEFINITION,
-      enabled: item.enabled,
-      error: item.invalid ? (item.error ?? '已有清单格式异常，保存后将覆盖') : null,
-      warnings: [],
-      busy: false,
-    });
+    setDrawerError(null);
+    setSelectedId(null);
   };
 
-  // 支持从错误提示「去配置凭据」携带 `?manifest=<id>` 直达对应编辑抽屉。
+  // 支持从错误提示「去配置凭据」携带 `?manifest=<id>` 直达对应详情抽屉。
   useEffect(() => {
-    if (autoOpenedRef.current || rows.length === 0 || form) return;
+    if (autoOpenedRef.current || rows.length === 0 || selectedId) return;
     if (typeof window === 'undefined') return;
     const targetId = new URLSearchParams(window.location.search).get('manifest');
     if (!targetId) return;
     const matched = rows.find((item) => item.id === targetId);
     if (matched) {
       autoOpenedRef.current = true;
-      openUpdate(matched);
+      openDetail(matched);
     }
-  }, [rows, form]);
+  }, [rows, selectedId]);
 
-  const editingItem = useMemo(
-    () => (form?.mode === 'update' ? rows.find((item) => item.id === form.id) ?? null : null),
-    [form?.mode, form?.id, rows],
+  const selectedItem = useMemo(
+    () => (selectedId ? rows.find((item) => item.id === selectedId) ?? null : null),
+    [selectedId, rows],
   );
-  const editingView = editingItem ? (viewsById.get(editingItem.id) ?? null) : null;
+  const selectedView = selectedItem ? (viewsById.get(selectedItem.id) ?? null) : null;
 
   const secretsQuery = useQuery({
-    ...appManifestSecretsQueryOptions(form?.mode === 'update' ? form.id : ''),
-    enabled: Boolean(form?.mode === 'update' && form.id),
+    ...appManifestSecretsQueryOptions(selectedItem?.id ?? ''),
+    enabled: Boolean(selectedItem?.id && !selectedItem.invalid),
   });
-
-  const save = async () => {
-    if (!form) return;
-    let definition: AppManifestAnyDefinition;
-    try {
-      definition = JSON.parse(form.definition) as AppManifestAnyDefinition;
-    } catch {
-      setForm((prev) => (prev ? { ...prev, error: 'JSON 解析失败，请检查格式' } : prev));
-      return;
-    }
-    setForm((prev) => (prev ? { ...prev, busy: true, error: null, warnings: [] } : prev));
-    try {
-      let resWarnings: string[] = [];
-      const savedId = form.mode === 'create' ? form.id.trim() : form.id;
-      if (form.mode === 'create') {
-        const res = await createAppManifest({
-          id: savedId,
-          manifest: definition,
-          enabled: form.enabled,
-        });
-        resWarnings = res.warnings ?? [];
-        toast.show({ message: '应用已添加' });
-      } else {
-        const res = await updateAppManifest(savedId, {
-          manifest: definition,
-          enabled: form.enabled,
-        });
-        resWarnings = res.warnings ?? [];
-        toast.show({ message: '应用已更新' });
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['appManifests'] }),
-        queryClient.invalidateQueries({ queryKey: ['appManifestSecrets', savedId] }),
-      ]);
-      if (resWarnings.length > 0) {
-        setForm((prev) =>
-          prev
-            ? {
-                ...prev,
-                mode: 'update',
-                id: savedId,
-                busy: false,
-                warnings: resWarnings,
-              }
-            : prev,
-        );
-      } else {
-        setForm(null);
-      }
-    } catch (error) {
-      setForm((prev) =>
-        prev ? { ...prev, busy: false, error: message(error, '保存失败') } : prev,
-      );
-    }
-  };
-
-  const remove = async (item: AppManifest) => {
-    try {
-      await deleteAppManifest(item.id);
-      await queryClient.invalidateQueries({ queryKey: ['appManifests'] });
-      toast.show({ message: '应用已删除' });
-      setDeleteTarget(null);
-    } catch (error) {
-      throw new Error(message(error, '删除失败'));
-    }
-  };
 
   const openSecretEditor = (sec: AppManifestSecretStatus) => {
     setSecretDeleteName(null);
     const suggested =
-      editingView && !editingView.invalid
-        ? suggestedAllowHostsForSecret(editingView.def, sec.name)
+      selectedView && !selectedView.invalid
+        ? suggestedAllowHostsForSecret(selectedView.def, sec.name)
         : [];
     const initialHosts = sec.allowHosts.length > 0 ? sec.allowHosts : suggested;
     setSecretEdit({
@@ -261,7 +143,7 @@ export function AppManifests({
   };
 
   const saveSecret = async () => {
-    if (!form || !secretEdit) return;
+    if (!selectedItem || !secretEdit) return;
     const value = secretEdit.value;
     const allowHosts = secretEdit.allowHostsText
       .split(',')
@@ -280,9 +162,9 @@ export function AppManifests({
     }
     setSecretEdit((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
     try {
-      await putSetting(appSecretKey(form.id, secretEdit.name), { value, allowHosts });
+      await putSetting(appSecretKey(selectedItem.id, secretEdit.name), { value, allowHosts });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['appManifestSecrets', form.id] }),
+        queryClient.invalidateQueries({ queryKey: ['appManifestSecrets', selectedItem.id] }),
         queryClient.invalidateQueries({ queryKey: ['settings'] }),
       ]);
       toast.show({ message: '凭据已保存' });
@@ -295,36 +177,70 @@ export function AppManifests({
   };
 
   const confirmDeleteSecret = async (name: string) => {
-    if (!form) return;
+    if (!selectedItem) return;
     try {
-      await deleteSetting(appSecretKey(form.id, name));
+      await deleteSetting(appSecretKey(selectedItem.id, name));
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['appManifestSecrets', form.id] }),
+        queryClient.invalidateQueries({ queryKey: ['appManifestSecrets', selectedItem.id] }),
         queryClient.invalidateQueries({ queryKey: ['settings'] }),
       ]);
       toast.show({ message: '凭据已删除' });
       setSecretDeleteName(null);
     } catch (err) {
-      setForm((prev) =>
-        prev ? { ...prev, error: message(err, '凭据删除失败') } : prev,
-      );
+      setDrawerError(message(err, '凭据删除失败'));
     }
   };
 
+  const summaryItems = useMemo<KeyValueItem[]>(() => {
+    if (!selectedItem) return [];
+    const def = selectedView && !selectedView.invalid ? selectedView.def : selectedItem.manifest;
+    if (!def) {
+      return [
+        { key: '应用 ID', value: selectedItem.id, mono: true },
+        { key: '状态', value: selectedItem.error ?? '清单格式异常' },
+      ];
+    }
+    const shaParts = [
+      `install ${shortSha(def.sha256.install)}`,
+      `uninstall ${shortSha(def.sha256.uninstall)}`,
+      ...(def.sha256.upgrade ? [`upgrade ${shortSha(def.sha256.upgrade)}`] : []),
+    ];
+    const unitsText =
+      def.units && def.units.length > 0
+        ? def.units.map((u) => `${u.name} (${u.scope})`).join('、')
+        : '—';
+    const endpointsText =
+      def.endpoints && def.endpoints.length > 0
+        ? def.endpoints
+            .map((ep) => `${ep.label} (${ep.protocol}/${ep.publish ?? 'none'})`)
+            .join('、')
+        : '—';
+    const writesText = def.writes.length > 0 ? def.writes.join('、') : '—';
+    return [
+      { key: '应用 ID', value: selectedItem.id, mono: true },
+      { key: '版本', value: def.version, mono: true },
+      { key: '默认运行身份', value: runtimeLabel(def.runtime) },
+      { key: '系统单元', value: unitsText, wrap: true },
+      { key: '发布端点', value: endpointsText, wrap: true },
+      { key: '可写路径', value: writesText, mono: true, wrap: true },
+      { key: '脚本校验', value: shaParts.join(' · '), mono: true, wrap: true },
+    ];
+  }, [selectedItem, selectedView]);
+
   const hookStages = useMemo(() => {
-    if (!editingView || editingView.invalid || !editingView.def.hooks) return [];
+    if (!selectedView || selectedView.invalid || !selectedView.def.hooks) return [];
     const list: Array<{ stage: string; method: string; host: string }> = [];
     const defs = [
-      ['preInstall', editingView.def.hooks.preInstall],
-      ['preUpgrade', editingView.def.hooks.preUpgrade],
-      ['preUninstall', editingView.def.hooks.preUninstall],
+      ['preInstall', selectedView.def.hooks.preInstall],
+      ['preUpgrade', selectedView.def.hooks.preUpgrade],
+      ['preUninstall', selectedView.def.hooks.preUninstall],
     ] as const;
     for (const [stage, step] of defs) {
       if (!step) continue;
       list.push({ stage, method: step.method, host: hookHost(step.url) });
     }
     return list;
-  }, [editingView]);
+  }, [selectedView]);
 
   const columns: ColumnDef<AppManifest>[] = [
     {
@@ -339,16 +255,14 @@ export function AppManifests({
         return (
           <Row gap={2} align="center" wrap>
             <span>{displayName}</span>
-            {view && !view.invalid && view.schema === 2 ? (
-              <Badge tone="info" label="v2" />
-            ) : null}
+            {view && !view.invalid ? <Badge tone="info" label="v2" /> : null}
             {view?.dynamicScript ? <Badge tone="warn" label="动态脚本" /> : null}
           </Row>
         );
       },
     },
-    { key: 'id', type: 'text', header: 'ID', value: (item) => item.id },
-    { key: 'version', type: 'text', header: '版本', value: (item) => item.manifest?.version ?? '—' },
+    { key: 'id', type: 'mono', header: 'ID', value: (item) => item.id },
+    { key: 'version', type: 'mono', header: '版本', value: (item) => item.manifest?.version ?? '—' },
     {
       key: 'user',
       type: 'text',
@@ -356,9 +270,7 @@ export function AppManifests({
       value: (item) =>
         item.invalid || !item.manifest
           ? (item.error ?? '清单格式异常')
-          : item.manifest.runtime.mode === 'root'
-            ? 'root'
-            : (item.manifest.runtime.user ?? '新建用户（安装时填写）'),
+          : runtimeLabel(item.manifest.runtime),
     },
     {
       key: 'state',
@@ -370,15 +282,14 @@ export function AppManifests({
         label: item.invalid ? '格式异常' : item.enabled ? '启用' : '停用',
       }),
     },
-    { key: 'actions', type: 'actions', header: '' },
   ];
 
   return (
     <Stack gap={4}>
       <Banner
         tone="info"
-        title="应用定义存在控制面"
-        description="在这里新增或修改应用，不需要发布新版 Agent，也不需要重新构建面板。脚本以应用专属的普通用户执行；每次改动都写入审计，并记录脚本 sha256。"
+        title="内置只读应用清单"
+        description="应用清单随仓库代码适配并在构建期生成 Ed25519 签名，节点执行前强制验签。这里可浏览清单摘要并配置控制面凭据（只写不读）。"
       />
       {query.error ? (
         <Banner
@@ -394,80 +305,30 @@ export function AppManifests({
         columns={columns}
         rowKey={(item) => item.id}
         objectLabel="应用"
-        rowActions={() => [action('appManifest.update'), action('appManifest.delete')]}
-        onRowAction={(ref, item) => {
-          if (ref.id === 'appManifest.update' && item) openUpdate(item);
-          if (ref.id === 'appManifest.delete' && item) setDeleteTarget(item);
-        }}
-        onRowOpen={openUpdate}
+        openRowKey={selectedId ?? undefined}
+        onRowOpen={openDetail}
         empty={{
           icon: 'box',
-          title: '还没有应用',
-          description: '点页头「导入应用」从 JSON、文件或地址导入，或用下方「添加应用」手写一份；之后就能在节点应用页里安装。',
+          title: '没有可用的内置应用',
+          description: '当前控制面构建未包含可用的只读应用清单。',
         }}
       />
 
-      <Row>
-        <Button label="添加应用" icon="plus" onClick={openCreate} />
-      </Row>
-
-      {form ? (
+      {selectedItem ? (
         <Drawer
           open
-          title={form.mode === 'create' ? '添加应用' : `编辑 ${form.id}`}
-          onClose={() => setForm(null)}
-          footer={
-            <Row>
-              <Button
-                label="保存"
-                variant="primary"
-                disabled={form.busy}
-                onClick={() => void save()}
-              />
-              <Button label={zh.common.cancel ?? '取消'} onClick={() => setForm(null)} />
-            </Row>
-          }
+          title={selectedItem.manifest?.name ?? selectedItem.id}
+          onClose={closeDetail}
+          footer={<Button label={zh.common.close ?? '关闭'} onClick={closeDetail} />}
         >
           <Stack gap={4}>
-            {form.warnings.length > 0 ? (
-              <Banner
-                tone="warn"
-                title="保存提醒"
-                description={form.warnings.join('；')}
-              />
-            ) : null}
+            {drawerError ? <InlineError message={drawerError} /> : null}
 
-            <Field id="app-manifest-id" label="应用 ID" help="小写 slug，创建后不可修改">
-              <TextInput
-                id="app-manifest-id"
-                value={form.id}
-                disabled={form.mode === 'update'}
-                placeholder="my-app"
-                onChange={(value) => setForm((prev) => (prev ? { ...prev, id: value } : prev))}
-              />
-            </Field>
-            <Field id="app-manifest-definition" label="应用定义（JSON）" help="脚本正文与 sha256 必须成对，服务端会复核">
-              <Textarea
-                id="app-manifest-definition"
-                value={form.definition}
-                rows={16}
-                mono
-                invalid={Boolean(form.error)}
-                onChange={(value) =>
-                  setForm((prev) => (prev ? { ...prev, definition: value, error: null } : prev))
-                }
-              />
-            </Field>
-            <Toggle
-              label="启用（停用后不能发起新安装，已装实例不受影响）"
-              checked={form.enabled}
-              onChange={(checked) =>
-                setForm((prev) => (prev ? { ...prev, enabled: checked } : prev))
-              }
-            />
-            {form.error ? <InlineError message={form.error} /> : null}
+            <Card title="清单摘要">
+              <KeyValue items={summaryItems} />
+            </Card>
 
-            {form.mode === 'update' ? (
+            {!selectedItem.invalid ? (
               <>
                 <Card title="凭据">
                   {secretsQuery.isLoading ? (
@@ -627,11 +488,11 @@ export function AppManifests({
                 </Card>
 
                 <Card title="外部来源">
-                  {!editingView || editingView.invalid || !editingView.def.sources?.length ? (
+                  {!selectedView || selectedView.invalid || !selectedView.def.sources?.length ? (
                     <p className="ui-text-caption">未声明外部来源。</p>
                   ) : (
                     <Stack gap={2}>
-                      {editingView.def.sources.map((src) => (
+                      {selectedView.def.sources.map((src) => (
                         <div key={`${src.host}-${src.purpose}`} className="ui-row-between">
                           <Stack gap={1}>
                             <span className="ui-text-mono">{src.host}</span>
@@ -650,22 +511,6 @@ export function AppManifests({
             ) : null}
           </Stack>
         </Drawer>
-      ) : null}
-
-      {importOpen ? (
-        <ImportAppDrawer rows={rows} onClose={() => setImportOpen(false)} />
-      ) : null}
-
-      {deleteTarget ? (
-        <ConfirmAction
-          open
-          action={action('appManifest.delete')}
-          title={`删除 ${deleteTarget.id}`}
-          body="删除后不能再发起新安装。节点上已经装好的实例不受影响。"
-          confirmLabel="删除"
-          onCancel={() => setDeleteTarget(null)}
-          onConfirm={() => remove(deleteTarget)}
-        />
       ) : null}
     </Stack>
   );

@@ -26,6 +26,7 @@ const v1Manifest = {
   createdAt: 1,
   updatedAt: 2,
   manifest: {
+    schema: 2,
     name: 'demo-v1',
     version: '0.1.4265',
     runtime: { mode: 'create', user: 'khc-app-demo', linger: true },
@@ -34,7 +35,7 @@ const v1Manifest = {
     ],
     scripts: { install: '#!/bin/sh\n', uninstall: '#!/bin/sh\n' },
     sha256: { install: '0'.repeat(64), uninstall: '0'.repeat(64) },
-    publish: { label: 'Web', host: '127.0.0.1', portParam: 'web_port', port: 3430 },
+    endpoints: [{ id: 'web', label: 'Web', protocol: 'http', bind: 'loopback', portParam: 'web_port', publish: 'caddy' }],
     writes: [],
   },
 };
@@ -188,7 +189,7 @@ describe('InstalledAppsCard 已安装的托管应用（V4）', () => {
         if (url === '/api/v1/nodes/hub-1/overview?force=1' || url === '/api/v1/nodes/hub-1/overview') {
           return json(makeOverviewResponse({ installedDetail }));
         }
-        if (url === '/api/v1/nodes/hub-1/apps/app-catalog/recipe_uninstall') {
+        if (url === '/api/v1/nodes/hub-1/apps/app-catalog/manifest_uninstall') {
           const parsed = JSON.parse(String(init?.body)) as { params: Record<string, unknown> };
           expect(parsed.params).toMatchObject({ manifestId: 'demo-v1', values: {} });
           expect(parsed.params).not.toHaveProperty('instance');

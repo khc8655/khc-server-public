@@ -1,4 +1,4 @@
-import type { AppConfigRecord, AppConfigSummaryRow, AppSummaryRow, AuditEntry, AuditRepo, NodeRepo, NewNode, NodePatch, StoredNode, AppConfigRepo, PutAppConfigInput, RevisionRecord, NewSshKey, SshKeyRepo, NewTunnel, TunnelPatch, TunnelRecord, TunnelRepo, AppManifestRepo, NewAppManifest, AppManifestPatch } from '../../src/domain/repos';
+import type { AppConfigRecord, AppConfigSummaryRow, AppSummaryRow, AuditEntry, AuditRepo, NodeRepo, NewNode, NodePatch, StoredNode, AppConfigRepo, PutAppConfigInput, RevisionRecord, NewSshKey, SshKeyRepo, NewTunnel, TunnelPatch, TunnelRecord, TunnelRepo, AppManifestRepo } from '../../src/domain/repos';
 import type { AppManifest, SshKey } from '@khc/contracts';
 import { newEpoch } from '../../src/lib/ids';
 import { summarizeAppConfig } from '../../src/lib/node-summary';
@@ -400,9 +400,11 @@ export class MemoryAppManifestRepo implements AppManifestRepo {
     return this.rows.get(id) ?? null;
   }
 
-  async create(
-    input: NewAppManifest,
-  ): Promise<AppManifest> {
+  async create(input: {
+    id: string;
+    manifest: AppManifest['manifest'];
+    enabled: boolean;
+  }): Promise<AppManifest> {
     const ts = now();
     const record: AppManifest = {
       id: input.id,
@@ -417,7 +419,7 @@ export class MemoryAppManifestRepo implements AppManifestRepo {
 
   async update(
     id: string,
-    patch: AppManifestPatch,
+    patch: { manifest: AppManifest['manifest']; enabled?: boolean },
   ): Promise<AppManifest | null> {
     const current = this.rows.get(id);
     if (!current) return null;

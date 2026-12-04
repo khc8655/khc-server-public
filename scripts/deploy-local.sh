@@ -30,7 +30,8 @@ if [ -z "$VERSION" ]; then
 fi
 for f in "apps/web/public/agent/khc-agent-${VERSION}.tar.gz" \
          "apps/web/public/agent/khc-agent-${VERSION}.tar.gz.sha256" \
-         "apps/web/public/agent/release-manifest.json"; do
+         "apps/web/public/agent/release-manifest.json" \
+         "apps/web/public/agent/app-manifests-signatures.json"; do
   if [ ! -f "$f" ]; then
     echo "[deploy-local] ERROR: 缺少发布产物 $f"
     echo "[deploy-local]        公开库不包含 Agent 包与签名清单，必须在 build 之前用发布私钥生成："

@@ -59,6 +59,21 @@ def sign_release_manifest(entries: list[tuple[str, str, str]], *, generated_at: 
     return json.dumps({"payload": payload, "signature": signature})
 
 
+def sign_app_manifest(manifest_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """用测试发布私钥为应用清单生成 Ed25519 签名信封。"""
+
+    import base64
+    from khc import release_verify
+    from khc.app_manifests import validate_manifest
+
+    checked = validate_manifest(manifest)
+    payload = release_verify.build_app_manifest_sign_payload(manifest_id, checked)
+    message = release_verify.canonical_json(payload).encode("utf-8")
+    seed = base64.b64decode(TEST_RELEASE_SEED_B64)
+    signature = base64.b64encode(release_verify._ed25519_sign(seed, message)).decode("ascii")
+    return {"payload": payload, "signature": signature}
+
+
 def agent_root() -> str:
     return AGENT_DIR
 

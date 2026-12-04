@@ -35,6 +35,7 @@ import re
 import shlex
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import urllib.error
@@ -50,6 +51,7 @@ from .manifest_template import (
     render_template,
     scan_template_tokens,
 )
+from .release_verify import verify_app_manifest_signature
 from .util import (
     KhcError,
     atomic_write,
@@ -78,8 +80,8 @@ MAX_LOG_BYTES = 64 * 1024
 STATUS_PROBE_TIMEOUT = 1.0
 STATUS_CACHE_TTL = 5.0
 
-#: 与 packages/contracts/src/manifest-v2.ts 严格对齐的 Agent 清单能力声明。
-AGENT_MANIFEST_SCHEMAS: tuple[int, ...] = (1, 2)
+#: 与 packages/contracts/src/manifest-v2.ts 严格对齐的 Agent 清单能力声明（仅 schema=2）。
+AGENT_MANIFEST_SCHEMAS: tuple[int, ...] = (2,)
 AGENT_MANIFEST_FEATURES: tuple[str, ...] = (
     "schema2",
     "upgrade",
@@ -92,16 +94,15 @@ AGENT_MANIFEST_FEATURES: tuple[str, ...] = (
     "params.enum",
 )
 
-#: 脚本与运行数据的受控根。实测（2026-11-15，oracle-x86-2）：
+#: 应用家目录与可写数据目录的受控根。实测（2026-11-15，oracle-x86-2）：
 #: Agent 数据目录 /var/lib/khc-agent 是 0750 root:root，降权用户读不到；
 #: 家目录在 unit 的 ProtectHome=read-only 下只读。故独立用这个根，
-#: 每个应用目录 chown 给 runtime.user。ProtectSystem=full 不拦 /var/lib
-#: 下自有目录，实测属主正确时无需额外 ReadWritePaths 即可写。
+#: 每个实例数据目录 chown 给 runtime.user；父目录始终 root:root，防软链逃逸。
 APP_ROOT = "/var/lib/khc-apps"
+#: 临时脚本与 root 环境文件的隔离执行目录（root 所属、独立于应用用户家目录）。
+EXEC_ROOT = "/run/khc-agent/exec"
 #: 安装时可选的运行身份。
 RUNTIME_MODES = ("root", "create")
-#: 旧定义里的 shared（nobody）按 create 处理，绝不升级成 root。
-LEGACY_MODES = {"shared": "create"}
 #: create 模式只接受这些 shell 的账号（面板建号固定用 nologin）。
 NOLOGIN_SHELLS = ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false")
 #: 这些组的成员能提权，不能当应用用户。
@@ -270,82 +271,32 @@ def _normalize_endpoint_v2(raw_ep: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def to_manifest_v2(manifest: Any) -> dict[str, Any]:
-    """把 v1 或 v2 应用定义归一化为 v2 字典（纯函数，不修改入参）。"""
+    """校验并规整 schema=2 应用定义（已移除 v1 清单支持；纯函数，不修改入参）。"""
 
     raw = _require_mapping(manifest, "manifest")
     schema_raw = raw.get("schema")
-    if schema_raw is not None and schema_raw not in (1, 2):
-        raise ManifestError("不支持的清单 schema 版本", details={"schema": schema_raw})
+    if schema_raw != 2:
+        raise ManifestError("仅支持 schema=2 的应用清单", details={"schema": schema_raw})
 
-    if schema_raw == 2:
-        unknown_top = set(raw.keys()) - V2_TOP_KEYS
-        if unknown_top:
-            raise ManifestError("v2 清单包含未知字段", details={"fields": sorted(unknown_top)[:8]})
-        out = copy.deepcopy(dict(raw))
-        runtime = _require_mapping(out.get("runtime"), "runtime")
-        out["runtime"] = {
-            "mode": normalize_mode(runtime.get("mode", "create")),
-            **({"user": runtime["user"]} if runtime.get("user") is not None else {}),
-            "linger": bool(runtime.get("linger", True)),
-        }
-        out["params"] = list(out.get("params") or [])
-        out["writes"] = list(out.get("writes") or [])
-        hashes = _require_mapping(out.get("sha256"), "sha256")
-        out["sha256"] = {
-            str(k): v.strip().lower() if isinstance(v, str) else v for k, v in hashes.items()
-        }
-        if isinstance(out.get("endpoints"), list):
-            out["endpoints"] = [_normalize_endpoint_v2(_require_mapping(ep, "endpoints[]")) for ep in out["endpoints"]]
-        return out
-
-    # v1 -> v2 归一化
-    runtime = _require_mapping(raw.get("runtime"), "runtime")
-    endpoints: list[dict[str, Any]] = []
-    publish_raw = raw.get("publish")
-    has_publish = isinstance(publish_raw, Mapping)
-    if has_publish:
-        host = publish_raw.get("host") or "127.0.0.1"
-        bind = "loopback" if host in ("127.0.0.1", "::1", "[::1]") else "any"
-        ep: dict[str, Any] = {
-            "id": "web",
-            "label": str(publish_raw.get("label") or "Web"),
-            "protocol": "http",
-            "bind": bind,
-            "publish": "caddy",
-        }
-        # v1 publish 可同时写 portParam 与 port（优先 portParam）；v2 endpoint 只保留其中之一。
-        if publish_raw.get("portParam") is not None:
-            ep["portParam"] = publish_raw["portParam"]
-        elif publish_raw.get("port") is not None:
-            ep["port"] = publish_raw["port"]
-        endpoints.append(ep)
-
-    params_out: list[dict[str, Any]] = []
-    for item in list(raw.get("params") or []):
-        spec = copy.deepcopy(dict(_require_mapping(item, "params[]")))
-        if has_publish and spec.get("key") == "public_url" and not spec.get("secret"):
-            spec["derive"] = "endpoint:web.publicUrl"
-        params_out.append(spec)
-
-    scripts = _require_mapping(raw.get("scripts"), "scripts")
-    hashes = _require_mapping(raw.get("sha256"), "sha256")
-    normalized: dict[str, Any] = {
-        "schema": 2,
-        "name": raw.get("name"),
-        "version": raw.get("version"),
-        "runtime": {
-            "mode": normalize_mode(runtime.get("mode", "create")),
-            **({"user": runtime["user"]} if runtime.get("user") is not None else {}),
-            "linger": bool(runtime.get("linger", True)),
-        },
-        "params": params_out,
-        "scripts": {k: scripts[k] for k in ("install", "uninstall") if k in scripts},
-        "sha256": {k: hashes[k] for k in ("install", "uninstall") if k in hashes},
-        "writes": list(raw.get("writes") or []),
+    unknown_top = set(raw.keys()) - V2_TOP_KEYS
+    if unknown_top:
+        raise ManifestError("v2 清单包含未知字段", details={"fields": sorted(unknown_top)[:8]})
+    out = copy.deepcopy(dict(raw))
+    runtime = _require_mapping(out.get("runtime"), "runtime")
+    out["runtime"] = {
+        "mode": normalize_mode(runtime.get("mode", "create")),
+        **({"user": runtime["user"]} if runtime.get("user") is not None else {}),
+        "linger": bool(runtime.get("linger", True)),
     }
-    if endpoints:
-        normalized["endpoints"] = endpoints
-    return normalized
+    out["params"] = list(out.get("params") or [])
+    out["writes"] = list(out.get("writes") or [])
+    hashes = _require_mapping(out.get("sha256"), "sha256")
+    out["sha256"] = {
+        str(k): v.strip().lower() if isinstance(v, str) else v for k, v in hashes.items()
+    }
+    if isinstance(out.get("endpoints"), list):
+        out["endpoints"] = [_normalize_endpoint_v2(_require_mapping(ep, "endpoints[]")) for ep in out["endpoints"]]
+    return out
 
 
 def _validate_param_spec(
@@ -619,11 +570,10 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
 
 
 def normalize_mode(value: Any) -> str:
-    """把运行身份规整为 root / create；旧值 shared 视为 create。"""
-    mode = LEGACY_MODES.get(value, value) if isinstance(value, str) else value
-    if mode not in RUNTIME_MODES:
+    """运行身份只允许 root / create。"""
+    if not isinstance(value, str) or value not in RUNTIME_MODES:
         raise ManifestError("运行身份只支持 root / create", details={"field": "runtimeMode"})
-    return mode
+    return value
 
 
 def _env_key(key: str) -> str:
@@ -723,8 +673,36 @@ def _redact(text: str, secrets: list[str]) -> str:
     return text
 
 
-def _script_dir(manifest_id: str, instance: str) -> str:
-    return os.path.join(APP_ROOT, manifest_id, instance)
+def _exec_base_dir(ctx: Ctx) -> str:
+    """执行期隔离目录（/run/khc-agent/exec 或 KHC_ROOT 测试根下等价目录）。"""
+    root = ctx.paths.root or "/"
+    base = EXEC_ROOT if root == "/" else os.path.join(root, EXEC_ROOT.lstrip("/"))
+    parent = os.path.dirname(base)
+    if os.path.islink(parent) or os.path.islink(base):
+        raise ManifestError("执行隔离目录不允许是符号链接")
+    ensure_dir(parent, mode=0o711)
+    ensure_dir(base, mode=0o711)
+    return base
+
+
+def _ensure_app_home(user: str, instance: str) -> str:
+    """确保应用数据目录位于受控根且不存在符号链接逃逸，仅最后一层归属应用用户。"""
+    data_root = os.path.join(APP_ROOT, "data")
+    user_root = os.path.join(data_root, user)
+    for parent in (APP_ROOT, data_root, user_root):
+        if os.path.islink(parent):
+            raise ManifestError(f"应用目录父级不允许是符号链接: {parent}")
+        ensure_dir(parent, mode=0o755)
+    app_home = os.path.join(user_root, instance)
+    if os.path.islink(app_home):
+        raise ManifestError(f"应用数据目录不允许是符号链接: {app_home}")
+    real_parent = os.path.realpath(user_root)
+    real_target = os.path.realpath(app_home)
+    if real_target != real_parent and not real_target.startswith(real_parent + os.sep):
+        raise ManifestError("应用数据目录真实路径越界")
+    ensure_dir(app_home, mode=0o750)
+    _chown_to_user(app_home, user)
+    return app_home
 
 
 def _record_path(ctx: Ctx, manifest_id: str, instance: str) -> str:
@@ -1050,7 +1028,7 @@ def _run_as_root(
             pass
 
 
-def _parse_result(stdout: str, result_file: str, ctx: Ctx) -> dict[str, Any]:
+def _parse_result(stdout: str) -> dict[str, Any]:
     for line in reversed(stdout.splitlines()):
         if line.startswith(RESULT_PREFIX):
             raw = line[len(RESULT_PREFIX) :].strip()
@@ -1061,17 +1039,6 @@ def _parse_result(stdout: str, result_file: str, ctx: Ctx) -> dict[str, Any]:
             if not isinstance(payload, dict):
                 raise ManifestError("KHC_RESULT 必须是 JSON object")
             return payload
-    try:
-        text = ctx.read(result_file) or ""
-    except OSError:
-        text = ""
-    if text.strip():
-        try:
-            payload = json.loads(text)
-            if isinstance(payload, dict):
-                return payload
-        except ValueError:
-            pass
     return {}
 
 
@@ -1572,6 +1539,7 @@ def run_manifest(
     runtime_mode: Optional[str] = None,
     runtime_user: Optional[str] = None,
     runtime_password: Optional[str] = None,
+    manifest_signature: Any = None,
     hook_outputs: Any = None,
     hook_facts: Any = None,
     hooks_skipped: bool = False,
@@ -1579,13 +1547,14 @@ def run_manifest(
     health_tcp_connector: Callable[..., Any] = socket.create_connection,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """校验 → 定运行身份（必要时建账号）→ 落盘 → 执行 → 健康检查 → 回传结果。"""
+    """验签 → 校验 → 定运行身份（必要时建账号）→ /run 隔离落盘执行 → 健康检查 → 回传结果。"""
 
     if action not in ("install", "upgrade", "uninstall"):
         raise ManifestError("未知动作", details={"action": action})
     manifest_id, name = _validate_manifest_ids(manifest_id, instance)
 
     checked = validate_manifest(manifest)
+    verify_app_manifest_signature(manifest_signature, manifest_id=manifest_id, checked=checked)
     record_path = _record_path(ctx, manifest_id, name)
     recorded = load_json(record_path, default=None)
     recorded_map = recorded if isinstance(recorded, Mapping) else None
@@ -1658,17 +1627,13 @@ def run_manifest(
     script_key = "upgrade" if (action == "upgrade" and "upgrade" in checked["scripts"]) else action
     script_text = checked["scripts"]["install"] if (action == "upgrade" and script_key not in checked["scripts"]) else checked["scripts"][script_key]
 
-    directory = _script_dir(manifest_id, name)
-    _ensure_user_dir(directory, user)
-    app_home = os.path.join(APP_ROOT, "data", user, name)
-    _ensure_user_dir(app_home, user)
-    script_path = os.path.join(directory, f"{action}.sh")
-    result_file = os.path.join(directory, f"{action}.result.json")
-    # 脚本正文不含凭据；0755 让降权用户可读可执行。
-    atomic_write(script_path, script_text, mode=0o755)
-    # 结果文件由降权脚本写入，属主必须也是它，否则 0600 写不进去。
-    atomic_write(result_file, "", mode=0o600)
-    _chown_to_user(result_file, user)
+    app_home = _ensure_app_home(user, name)
+    exec_base = _exec_base_dir(ctx)
+    exec_dir = tempfile.mkdtemp(prefix=f"{manifest_id}-{name}-", dir=exec_base)
+    os.chmod(exec_dir, 0o700 if mode == "root" else 0o755)
+    script_path = os.path.join(exec_dir, f"{action}.sh")
+    # 脚本写入 root 所属隔离目录（/run/khc-agent/exec/<tmp>）：降权用户只读可执行、不可改写或种软链。
+    atomic_write(script_path, script_text, mode=0o700 if mode == "root" else 0o755)
 
     env: dict[str, str] = {
         "KHC_ACTION": action,
@@ -1676,7 +1641,6 @@ def run_manifest(
         "KHC_INSTANCE": name,
         "KHC_MANIFEST_VERSION": checked["version"],
         "KHC_ROOT": ctx.paths.root,
-        "KHC_RESULT_FILE": result_file,
         "KHC_APP_USER": user,
         "KHC_APP_HOME": app_home,
         "KHC_WRITES": _write_paths(user, name, checked["writes"]),
@@ -1712,20 +1676,23 @@ def run_manifest(
     ctx.set_progress(5)
     ctx.log(f"manifest {manifest_id}/{name} {action} 开始（mode={mode} user={user}）")
     ctx.set_progress(10)
-    if mode == "root":
-        proc = _run_as_root(
-            ctx, directory, action, script_path, env, redact=redact_line, on_line=handle_script_line
-        )
-    else:
-        cmd = ["runuser", "-u", user, "--", "bash", script_path]
-        proc = ctx.run_streaming(
-            cmd,
-            timeout=SCRIPT_TIMEOUT,
-            env=env,
-            cwd=directory,
-            redact=redact_line,
-            on_line=handle_script_line,
-        )
+    try:
+        if mode == "root":
+            proc = _run_as_root(
+                ctx, exec_dir, action, script_path, env, redact=redact_line, on_line=handle_script_line
+            )
+        else:
+            cmd = ["runuser", "-u", user, "--", "bash", script_path]
+            proc = ctx.run_streaming(
+                cmd,
+                timeout=SCRIPT_TIMEOUT,
+                env=env,
+                cwd=app_home,
+                redact=redact_line,
+                on_line=handle_script_line,
+            )
+    finally:
+        shutil.rmtree(exec_dir, ignore_errors=True)
     raw_stdout = proc.stdout or ""
     stdout = _redact(_strip_result_lines(raw_stdout), secrets)
     stderr = _redact(_strip_result_lines(proc.stderr or ""), secrets)
@@ -1736,12 +1703,11 @@ def run_manifest(
         )
     ctx.set_progress(90)
 
-    # 结果卡片本就是给用户看的（含 kind=secret 的登录 Key），所以从未遮罩的输出里解析；
-    # 日志、错误详情与健康检查输出仍一律遮罩。
-    payload = _parse_result(raw_stdout, result_file, ctx)
+    # 结果卡片本就是给用户看的（含 kind=secret 的登录 Key），所以仅从子进程 stdout KHC_RESULT= 解析；
+    # 彻底废除降权目录内 .result.json 回退，日志、错误详情与健康检查输出仍一律遮罩。
+    payload = _parse_result(raw_stdout)
     if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_RESULT_BYTES:
         raise ManifestError("KHC_RESULT 超过 64KB")
-    save_json(result_file, {"manifestId": manifest_id, "instance": name, "action": action}, mode=0o600)
 
     old_facts = recorded_map.get("facts") if (action == "upgrade" and recorded_map) else None
     facts = _extract_facts(payload, existing=old_facts, hook_facts=hook_facts) if action != "uninstall" else {}

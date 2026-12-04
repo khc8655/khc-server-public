@@ -69,8 +69,8 @@ Agent 可写路径 = unit 的 `ReadWritePaths` 全集（system 模式默认值�
 ## 5. 发布包信任链（#32）
 
 - Agent 安装/升级包必须命中 **Ed25519 签名清单**（`docs/engineering/release.md` §4 的发布清单机制）：命令里 `sha256sum -c` 先校验，升级链路再查清单——自建/未登记包被 `release_not_in_manifest` 拒绝（实测 A4，按设计工作）。
-- Agent 升级只允许**拉取式**（Agent 侧从发布地址下载），控制面不推送 Agent 自身的代码。**例外**：应用脚本正文由面板存入 D1，安装时随请求下发（0.13.0 起）。这不是 Agent 自升级，边界见下条。
-- 下发脚本的边界：正文写入前与节点落盘前各校验一次 sha256；运行身份安装时二选一：选「以 root 运行」则脚本拥有节点 root（脚本不签名，主人接受此风险，靠审计与 TOTP 兜底，每次安装、卸载的审计都记录运行身份）；选「新建应用用户」则以应用专属普通用户执行（`runuser -u`），root、uid 0、已有登录账号、管理员组成员一律拒绝；参数走 `KHC_PARAM_*` 环境变量且不进日志；`writes` 只允许家目录相对路径；每次新增/修改/删除定义都写 `audit` 并记录新旧脚本哈希。降权缩小但不消除风险，共用用户或家目录根过大会重新扩大攻击面。
+- Agent 升级只允许**拉取式**（Agent 侧从发布地址下载），控制面不推送 Agent 自身的代码。
+- 应用清单信任链（B3）：应用定义只读来自仓库 `apps/manifests/`（仅 `schema=2`，不再提供控制面在线增删改或 v1 兼容），CI 用 `AGENT_RELEASE_SIGN_KEY` 对规范化载荷（`kind: "khc-app-manifest-v1"`，覆盖 `id`/`version`/`mode`/`user`/各脚本 `sha256`/`unitsSha256`/`writesSha256`）签发 Ed25519 签名并打包为 `/agent/app-manifests-signatures.json`。Worker 转发安装/升级/卸载时注入 `manifestSignature`（`production` 缺签名/篡改直接拒绝），Agent 侧 `release_verify.verify_app_manifest_signature` 使用同一内置公钥强制 fail-closed 验签（未签名或篡改报 400 `manifest_signature_missing` / `manifest_signature_invalid` / `manifest_signature_mismatch`）后才允许建号或落盘执行；运行身份仍记录 `audit`，内置下载源均固定版本并强制 `sha256sum -c`。
 
 ## 6. 防火墙安全网
 
@@ -112,15 +112,14 @@ Agent 可写路径 = unit 的 `ReadWritePaths` 全集（system 模式默认值�
 
 实现：`apps/api/src/lib/secret-refs.ts`（引用解析与命名空间校验）、`apps/api/src/lib/secure-channel.ts`（安全通道检查）。测试覆盖：命名空间隔离 7 项、安全通道 16 项。
 
-## 8. 清单执行器：参数注入防护与安装记录
+## 8. 清单执行器：参数注入防护、执行隔离与安装记录
 
-控制面下发的应用清单由 `agent/khc/app_manifests.py` 执行（随包不再携带任何应用脚本）。
+仓库内置并已签名的应用清单由 `agent/khc/app_manifests.py` 执行（必须先通过 `release_verify.py` 的 `khc-app-manifest-v1` Ed25519 验签）。
 
-### 8.1 参数校验
+### 8.1 参数校验与执行目录隔离
 
-- 参数只经 `KHC_PARAM_<KEY>` 环境变量传入，不拼接命令行；root 模式经 0600 环境文件，用后即删。
-- Agent 侧是权威校验：未声明的参数、类型、整数范围、枚举选项、`maxLength`、`pattern`（整值匹配）、控制字符。失败统一返回 `param_invalid`，`details.field` 指出参数名（未声明的参数给第一个键）。
-- 脚本正文与 sha256 逐字节核对后才落盘；`writes` 只允许 `~/` 相对路径；`create` 模式只接受面板自己建的应用账号。
+- 参数只经 `KHC_PARAM_<KEY>` 环境变量传入，不拼接命令行；执行期脚本与 `.env` 环境文件统一创建在受控隔离目录 `/run/khc-agent/exec/<uuid>`（父目录 `0711`、临时目录与文件 `root:root`，`root` 模式 `0700`、`create` 模式脚本可读可执行且降权用户不可写），执行结束 `finally` 立即清理；彻底废除 `.result.json` 跨用户文件回传，仅从子进程 `stdout` `KHC_RESULT=` 行解析结果卡片。
+- `AppManifestExecutor._ensure_app_home` 的家目录创建父路径强制 `0755 root:root`，叶目录拒绝符号链接/越界 `realpath` 且仅在新建或校验通过后 `chown(..., follow_symlinks=False)`；Agent 侧是权威校验：拒绝非 `schema=2` 与 `recipe_*` 旧动作，校验未声明参数、类型、整数范围、枚举选项、`maxLength`、`pattern`（整值匹配）、控制字符与 `~/` 相对 `writes`。
 
 ### 8.2 安装记录里的参数值
 
