@@ -293,6 +293,8 @@ export interface TopbarProps {
   onThemeChange: (mode: ThemeMode) => void;
   userName?: string;
   onLogout: () => void;
+  onLogoutAll?: () => void;
+  onOpenTotp?: () => void;
   onOpenMenu: () => void;
   /** 顶栏任务入口（仅节点上下文传入；全局页不渲染）。 */
   taskEntry?: ReactNode;
@@ -305,6 +307,8 @@ export function Topbar({
   onThemeChange,
   userName,
   onLogout,
+  onLogoutAll,
+  onOpenTotp,
   onOpenMenu,
   taskEntry,
 }: TopbarProps) {
@@ -348,9 +352,15 @@ export function Topbar({
             iconOnly={false}
             variant="ghost"
             size="sm"
-            items={[{ id: 'logout', label: zh.common.logout, icon: 'lock' }]}
+            items={[
+              ...(onOpenTotp ? [{ id: 'totp', label: '两步验证（TOTP）', icon: 'shield' as const }] : []),
+              ...(onLogoutAll ? [{ id: 'logoutAll', label: '退出全部设备', icon: 'key' as const }] : []),
+              { id: 'logout', label: zh.common.logout, icon: 'lock' as const },
+            ]}
             onSelect={(id) => {
-              if (id === 'logout') onLogout();
+              if (id === 'totp') onOpenTotp?.();
+              else if (id === 'logoutAll') onLogoutAll?.();
+              else if (id === 'logout') onLogout();
             }}
           />
         ) : (

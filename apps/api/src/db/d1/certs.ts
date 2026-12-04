@@ -101,14 +101,21 @@ export class D1CertificateRepo implements CertificateRepo {
 
   async create(input: NewCertificate): Promise<Certificate> {
     const now = nowSec();
+    const id = newId('cert');
     const record = {
-      id: newId('cert'),
+      id,
       name: input.name,
       domainsJson: JSON.stringify(input.domains),
       issuer: input.issuer,
       notAfter: input.notAfter,
-      certPemEnc: await encryptSecret(this.key(), input.certPem, { keyId: this.enc?.keyId }),
-      keyPemEnc: await encryptSecret(this.key(), input.keyPem, { keyId: this.enc?.keyId }),
+      certPemEnc: await encryptSecret(this.key(), input.certPem, {
+        keyId: this.enc?.keyId,
+        aad: `certificates.cert_pem_enc|${id}`,
+      }),
+      keyPemEnc: await encryptSecret(this.key(), input.keyPem, {
+        keyId: this.enc?.keyId,
+        aad: `certificates.key_pem_enc|${id}`,
+      }),
       sourceNodeId: input.sourceNodeId,
       acmeProvider: input.acme?.provider ?? null,
       acmeCredentialKey: input.acme?.credentialKey ?? null,
@@ -167,8 +174,14 @@ export class D1CertificateRepo implements CertificateRepo {
     if (!existing) return null;
     const now = nowSec();
     const material = {
-      certPemEnc: await encryptSecret(this.key(), input.certPem, { keyId: this.enc?.keyId }),
-      keyPemEnc: await encryptSecret(this.key(), input.keyPem, { keyId: this.enc?.keyId }),
+      certPemEnc: await encryptSecret(this.key(), input.certPem, {
+        keyId: this.enc?.keyId,
+        aad: `certificates.cert_pem_enc|${id}`,
+      }),
+      keyPemEnc: await encryptSecret(this.key(), input.keyPem, {
+        keyId: this.enc?.keyId,
+        aad: `certificates.key_pem_enc|${id}`,
+      }),
     };
     const domainsJson = input.domains ? JSON.stringify(input.domains) : JSON.stringify(existing.domains);
     await this.db
@@ -207,8 +220,14 @@ export class D1CertificateRepo implements CertificateRepo {
     return {
       id: record.id,
       domains: record.domains,
-      certPem: await decryptSecret(this.key(), record.certPemEnc, options),
-      keyPem: await decryptSecret(this.key(), record.keyPemEnc, options),
+      certPem: await decryptSecret(this.key(), record.certPemEnc, {
+        ...options,
+        aad: `certificates.cert_pem_enc|${record.id}`,
+      }),
+      keyPem: await decryptSecret(this.key(), record.keyPemEnc, {
+        ...options,
+        aad: `certificates.key_pem_enc|${record.id}`,
+      }),
     };
   }
 

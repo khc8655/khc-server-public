@@ -169,6 +169,7 @@ async function commandTarget(
     if (!env.MASTER_ENC_KEY) throw new AppError(503, 'misconfigured', 'MASTER_ENC_KEY 未配置');
     const tunnelToken = await decryptSecret(env.MASTER_ENC_KEY, tunnel.tokenEnc, {
       previousKey: env.MASTER_ENC_KEY_PREVIOUS,
+      aad: 'tunnels.token_enc',
     });
     if (!tunnelToken) {
       throw new AppError(409, 'tunnel_token_unavailable', '隧道 Token 无法解密，请重新保存隧道配置');
@@ -196,16 +197,21 @@ export function nodeBootstrapRoutes(deps: AppDeps): Hono<AppBindings> {
   const router = new Hono<AppBindings>();
 
   router.get('/nodes/:id/bootstrap/tls', async (c) => {
-    const nodeId = c.req.param('id');
-    const allowed = await allowRequest(
-      { db: c.env.DB, kv: c.env.KV },
-      `bootstrap-tls:${nodeId}`,
-      20,
+    const clientIp =
+      c.req.header('cf-connecting-ip') ??
+      c.req.header('x-real-ip') ??
+      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+      'unknown';
+    const ipAllowed = await allowRequest(
+      { db: c.env.DB },
+      `bootstrap-tls-ip:${clientIp}`,
+      30,
       60,
     );
-    if (!allowed) {
+    if (!ipAllowed) {
       throw new AppError(429, 'too_many_attempts', '证书引导拉取过于频繁，请稍后再试');
     }
+    const nodeId = c.req.param('id');
     const node = await deps.nodes.get(nodeId);
     if (!node) throw unauthorized('节点鉴权失败');
     const token = await nodeToken(c.env, node);
@@ -219,8 +225,20 @@ export function nodeBootstrapRoutes(deps: AppDeps): Hono<AppBindings> {
       ts: c.req.header('x-khc-ts'),
       nonce: c.req.header('x-khc-nonce'),
       sig: c.req.header('x-khc-sig'),
+      claimNonce: c.env.DB
+        ? (cacheKey, ttlSec) => allowRequest({ db: c.env.DB }, `bootstrap-nonce:${cacheKey}`, 1, ttlSec)
+        : undefined,
     });
     if (!ok) throw unauthorized('节点 HMAC 签名无效或已过期');
+    const nodeAllowed = await allowRequest(
+      { db: c.env.DB },
+      `bootstrap-tls:${node.id}`,
+      20,
+      60,
+    );
+    if (!nodeAllowed) {
+      throw new AppError(429, 'too_many_attempts', '证书引导拉取过于频繁，请稍后再试');
+    }
     if (node.accessMode !== 'domain' || !node.tlsCertId) {
       throw notFound('节点尚未绑定面板证书');
     }

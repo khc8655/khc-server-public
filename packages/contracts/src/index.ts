@@ -106,7 +106,10 @@ export const totpCodeRequestSchema = z.object({
 export type TotpCodeRequest = z.infer<typeof totpCodeRequestSchema>;
 
 /** GET /api/v1/auth/me */
-export const meResponseSchema = z.object({ user: authUserSchema });
+export const meResponseSchema = z.object({
+  user: authUserSchema,
+  totpEnabled: z.boolean().optional(),
+});
 export type MeResponse = z.infer<typeof meResponseSchema>;
 
 // ---------------------------------------------------------------------------
@@ -202,13 +205,17 @@ export const nodeSchema = z.object({
 });
 export type Node = z.infer<typeof nodeSchema>;
 
-/** Agent 入口地址：允许域名或裸 IP（IP 由 Worker 走 TCP socket，域名走 fetch） */
+/** Agent 入口地址：允许域名或裸 IP（IP 由 Worker 走 TCP socket，域名走 fetch），不允许凭据/路径/查询串 */
 const endpointUrlSchema = z
   .string()
   .trim()
   .url()
   .max(255)
-  .regex(/^https?:\/\//i, '必须是 http(s) 地址');
+  .regex(/^https?:\/\//i, '必须是 http(s) 地址')
+  .regex(
+    /^https?:\/\/(?:\[[0-9a-fA-F:]+\]|[^/?#@:\s]+)(?::\d{1,5})?\/?$/i,
+    '入口地址只允许协议、主机名与端口，不能包含凭据、路径或查询串',
+  );
 
 /** POST /api/v1/nodes：响应里一次性返回 token（之后不再回显） */
 export const createNodeRequestSchema = z.object({
@@ -505,7 +512,13 @@ export type RevisionListResponse = z.infer<typeof revisionListResponseSchema>;
 /** POST /api/v1/nodes/:id/apps/:app/:action 的请求体 */
 export const appActionRequestSchema = z.object({
   params: z.record(z.string(), z.unknown()).default({}),
-  idempotencyKey: z.string().trim().min(1).max(128).optional(),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9._:-]+$/, '幂等键只允许字母、数字与 . _ : -')
+    .optional(),
 });
 export type AppActionRequest = z.infer<typeof appActionRequestSchema>;
 

@@ -14,8 +14,6 @@ import type {
 export interface Env {
   /** D1 数据库 */
   DB: D1Database;
-  /** 限流（可选；未绑定时退化为进程内） */
-  KV?: KVNamespace;
   /** 静态资源（apps/web/dist） */
   ASSETS: Fetcher;
   /**

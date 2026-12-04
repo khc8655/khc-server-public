@@ -23,7 +23,7 @@ import SitesPage from '../apps/caddy/page';
 import SettingsPage from '../pages/SettingsPage';
 import HubSettingsPage from '../apps/node-settings/page';
 import { NotFoundPage } from '../pages/GlobalPages';
-import GalleryPage from '../dev/gallery/GalleryPage';
+import { lazyRouteComponent } from '@tanstack/react-router';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -234,10 +234,10 @@ const certsRedirectRoute = createRoute({
 const galleryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/dev/gallery',
-  component: GalleryPage,
+  component: lazyRouteComponent(() => import('../dev/gallery/GalleryPage')),
 });
 
-const routeTree = rootRoute.addChildren([
+const baseRoutes = [
   loginRoute,
   indexRoute,
   hubsRoute,
@@ -254,8 +254,11 @@ const routeTree = rootRoute.addChildren([
   hubSettingsRoute,
   settingsRoute,
   certsRedirectRoute,
-  galleryRoute,
-]);
+];
+
+const routeTree = rootRoute.addChildren(
+  import.meta.env.DEV ? [...baseRoutes, galleryRoute] : baseRoutes,
+);
 
 export function createAppRouter(queryClient: QueryClient, history?: RouterHistory) {
   const router = createRouter({
@@ -273,7 +276,8 @@ export function createAppRouter(queryClient: QueryClient, history?: RouterHistor
     // 从未登录过（首次打开）交给 requireSession 的普通重定向，不提示「已过期」。
     if (queryClient.getQueryData(['auth', 'me']) === undefined) return;
     redirecting = true;
-    queryClient.removeQueries({ queryKey: ['auth', 'me'] });
+    // B1：401 会话过期时清空全部查询缓存（含内存中的 WG 私钥与日志），避免退出后仍驻留内存。
+    queryClient.clear();
     const target = safeRedirectTarget(location.href);
     void router
       .navigate({ to: '/login', search: { redirect: target, expired: true } })

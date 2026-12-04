@@ -8,6 +8,7 @@ export const SESSION_TTL_SEC = 8 * 60 * 60;
 export const SESSION_EPOCH_KEY = 'auth.session_epoch';
 export const TOTP_SECRET_KEY = 'auth.totp_secret';
 export const TOTP_PENDING_KEY = 'auth.totp_pending';
+export const TOTP_LAST_STEP_KEY = 'auth.totp_last_step';
 export const SESSION_EPOCH_CACHE_TTL_MS = 15_000;
 
 interface EpochCacheEntry {

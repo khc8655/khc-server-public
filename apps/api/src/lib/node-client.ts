@@ -110,12 +110,18 @@ function randomNonce(): string {
 
 const BOOTSTRAP_WINDOW_SEC = 60;
 const BOOTSTRAP_NONCE_TTL_MS = 120_000;
+const MAX_BOOTSTRAP_NONCES = 4096;
 const bootstrapNonceCache = new Map<string, number>();
 
 function pruneBootstrapNonces(nowMs: number): void {
   if (bootstrapNonceCache.size < 256) return;
   for (const [key, expiresAt] of bootstrapNonceCache) {
     if (expiresAt <= nowMs) bootstrapNonceCache.delete(key);
+  }
+  while (bootstrapNonceCache.size >= MAX_BOOTSTRAP_NONCES) {
+    const oldest = bootstrapNonceCache.keys().next().value;
+    if (oldest === undefined) break;
+    bootstrapNonceCache.delete(oldest);
   }
 }
 
@@ -149,6 +155,7 @@ export async function verifyAgentRequestSignature(input: {
   nonce: string | undefined;
   sig: string | undefined;
   nowMs?: number;
+  claimNonce?: (cacheKey: string, ttlSec: number) => Promise<boolean>;
 }): Promise<boolean> {
   const nowMs = input.nowMs ?? Date.now();
   const tsText = input.ts?.trim() ?? '';
@@ -183,8 +190,11 @@ export async function verifyAgentRequestSignature(input: {
   );
   if (!ok) return false;
 
-  pruneBootstrapNonces(nowMs);
   const cacheKey = `${input.scopeKey}:${nonce}`;
+  if (input.claimNonce) {
+    return input.claimNonce(cacheKey, Math.ceil(BOOTSTRAP_NONCE_TTL_MS / 1000));
+  }
+  pruneBootstrapNonces(nowMs);
   const existing = bootstrapNonceCache.get(cacheKey);
   if (existing !== undefined && existing > nowMs) return false;
   bootstrapNonceCache.set(cacheKey, nowMs + BOOTSTRAP_NONCE_TTL_MS);
@@ -257,10 +267,49 @@ function hasAgentErrorCode(parsed: unknown): boolean {
  * 换 TCP 重发既会掩盖真实原因，又可能对写动作重复执行。故只有"403 且响应体
  * 不是合法 Agent 错误信封"才算边缘拦截。
  */
+const MAX_AGENT_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_EDGE_PROBE_BYTES = 4096;
+const HEADER_CONTROL_RE = /[\r\n\0]/;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`Agent 响应超过 ${maxBytes} 字节上限`);
+    }
+    return new TextDecoder().decode(buf);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Agent 响应超过 ${maxBytes} 字节上限`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
+}
+
 async function isEdgeBlock(response: Response): Promise<boolean> {
   if (response.status !== 403) return false;
   try {
-    const text = await response.clone().text();
+    const text = await readBoundedText(response.clone(), MAX_EDGE_PROBE_BYTES);
     return !hasAgentErrorCode(text ? JSON.parse(text) : null);
   } catch {
     // 非 JSON（CF 错误页 / 空 body）按边缘拦截处理，保留原有回退行为
@@ -326,6 +375,12 @@ export class HttpAgentClient implements AgentClient {
     // F-M1：每次传输尝试独立签名。fetch 超时/失败后请求可能已送达 Agent，
     // nonce 已被防重放缓存消耗；TCP 回退若复用同一签名头会被 Agent 401
     // （nonce_replayed）拒绝。幂等键跨尝试保留：写动作由 Agent 侧去重兜底。
+    if (HEADER_CONTROL_RE.test(path)) {
+      throw new RouteAttemptError('请求路径含非法控制字符', false);
+    }
+    if (opts.idempotencyKey && HEADER_CONTROL_RE.test(opts.idempotencyKey)) {
+      throw new RouteAttemptError('idempotencyKey 含非法控制字符', false);
+    }
     const signFresh = async (): Promise<Record<string, string>> => {
       const headers = await signAgentRequest(token, method, path, bodyText);
       return {
@@ -350,8 +405,13 @@ export class HttpAgentClient implements AgentClient {
           method,
           headers: await signFresh(),
           body: body === undefined ? undefined : bodyText,
+          redirect: 'manual',
           signal: AbortSignal.timeout(Math.min(budget, FETCH_TIMEOUT_CAP_MS)),
         });
+        if (fetched.status >= 300 && fetched.status < 400) {
+          await fetched.body?.cancel().catch(() => {});
+          throw new RouteAttemptError(`Agent 拒绝跟随重定向（HTTP ${fetched.status}）`, false);
+        }
         if (await isEdgeBlock(fetched)) {
           // 403 且非 Agent 信封：多为 Cloudflare 边缘拦截（error 1003 等），
           // 不代表 Agent 本意；改走 TCP 重试同一路由（T1）。
@@ -360,6 +420,7 @@ export class HttpAgentClient implements AgentClient {
           response = fetched;
         }
       } catch (error) {
+        if (error instanceof RouteAttemptError) throw error;
         // 弱网/连接失败：路由内回退 TCP（T1）
         routeTimedOut ||= isTimeoutError(error);
         routeErrors.push(`fetch: ${describeChannelError(error)}`);
@@ -447,7 +508,14 @@ export class HttpAgentClient implements AgentClient {
       this.cooldown.set(node.id, Date.now() + penaltyMs);
       throw new HubUnreachableError('Hub 不可达（按选定方案接入失败）', errors, timedOut);
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readBoundedText(response, MAX_AGENT_RESPONSE_BYTES);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      errors[target.route] = msg;
+      throw new HubUnreachableError('Hub 响应异常（超出大小上限）', errors);
+    }
     let parsed: unknown;
     let agentEnvelope = false;
     try {

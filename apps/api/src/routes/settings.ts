@@ -13,8 +13,18 @@ import type { SettingsRepo } from '../domain/repos';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
 import { parseJsonBody, parseParams } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
-import { buildOtpauthUri, generateTotpSecret, verifyTotp } from '../lib/totp';
-import { TOTP_PENDING_KEY, TOTP_SECRET_KEY, bumpSessionEpoch } from '../lib/session';
+import { buildOtpauthUri, generateTotpSecret, verifyTotpStep } from '../lib/totp';
+import {
+  TOTP_LAST_STEP_KEY,
+  TOTP_PENDING_KEY,
+  TOTP_SECRET_KEY,
+  bumpSessionEpoch,
+} from '../lib/session';
+import { isRateLimited, recordRateLimitHit } from '../lib/rate-limit';
+
+const TOTP_MANAGE_RL_KEY = 'totp:manage:fail';
+const TOTP_MANAGE_FAIL_LIMIT = 10;
+const TOTP_MANAGE_WINDOW_SEC = 300;
 
 const APP_SECRET_KEY_RE = /^app\.[a-z][a-z0-9-]{0,47}\.[a-z][a-z0-9_]{0,31}$/;
 
@@ -93,14 +103,20 @@ export function settingsRoutes(deps: AppDeps): Hono<AppBindings> {
 
   /** 校验 6 位验证码后把 secret 转正写入 auth.totp_secret，并递增会话版本 */
   router.post('/auth/totp/enable', requireAuth, async (c) => {
+    if (await isRateLimited({ db: c.env.DB }, TOTP_MANAGE_RL_KEY, TOTP_MANAGE_FAIL_LIMIT)) {
+      throw new AppError(429, 'too_many_attempts', '尝试次数过多，请 5 分钟后再试');
+    }
     if (await readSecret(deps.settings, TOTP_SECRET_KEY)) throw conflict('TOTP 已启用');
     const body = await parseJsonBody(c, totpCodeRequestSchema);
     const pending = await readSecret(deps.settings, TOTP_PENDING_KEY);
     if (!pending) throw new AppError(400, 'totp_setup_required', '请先获取设置密钥');
-    if (!(await verifyTotp(pending, body.code))) {
+    const matchedStep = await verifyTotpStep(pending, body.code);
+    if (matchedStep === null) {
+      await recordRateLimitHit({ db: c.env.DB }, TOTP_MANAGE_RL_KEY, TOTP_MANAGE_WINDOW_SEC);
       throw new AppError(401, 'invalid_credentials', '验证码错误');
     }
     await deps.settings.put(TOTP_SECRET_KEY, pending);
+    await deps.settings.put(TOTP_LAST_STEP_KEY, matchedStep);
     await deps.settings.remove(TOTP_PENDING_KEY);
     await bumpSessionEpoch(deps.settings);
     await deps.audit.log({ actor: c.get('user').name, action: 'auth.totp.enable' });
@@ -109,14 +125,22 @@ export function settingsRoutes(deps: AppDeps): Hono<AppBindings> {
 
   /** 校验当前验证码后清除 TOTP 设置，并递增会话版本 */
   router.post('/auth/totp/disable', requireAuth, async (c) => {
+    if (await isRateLimited({ db: c.env.DB }, TOTP_MANAGE_RL_KEY, TOTP_MANAGE_FAIL_LIMIT)) {
+      throw new AppError(429, 'too_many_attempts', '尝试次数过多，请 5 分钟后再试');
+    }
     const current = await readSecret(deps.settings, TOTP_SECRET_KEY);
     if (!current) throw new AppError(400, 'totp_not_enabled', 'TOTP 未启用');
     const body = await parseJsonBody(c, totpCodeRequestSchema);
-    if (!(await verifyTotp(current, body.code))) {
+    const lastRaw = await deps.settings.getValue(TOTP_LAST_STEP_KEY);
+    const lastStep = typeof lastRaw === 'number' && Number.isFinite(lastRaw) ? lastRaw : undefined;
+    const matchedStep = await verifyTotpStep(current, body.code, undefined, undefined, lastStep);
+    if (matchedStep === null) {
+      await recordRateLimitHit({ db: c.env.DB }, TOTP_MANAGE_RL_KEY, TOTP_MANAGE_WINDOW_SEC);
       throw new AppError(401, 'invalid_credentials', '验证码错误');
     }
     await deps.settings.remove(TOTP_SECRET_KEY);
     await deps.settings.remove(TOTP_PENDING_KEY);
+    await deps.settings.remove(TOTP_LAST_STEP_KEY);
     await bumpSessionEpoch(deps.settings);
     await deps.audit.log({ actor: c.get('user').name, action: 'auth.totp.disable' });
     return c.json(okResponseSchema.parse({ ok: true }));

@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.50.0] - 2026-12-04
+### Security
+- 控制面鉴权加固：补齐登录页与顶栏两步验证（TOTP）及「退出全部设备」入口，启用时间步防重放与全局失败限流，移除 `Server-Timing` 侧信道与 D1 读副本代理。
+- 传输与加密加固：D1 敏感字段升级为 `enc:v3` 上下文 AAD 绑定加密；Worker 出站禁自动跟随 `3xx` 重定向并限响应体大小，`tcpFetch` 拦截 CRLF 注入，生产环境禁私网/元数据节点入口，明文通道禁传应用口令与 WG 私钥。
+- 前端与 CI 加固：启用严格 CSP（`script-src 'self'`）与 `/api/v1/*` `no-store`，`<Link>` 与结果卡片强制 `http(s)` 白名单，401 过期清空内存缓存，关闭生产 sourcemap，CI 锁死 Action Commit SHA。
+
 ## [0.49.1] - 2026-12-01
 ### Changed
 - 视觉标准化（B1）：统一侧栏/顶栏/节点工作区栏激活态与细线边界、表头与分段控件对比度、抽屉头底分隔、登录状态胶囊及深色边框令牌。

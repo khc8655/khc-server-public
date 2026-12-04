@@ -1,14 +1,14 @@
 # 安全与边界说明（security-boundaries）
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：`agent/khc-agent.service`、`apps/api/src/lib/rate-limit.ts`、`apps/api/src/lib/agent-commands.ts`
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：`agent/khc-agent.service`、`apps/api/src/lib/rate-limit.ts`、`apps/api/src/lib/agent-commands.ts`
 > 范围：回答"装了这个 Agent / 这个 Worker 之后，它们到底被授权做什么、不能做什么"；面向安全审计与边界自查
 
 ## 1. 控制面（Worker + 面板）
 
-- **会话**：登录成功发 JWT cookie `khc_sess`，有效期 8h（`SESSION_TTL_SEC`）；所有 `/api/v1` 路由（除登录本身）要求会话。启用 TOTP 后登录需追加 6 位验证码，令牌携带会话版本 `ver`（取自 settings 的 `auth.session_epoch`）；启用/禁用 TOTP 或「全部登出」递增该版本，当前浏览器立刻清除会话并刷新本 isolate 缓存，但其他设备 / 其他 isolate 上的既有旧会话受 15 秒 isolate 缓存（`SESSION_EPOCH_CACHE_TTL_MS`）叠加 D1 读副本同步延迟（通常数秒）影响，仍可短暂有效（8h TTL 与 cookie 名称/属性不变）。通用设置接口 `PUT/DELETE /api/v1/settings/:key` 拒绝操作 `auth.*` 前缀键（`403 forbidden_setting_key`），`auth.totp_secret`、`auth.totp_pending`、`auth.session_epoch` 等鉴权内部键只能由 `/auth/*` 专用端点读写。
-- **D1 读副本一致性书签**：`/api/*` 响应按需追加 `khc_d1bm` Cookie（`HttpOnly; Secure; SameSite=Strict; Path=/api; Max-Age=28800`，不设 `Domain`），仅携带非敏感的 Cloudflare D1 Read Replication 提交书签，用于保证单浏览器读己之写顺序一致，不含用户身份、令牌或业务密文；退出登录（`/api/v1/auth/logout` 与 `/api/v1/auth/logout-all`）时同步以 `Max-Age=0` 清除。
-- **登录限流**：10 次失败 / 300s / 每源 IP，第 11 次 429。存储三级降级（P1-C，迁移 0006）：**D1 单语句原子 upsert**（`INSERT ... ON CONFLICT DO UPDATE ... RETURNING`，跨 isolate 计数，主路径）→ KV（未绑定则跳过）→ 进程内 Map（本地 dev 兜底）。存储异常不阻塞登录主路径。
-- **Worker→Agent 传输**：域名走原生 fetch，裸 IP 走 `cloudflare:sockets` TCP 通道（同一接入方案内的两条传输通道）；均要求 HMAC 签名（见 §4）。**接入方案口径（2026-11-06 修订，取代 D-3「直连首选 / Tunnel 备用」）**：三种**并列**方案，节点创建/配置时**选定其一**，运行时只走该方案，失败即报错，无主备、无跨方案回退——
+- **会话与两步验证**：登录成功发签名 Cookie `khc_sess`（有效期 8h，`SESSION_TTL_SEC`）；所有 `/api/v1` 路由（除白名单外）默认要求会话，响应统一带 `Cache-Control: private, no-store` 与 `X-Content-Type-Options: nosniff`。启用 TOTP 后登录需在单步表单追加 6 位验证码（记录 `auth.totp_last_step` 防止时间步重放），顶栏用户菜单提供 TOTP 绑定/关闭与「退出全部设备」；启用/禁用 TOTP 或全部登出递增 `auth.session_epoch`，401 会话过期时前端立即清空查询缓存。通用设置接口拒绝修改 `auth.*` 前缀键（`403 forbidden_setting_key`）。
+- **登录限流与响应头**：面向单管理员 + 国内第三方 CDN 共享回源 IP 拓扑，登录采用**全局仅统计失败次数**（10 次失败 / 300s 触发 429，正常登录不耗配额，跨 IP 轮换亦命中同一全局上限）；主路径为 D1 单语句原子 upsert，异常时退化为有界内存 Map。静态页面启用严格 CSP（`default-src 'self'; script-src 'self'; frame-ancestors 'none'`）与 `Referrer-Policy: no-referrer`，生产构建关闭 sourcemap。
+- **D1 密文上下文绑定**：`apps/api/src/lib/crypto.ts` 对新写入敏感列采用 `enc:v3:<keyId>:`（HKDF-SHA256 派生密钥 + AES-GCM `additionalData` 绑定 `table.column|rowId`），防止跨表/跨列/跨行密文互换；兼容解密存量 `v2`/无前缀密文，拒绝未加密明文回退。
+- **Worker→Agent 传输与防 SSRF**：域名走原生 `fetch`（强制 `redirect: 'manual'` 拒绝 3xx、流式限制响应体 2 MiB 上限），裸 IP 走 `cloudflare:sockets` TCP 通道（拒绝头/路径含 CRLF/NUL 与冲突 `Content-Length`）；生产环境拒绝把节点入口指向回环、私网或云元数据地址（`400 forbidden_endpoint`）。Manifest v2 控制面 Hook URL 变量强制 URL 编码并拦截路径穿越；`/bootstrap/tls` 先按源 IP 限流、验签并经 D1 原子登记 nonce。**接入方案口径**为三种并列方案、节点选定其一、无跨方案回退——
   - **方案 A：https + 域名 + 公网可信证书直连**（域名/IP 证书，平台强制校验证书）。Agent 支持直接 TLS 监听（`--tls-cert` / `--tls-key`，主端口复用，SIGHUP 热重载）；Worker 侧拒绝明文通道下发证书私钥/DNS 凭据（`secure-channel.ts`，400 `insecure_channel_secret`，development 豁免）。
   - **方案 B：Cloudflare Tunnel**（cloudflared 常驻出站、Agent 绑 `127.0.0.1:<originPort>` 明文 HTTP，Cloudflare Tunnel Public Hostname 源站服务须配置为 `HTTP` 而非 `HTTPS`，外网 TLS 由 Cloudflare 托管），适用于无入站端口或备案/端口受限节点，**不是 A 失败后的兜底**。
   - **方案 C：https + 域名 + 自签证书**：Worker 直连自签在平台侧不可行（无跳过校验/自定义 CA 开关），只能把自签放在 Tunnel 源站段（`caPool` / `originServerName`）或 Workers VPC 私有服务段。

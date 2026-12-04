@@ -118,6 +118,7 @@ async function loadConfig(deps: AppDeps, env: Env): Promise<CfDnsConfig | null> 
   if (!env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
   const token = await decryptSecret(env.MASTER_ENC_KEY, stored.encToken, {
     previousKey: env.MASTER_ENC_KEY_PREVIOUS,
+    aad: 'cf_dns.legacy_token',
   });
   if (!token) return null;
   return {
@@ -138,6 +139,7 @@ export async function loadCfAccounts(deps: AppDeps, env: Env): Promise<AccountRu
       if (!account || typeof account.encToken !== 'string') continue;
       const token = await decryptSecret(env.MASTER_ENC_KEY, account.encToken, {
         previousKey: env.MASTER_ENC_KEY_PREVIOUS,
+        aad: `cf_dns.token|${account.id}`,
       });
       if (!token) continue;
       result.push({
@@ -185,6 +187,7 @@ async function persistAccounts(deps: AppDeps, env: Env, accounts: AccountRuntime
       // 明文 Token 只在内存里流转；落库前逐条加密
       encToken: await encryptSecret(env.MASTER_ENC_KEY, account.token, {
         keyId: env.MASTER_ENC_KEY_ID,
+        aad: `cf_dns.token|${account.id}`,
       }),
       enabled: account.enabled,
       zones: account.zones,
@@ -336,6 +339,7 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
         body.token !== undefined
           ? await encryptSecret(c.env.MASTER_ENC_KEY, body.token, {
               keyId: c.env.MASTER_ENC_KEY_ID,
+              aad: 'cf_dns.legacy_token',
             })
           : existing?.encToken ?? '',
       zoneName: body.zoneName ?? existing?.zoneName ?? '',

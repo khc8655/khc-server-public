@@ -378,8 +378,8 @@ describe('TOTP 管理端点与会话撤销', () => {
     expect(bad.status).toBe(401);
     expect(await ctx.settings.getValue(TOTP_SECRET_KEY)).toBeNull();
 
-    // enable 正确 code → 200：secret 转正、pending 清除、epoch 递增，响应零回显
-    const code = await totpAt(setupBody.secret, nowSec());
+    // enable 正确 code（前一步） → 200：secret 转正、pending 清除、epoch 递增，响应零回显
+    const code = await totpAt(setupBody.secret, nowSec() - TOTP_PERIOD);
     const enable = await ctx.app.request(
       '/api/v1/auth/totp/enable',
       { method: 'POST', headers: authHeaders(cookie), body: JSON.stringify({ code }) },
@@ -395,24 +395,29 @@ describe('TOTP 管理端点与会话撤销', () => {
     const oldMe = await ctx.app.request('/api/v1/auth/me', { headers: { cookie } }, ctx.env);
     expect(oldMe.status).toBe(401);
 
-    // 重新登录：缺 code 401，带正确 code 200（新 token ver=1）
+    // 重新登录：缺 code 401；重放刚用过的旧步长 code 也被拒（RFC 6238 防重放）；新步长 200
     expect((await loginRequest(ctx, { password: 'test-pass' })).status).toBe(401);
+    expect((await loginRequest(ctx, { password: 'test-pass', totp: code })).status).toBe(401);
+    const loginCode = await totpAt(setupBody.secret, nowSec());
     const relogin = await loginRequest(ctx, {
       password: 'test-pass',
-      totp: await totpAt(setupBody.secret, nowSec()),
+      totp: loginCode,
     });
     expect(relogin.status).toBe(200);
+    // 重放同一步长的登录码被拒
+    expect((await loginRequest(ctx, { password: 'test-pass', totp: loginCode })).status).toBe(401);
     const cookie2 = relogin.headers.get('set-cookie')?.split(';')[0] ?? '';
     const me2 = await ctx.app.request('/api/v1/auth/me', { headers: { cookie: cookie2 } }, ctx.env);
     expect(me2.status).toBe(200);
+    expect(await me2.json()).toMatchObject({ user: { name: 'admin' }, totpEnabled: true });
 
-    // disable 正确 code → 200：secret 清除、epoch 再递增
+    // disable 正确 code（下一步） → 200：secret 清除、epoch 再递增
     const disable = await ctx.app.request(
       '/api/v1/auth/totp/disable',
       {
         method: 'POST',
         headers: authHeaders(cookie2),
-        body: JSON.stringify({ code: await totpAt(setupBody.secret, nowSec()) }),
+        body: JSON.stringify({ code: await totpAt(setupBody.secret, nowSec() + TOTP_PERIOD) }),
       },
       ctx.env,
     );
@@ -439,7 +444,7 @@ describe('TOTP 管理端点与会话撤销', () => {
       {
         method: 'POST',
         headers: authHeaders(cookie),
-        body: JSON.stringify({ code: await totpAt(secret, nowSec()) }),
+        body: JSON.stringify({ code: await totpAt(secret, nowSec() - TOTP_PERIOD) }),
       },
       ctx.env,
     );

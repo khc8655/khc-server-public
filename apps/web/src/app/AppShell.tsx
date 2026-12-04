@@ -28,7 +28,7 @@ import {
   hubQueryOptions,
   meQueryOptions,
 } from '../data/queries';
-import { logout } from '../data/auth';
+import { logout, logoutAll } from '../data/auth';
 import { ApiError } from '../data/client';
 import { getAppMeta } from '../apps/registry';
 import {
@@ -45,6 +45,7 @@ import {
   useConnectionIndicator,
 } from './HubChannelsProvider';
 import { TaskCenter } from './TaskCenter';
+import { TotpDrawer } from './TotpDrawer';
 
 /** 全局外壳：左侧固定控制台 + 节点直达列表；右侧单行清爽工作区。 */
 /**
@@ -89,6 +90,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [totpOpen, setTotpOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
   const [notices, setNotices] = useState<ErrorNoticeItem[]>([]);
@@ -287,6 +289,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
     }
   }
 
+  async function handleLogoutAll() {
+    try {
+      await logoutAll();
+    } finally {
+      queryClient.clear();
+      await router.navigate({ href: paths.login });
+    }
+  }
+
   const handleSelectHub = useCallback(
     (nextHubId: string) => {
       if (match?.section) {
@@ -330,6 +341,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
       onThemeChange={theme.setMode}
       userName={me.data?.user.name}
       onLogout={() => void handleLogout()}
+      onLogoutAll={() => void handleLogoutAll()}
+      onOpenTotp={() => setTotpOpen(true)}
       onOpenMenu={() => setMobileOpen(true)}
       taskEntry={taskEntry}
     />
@@ -368,7 +381,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 {controlPlaneError}
                 <HubReadOnlyNotice />
                 {children}
-              </div>
+                <TotpDrawer
+          open={totpOpen}
+          enabled={Boolean(me.data?.totpEnabled)}
+          onClose={() => setTotpOpen(false)}
+          onSessionRevoked={() => {
+            setTotpOpen(false);
+            queryClient.clear();
+            void router.navigate({ href: paths.login });
+          }}
+        />
+      </div>
             </HubChannelsProvider>
           ) : (
             <>
@@ -379,7 +402,17 @@ export default function AppShell({ children }: { children: ReactNode }) {
               </main>
             </>
           )}
-        </div>
+          <TotpDrawer
+          open={totpOpen}
+          enabled={Boolean(me.data?.totpEnabled)}
+          onClose={() => setTotpOpen(false)}
+          onSessionRevoked={() => {
+            setTotpOpen(false);
+            queryClient.clear();
+            void router.navigate({ href: paths.login });
+          }}
+        />
+      </div>
         <CommandPalette
           open={paletteOpen}
           groups={paletteGroups}
@@ -400,6 +433,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
             if (id === 'action:cert.create') {
               void router.navigate({ href: '/settings?tab=certs&drawer=issue' });
             }
+          }}
+        />
+        <TotpDrawer
+          open={totpOpen}
+          enabled={Boolean(me.data?.totpEnabled)}
+          onClose={() => setTotpOpen(false)}
+          onSessionRevoked={() => {
+            setTotpOpen(false);
+            queryClient.clear();
+            void router.navigate({ href: paths.login });
           }}
         />
       </div>

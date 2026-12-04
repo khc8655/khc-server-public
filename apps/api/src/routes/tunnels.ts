@@ -57,6 +57,7 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
       originPort: body.originPort,
       tokenEnc: await encryptSecret(c.env.MASTER_ENC_KEY, body.token, {
         keyId: c.env.MASTER_ENC_KEY_ID,
+        aad: 'tunnels.token_enc',
       }),
     });
     await deps.audit.log({
@@ -87,6 +88,7 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
         ? {
             tokenEnc: await encryptSecret(c.env.MASTER_ENC_KEY, body.token, {
               keyId: c.env.MASTER_ENC_KEY_ID,
+              aad: 'tunnels.token_enc',
             }),
           }
         : {}),
