@@ -47,7 +47,7 @@ Agent 可写路径 = unit 的 `ReadWritePaths` 全集（system 模式默认值�
 | `/root/.ssh`（授权用户家目录） | hub self `keys.*` 管理 authorized_keys |
 | `/etc/cron.d` | host-ops `cron.*` 管理的 `khc-*` 条目（只写 `khc-` 前缀白名单文件，条目名/内容强校验） |
 
-白名单之外的家目录只读、`/usr`/`/boot` 只读；其余路径写操作被沙箱拦截。
+白名单之外的家目录只读、`/usr`/`/boot` 只读；其余路径写操作被沙箱拦截。此外，`Kernel._safe_path` 在写盘前强制校验目标非符号链接且 `os.path.realpath` 落在受管目录前缀白名单内（不含 `/etc/cron.d`），`chown` 均使用 `follow_symlinks=False` 防止符号链接逃逸；`StateStore` 与 `Task.to_record` 落盘前剥离 `keyPem`/`privateKey`/`presharedKey` 并脱敏 `kind="secret"` 卡片；`Ctx.download` 仅允许 `https://` 且禁止重定向到非 HTTPS 协议。Caddy 静态站 `root` 限制在 `/var/www/`（含 `realpath` 防逃逸），日志 `log.path` 限制在 `/var/log/caddy/`。
 
 ### 3.1 旧机器升级时的白名单补齐（F-L2/F-L3）
 
@@ -62,7 +62,7 @@ Agent 可写路径 = unit 的 `ReadWritePaths` 全集（system 模式默认值�
 
 ### 4.1 Agent 并发上限与过载行为（PP-E-03，设计性保护）
 
-- Agent 的 `ThreadingHTTPServer` 固定 `max_workers=64`：**accept 后、TLS 握手前**抢全局槽位，抢不到直接关闭 TCP，不写 HTTP 响应。
+- Agent 的 `ThreadingHTTPServer` 固定 `max_workers=64`，全响应强制 `Connection: close`（防止空闲 keep-alive 占满工作槽或未读请求体串流），TLS 强制 `TLSv1.2+`：**accept 后、TLS 握手前**抢全局槽位，抢不到直接关闭 TCP，不写 HTTP 响应。`X-Khc-Sig` 校验严格 64 位小写 hex（防非 ASCII 异常）；`X-Khc-Self-Check` 版本豁免仅限回环来源（`127.0.0.1` / `::1`）。`uninstall.sh` 按 PID 文件停止进程，不使用 `pkill -f`。
 - 该上限同样约束 `/health`（没有独立小池），因此在 50 空 TCP + 50 慢 TLS 洪水期间，探活可能被拒（实测 20 次中 8 次 RST/SSL EOF）；洪水断开后自动恢复（10/10 成功）。
 - 这是有意的资源保护：宁可拒绝新连接，也不让慢握手/端口扫描拖垮已有请求与 accept 循环。面板侧由 30s 冷却与快照兜底，不视为节点故障。
 
@@ -178,8 +178,7 @@ curl -s http://<ip>:<port>/health          # 唯一无鉴权端点，只回 ok+v
   真机核对见 `docs/verification/2026-11-16/ui-polish-u3-peer-isolation.md`。
 - **指定互通必须双向点名**：只有双方都把对方列进 `reachPeers` 才放行。单向放行会造成
   「用户以为隔离了、实际能被对端连进来」的安全假象。
-- **自定义 `postUp` 时策略不生效**（N-5）：用户规则会与渲染的规则冲突，适配器不去覆盖它，
-  页面显著提示。这是有意的取舍——宁可让策略失效并说明，也不要偷偷改用户的防火墙。
+- **自由文本 `postUp` / `postDown` 已禁用（P-2=A）**：服务端禁止提交非空自定义 `interface.postUp`/`postDown`，统一由适配器根据结构化转发与 Peer 隔离策略生成，消除 `wg-quick` 以 root 执行任意命令的风险；客户端 `AllowedIPs` 与一键脚本模板强制校验 CIDR 并防 heredoc 注入，`egress=all` 仅接受 IP 形式的 `publicEndpoint`（IPv4 `/32`、IPv6 `ip -6 /128`）。
 - **「全部流量走 Hub」（`egress=all`）是高风险选项**：
   - **这台 VM 的公网 SSH 断开后无法重连**（实测确认，不是「可能」）：入包走物理网卡、
     回包按默认路由从隧道出去，源地址变成隧道地址，对端无法匹配连接，**新连接建不起来**。

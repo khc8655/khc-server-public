@@ -109,7 +109,7 @@ def _apply_owner(path: str, owner: Optional[str], group: Optional[str]) -> None:
 
         uid = pwd.getpwnam(owner).pw_uid if owner else -1
         gid = grp.getgrnam(group).gr_gid if group else -1
-        os.chown(path, uid, gid)
+        os.chown(path, uid, gid, follow_symlinks=False)
     except (KeyError, PermissionError, OSError) as exc:  # pragma: no cover - 环境相关
         LOG.warning("chown %s -> %s:%s 失败: %s", path, owner, group, exc)
 
@@ -212,11 +212,30 @@ class StateStore:
 
         self._mutate(mutate)
 
+    _PERSIST_STRIP_KEYS = frozenset(
+        {"keypem", "key_pem", "privatekey", "private_key", "presharedkey", "preshared_key"}
+    )
+
+    @classmethod
+    def _strip_secret_material(cls, value: Any) -> Any:
+        """落盘 state.json / 备份 manifest.json 前剥离展开的证书私钥等敏感字段。"""
+
+        if isinstance(value, Mapping):
+            out: dict[str, Any] = {}
+            for k, v in value.items():
+                if str(k).lower() in cls._PERSIST_STRIP_KEYS:
+                    continue
+                out[k] = cls._strip_secret_material(v)
+            return out
+        if isinstance(value, list):
+            return [cls._strip_secret_material(item) for item in value]
+        return copy.deepcopy(value)
+
     def set_applied(self, app: str, rev: int, config: Optional[Mapping[str, Any]]) -> None:
         def mutate(data: dict[str, Any]) -> None:
             data["apps"][app] = {
                 "appliedRev": int(rev),
-                "config": copy.deepcopy(dict(config)) if config is not None else None,
+                "config": self._strip_secret_material(dict(config)) if config is not None else None,
                 "appliedAt": iso_utc(self._clock()),
             }
 
@@ -1455,12 +1474,54 @@ class Kernel:
             rendered.snippet_path = self.paths.caddy_file(adapter.name)
         return rendered
 
+    def _allowed_write_roots(self) -> tuple[str, ...]:
+        """基于当前 Paths 派生允许写盘的规范根目录白名单（含 system/user 及单测 KHC_ROOT 布局）。"""
+
+        candidates = [
+            self.paths.config_dir,
+            self.paths.data_dir,
+            self.paths.unit_dir,
+            self.paths.caddy_dir,
+            os.path.dirname(self.paths.caddyfile) or self.paths.caddy_dir,
+            os.path.join(self.paths.etc_dir, "khc"),
+            os.path.join(self.paths.etc_dir, "wireguard"),
+            os.path.join(self.paths.opt_dir, "khc"),
+            "/var/lib/khc-apps",
+        ]
+        roots: list[str] = []
+        for item in candidates:
+            if not item:
+                continue
+            resolved = os.path.realpath(item)
+            if resolved not in roots:
+                roots.append(resolved)
+        return tuple(roots)
+
     def _safe_path(self, path: str) -> str:
         if not isinstance(path, str) or not path.strip():
             raise AdapterError("render() 返回了空路径")
         if "\x00" in path:
             raise AdapterError("文件路径包含 NUL 字符")
-        return self.paths.map_path(path.strip())
+        raw = path.strip()
+        if ".." in raw.replace("\\", "/").split("/"):
+            raise AdapterError(f"文件路径不允许包含 ..: {raw}")
+        mapped = self.paths.map_path(raw)
+        if os.path.islink(mapped):
+            raise AdapterError(f"拒绝写入符号链接目标: {mapped}")
+        parent = os.path.dirname(mapped) or os.sep
+        real_parent = os.path.realpath(parent)
+        real_target = os.path.join(real_parent, os.path.basename(mapped))
+        roots = self._allowed_write_roots()
+        allowed = any(
+            real_target == root or real_target.startswith(root + os.sep)
+            for root in roots
+        )
+        if not allowed:
+            raise AdapterError(
+                f"写盘路径超出白名单或发生符号链接逃逸: {mapped}",
+                details={"path": mapped, "resolved": real_target},
+            )
+        return mapped
 
     def _changes(self, rendered: Rendered) -> list[dict[str, str]]:
         changes: list[dict[str, str]] = []

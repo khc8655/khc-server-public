@@ -568,8 +568,14 @@ import urllib.parse
 import urllib.request
 
 url, token_file, cert_out, key_out = sys.argv[1:5]
+token = ""
 with open(token_file, "r", encoding="utf-8") as handle:
-    token = handle.read().strip()
+    for raw_line in handle.read().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        token = line
+        break
 if not token:
     print("[khc-agent] 节点 token 为空", file=sys.stderr)
     sys.exit(1)

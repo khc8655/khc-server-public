@@ -114,9 +114,13 @@ else
       log "已移除 crontab @reboot 条目"
     fi
   fi
-  # 停止 nohup 兜底进程
-  if command -v pkill >/dev/null 2>&1; then
-    pkill -f "$PREFIX/khc_agent.py" 2>/dev/null || true
+  # 停止 nohup 兜底进程（仅按 PID 文件终止，不使用 pkill -f 避免误杀 SSH 会话）
+  if [ -f "$DATA_DIR/khc-agent.pid" ]; then
+    OLD_PID="$(tr -dc '0-9' < "$DATA_DIR/khc-agent.pid" || true)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      kill "$OLD_PID" 2>/dev/null || true
+    fi
+    rm -f -- "$DATA_DIR/khc-agent.pid"
   fi
 fi
 

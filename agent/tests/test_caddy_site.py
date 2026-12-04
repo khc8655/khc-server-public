@@ -2435,8 +2435,8 @@ class RollbackTests(ApplyTestBase):
 
 class LogDirectoryTests(ApplyTestBase):
     def test_apply_creates_log_dir_before_validate(self) -> None:
-        log_path = os.path.join(self.paths.data_dir, "logs", "caddy", "blog.log")
-        log_dir = os.path.dirname(log_path)
+        log_path = "/var/log/caddy/blog/access.log"
+        log_dir = os.path.join(self.paths.root, "var", "log", "caddy", "blog")
         seen: dict[str, bool] = {}
 
         def hook(_config_path: str) -> None:
@@ -2453,10 +2453,10 @@ class LogDirectoryTests(ApplyTestBase):
         self.assertIsNone(status["lastError"])
 
     def test_existing_log_dir_mode_untouched(self) -> None:
-        log_dir = os.path.join(self.paths.data_dir, "existing", "caddy")
+        log_dir = os.path.join(self.paths.root, "var", "log", "caddy", "existing")
         os.makedirs(log_dir, mode=0o755)
         os.chmod(log_dir, 0o755)
-        log_path = os.path.join(log_dir, "blog.log")
+        log_path = "/var/log/caddy/existing/blog.log"
         self.apply(config(site(log={"enabled": True, "path": log_path})), expect_rev=1)
         self.assertEqual(os.stat(log_dir).st_mode & 0o777, 0o755)
 
@@ -2469,8 +2469,8 @@ class LogDirectoryTests(ApplyTestBase):
 class PureFunctionExtensionTests(unittest.TestCase):
     def test_normalize_root(self) -> None:
         self.assertEqual(normalize_root("/var/www/blog/"), "/var/www/blog")
-        self.assertEqual(normalize_root("/srv"), "/srv")
-        for bad in ("", "relative", "/", "/a/../b", '/a"b', "/a{b}", "/a b"):
+        self.assertEqual(normalize_root("/var/www"), "/var/www")
+        for bad in ("", "relative", "/", "/srv", "/etc/caddy/khc-certs", "/var/lib/caddy", "/var/www2", "/a/../b", '/a"b', "/a{b}", "/a b"):
             with self.assertRaises(ValidationFailed, msg=bad):
                 normalize_root(bad)
 

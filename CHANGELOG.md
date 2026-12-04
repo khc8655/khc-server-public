@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.50.1] - 2026-12-04
+### Security
+- Agent `0.14.0` 内核加固：强制 `Connection: close` 与 TLS 1.2+，修非 ASCII 签名 500、远程自检头绕过与写盘符号链接逃逸；落盘剥离私钥，下载仅限 HTTPS，卸载移除 `pkill -f`。
+- 适配器加固：WG 禁用自由文本 `postUp`/`postDown` 并防 heredoc 注入；Caddy 根目录限 `/var/www/`、日志限 `/var/log/caddy/`；Peer 锁死 `khc-host --peer` 白名单；生产包移除 `node-exporter`。
+
 ## [0.50.0] - 2026-12-04
 ### Security
 - 控制面鉴权加固：补齐登录页与顶栏两步验证（TOTP）及「退出全部设备」入口，启用时间步防重放与全局失败限流，移除 `Server-Timing` 侧信道与 D1 读副本代理。

@@ -475,7 +475,7 @@ class RootModeTests(unittest.TestCase):
         from tests.support import make_paths as build_paths
 
         paths = build_paths(self.tmp, profile="user")
-        from adapters.node_exporter import NodeExporter
+        from .fixtures.node_exporter import NodeExporter
 
         kernel = make_kernel(paths, [NodeExporter()], runner=self.runner)
         key = "root-mode-1"

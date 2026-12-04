@@ -1,6 +1,6 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-11-30 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
@@ -17,7 +17,8 @@
   - `cron.set` 可写任意 crontab 行 → 带外升级为任意命令执行；
   - `fw.apply` 可改动 Peer 防火墙（`E_LOCKOUT` 护栏与 60s 回滚只防误锁死，拦不住故意放行）。
 - **本设计的真实价值**：无守护进程、无交互式 shell、动作全审计、脚本与公钥不可被 Hub 远程覆盖——攻击成本与留痕显著高于 B1（免安装 SSH = 完整 shell）；**不是**把"Hub 失陷"降为无害。
-- **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。`cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 仍只限 Hub `self`（见 §4.3）。
+- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`），直接拒绝 `cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
+- **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。
 - 原「`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件」待办**撤销**（2026-11-30），不再实施。
 
 ## 1. 背景与需求
@@ -53,7 +54,7 @@
 ### 3.1 authorized_keys 一行
 
 ```
-restrict,command="sudo -n /usr/local/sbin/khc-host",from="<Hub 的 WG IP>" ssh-ed25519 AAAA… khc-hub-<hubId>
+restrict,command="sudo -n /usr/local/sbin/khc-host --peer",from="<Hub 的 WG IP>" ssh-ed25519 AAAA… khc-hub-<hubId>
 ```
 
 - `restrict`（OpenSSH ≥ 7.2）：禁 pty、端口转发、agent 转发、X11。
@@ -64,11 +65,11 @@ restrict,command="sudo -n /usr/local/sbin/khc-host",from="<Hub 的 WG IP>" ssh-e
 
 | 方式 | 说明 | 结论 |
 |---|---|---|
-| 专用用户 `<ssh-user>` + sudoers 只放行 `/usr/local/sbin/khc-host` | root 权限只给这一个文件 | **默认** |
+| 专用用户 `<ssh-user>` + sudoers 只放行 `/usr/local/sbin/khc-host --peer` | root 权限只给这一个受限命令 | **默认** |
 | 直接 root + `PermitRootLogin forced-commands-only` | 少一个用户，但要改 sshd_config | 可选 |
 | 普通用户无 sudo（无 root Peer） | 只能读，写动作返回 `E_NO_PRIV` | 自动降级 |
 
-sudoers：`<ssh-user> ALL=(root) NOPASSWD: /usr/local/sbin/khc-host`。
+sudoers：`<ssh-user> ALL=(root) NOPASSWD: /usr/local/sbin/khc-host --peer`。
 
 ### 3.3 脚本 `khc-host`
 

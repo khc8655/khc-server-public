@@ -590,9 +590,30 @@ def write_state(status, **extra):
     payload = {{"ok": status in ("healthy", "restart_scheduled"), "status": status, "mode": mode,
                "targetVersion": target, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}
     payload.update(extra)
-    os.makedirs(os.path.dirname(state_path), exist_ok=True)
-    with open(state_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False)
+    state_dir = os.path.dirname(state_path)
+    os.makedirs(state_dir, exist_ok=True)
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".upgrade-", suffix=".tmp", dir=state_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, state_path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def read_first_token(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        for raw in handle.read().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            return line
+    raise RuntimeError("token file empty")
 
 def healthy():
     try:
@@ -604,7 +625,7 @@ def healthy():
         return False
     # /health 通过后再校验 /state（带 token），避免“HTTP 起来了但适配器半坏”。
     try:
-        token = open(token_path, "r", encoding="utf-8").read().splitlines()[0].strip()
+        token = read_first_token(token_path)
         ts = str(int(time.time()))
         nonce = uuid.uuid4().hex
         body_hash = hashlib.sha256(b"").hexdigest()
@@ -674,11 +695,20 @@ cleanup()
                 os.unlink(old)
             except OSError:
                 pass
-        script = os.path.join(parent, ".khc-upgrade-watchdog-" + uuid.uuid4().hex[:10] + ".py")
+        import tempfile
+
         try:
-            with open(script, "w", encoding="utf-8") as handle:
-                handle.write(self._watchdog_script(backup, target_version))
-            os.chmod(script, 0o700)
+            fd, script = tempfile.mkstemp(prefix=".khc-upgrade-watchdog-", suffix=".py", dir=parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(self._watchdog_script(backup, target_version))
+                os.chmod(script, 0o700)
+            except Exception:
+                try:
+                    os.unlink(script)
+                except OSError:
+                    pass
+                raise
         except OSError as exc:
             LOG.warning("看门狗脚本写入失败：%s", exc)
             return {"scheduled": False, "error": str(exc)}

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from adapters.node_exporter import (
+from .fixtures.node_exporter import (
     APP_NAME,
     UNIT_NAME,
     NodeExporter,

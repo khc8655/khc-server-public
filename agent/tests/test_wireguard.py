@@ -558,12 +558,11 @@ class RenderTests(WireGuardTestBase):
         self.assertNotIn(secret, caught.exception.message)
         self.assertNotIn(secret, json.dumps(caught.exception.details, ensure_ascii=False))
 
-    def test_custom_post_commands_override_defaults(self) -> None:
+    def test_custom_post_commands_are_rejected(self) -> None:
         config = self.config(interface={"postUp": "echo up", "postDown": "echo down", "extIface": "ens3"})
-        content = self.adapter.render(self.ctx(), config)[0].content
-        self.assertIn("PostUp = echo up", content)
-        self.assertIn("PostDown = echo down", content)
-        self.assertNotIn("MASQUERADE", content)
+        with self.assertRaises(ValidationFailed) as caught:
+            self.adapter.render(self.ctx(), config)
+        self.assertIn("postUp", caught.exception.message)
 
     def test_default_firewall_uses_ext_iface(self) -> None:
         config = self.config(interface={"extIface": "ens3"})
@@ -2976,12 +2975,12 @@ class ClientEndpointRouteTests(unittest.TestCase):
         self.assertEqual(self._post_lines(conf, "PostUp"), [])
 
     def test_ipv6_endpoint_strips_brackets(self) -> None:
-        """IPv6 endpoint 写成 [addr]:port，路由里不能带方括号。"""
+        """IPv6 endpoint 写成 [addr]:port，路由里不能带方括号，且使用 ip -6 和 /128。"""
 
         iface = self._iface()
         iface["publicEndpoint"] = "[2001:db8::1]:51820"
         conf = build_client_conf(iface, self._peer(egress="all"))
         ups = self._post_lines(conf, "PostUp = ")
         self.assertEqual(len(ups), 1)
-        self.assertIn("2001:db8::1/32", ups[0])
+        self.assertIn("ip -6 route replace 2001:db8::1/128", ups[0])
         self.assertNotIn("[", ups[0])

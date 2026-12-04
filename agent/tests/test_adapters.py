@@ -34,20 +34,20 @@ NODE_SCHEMA = {
 
 
 class LoaderTests(unittest.TestCase):
-    def test_loads_node_exporter(self) -> None:
+    def test_loads_production_adapters(self) -> None:
         adapters = load_adapters(ADAPTERS_DIR)
         names = [adapter.name for adapter in adapters]
-        self.assertIn("node-exporter", names)
-        node = next(adapter for adapter in adapters if adapter.name == "node-exporter")
-        self.assertEqual(node.version, "1.0.0")
-        self.assertEqual(node.api, 1)
-        self.assertTrue(node.requires_root)
-        self.assertEqual(node.ports, [("tcp", "port")])
+        self.assertIn("wireguard", names)
+        self.assertIn("host-ops", names)
+        self.assertNotIn("node-exporter", names)
+        wg = next(adapter for adapter in adapters if adapter.name == "wireguard")
+        self.assertEqual(wg.api, 1)
+        self.assertTrue(wg.requires_root)
 
     def test_load_single_file(self) -> None:
-        path = os.path.join(ADAPTERS_DIR, "node_exporter.py")
+        path = os.path.join(ADAPTERS_DIR, "host_ops.py")
         adapters = load_adapter_file(path)
-        self.assertEqual([adapter.name for adapter in adapters], ["node-exporter"])
+        self.assertEqual([adapter.name for adapter in adapters], ["host-ops"])
 
     def test_missing_directory(self) -> None:
         with self.assertRaises(AdapterError):

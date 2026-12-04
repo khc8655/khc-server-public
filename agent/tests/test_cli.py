@@ -92,7 +92,10 @@ class CliTests(unittest.TestCase):
     def test_default_adapters_dir_and_loader(self) -> None:
         self.assertEqual(os.path.basename(default_adapters_dir()), "adapters")
         adapters = load_runtime_adapters()
-        self.assertIn("node-exporter", [adapter.name for adapter in adapters])
+        names = [adapter.name for adapter in adapters]
+        self.assertIn("wireguard", names)
+        self.assertIn("host-ops", names)
+        self.assertNotIn("node-exporter", names)
 
     def test_main_version_in_process(self) -> None:
         out = io.StringIO()
@@ -126,7 +129,8 @@ class CliTests(unittest.TestCase):
             "khc/kernel.py",
             "khc/tasks.py",
             "khc/state.py",
-            "adapters/node_exporter.py",
+            "adapters/host_ops.py",
+            "adapters/wireguard.py",
             "install.sh",
             "uninstall.sh",
             "khc-agent.service",

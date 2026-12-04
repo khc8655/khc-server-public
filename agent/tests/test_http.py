@@ -14,12 +14,15 @@ import time
 import unittest
 from unittest import mock
 
+from khc import load_adapters
 from khc.adapters import Ctx
 from khc.auth import Auth
 from khc.http import DEFAULT_SELF_CHECK_SOURCES, _Server, create_server
 from khc.util import MIN_PANEL_VERSION, PanelTooOld, atomic_write
 
+from .fixtures.node_exporter import NodeExporter
 from .support import (
+    ADAPTERS_DIR,
     FakeRunner,
     HttpHarness,
     TEST_TOKEN,
@@ -46,6 +49,7 @@ class HttpTestBase(unittest.TestCase):
         self.runner = FakeRunner()
         self.kernel = make_kernel(
             self.paths,
+            adapters=load_adapters(ADAPTERS_DIR) + [NodeExporter()],
             runner=self.runner,
             downloader=make_downloader(TARGZ),
         )
@@ -231,19 +235,19 @@ class PanelVersionNegotiationTests(HttpTestBase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["minPanelVersion"], MIN_PANEL_VERSION)
 
-    def test_self_check_header_bypasses_panel_version(self) -> None:
-        # 升级看门狗/本机自检：带 X-Khc-Self-Check: 1 时不做版本协商（HMAC 仍验）
+    def test_remote_self_check_header_cannot_bypass_panel_version(self) -> None:
+        # 非回环来源不可通过伪造 X-Khc-Self-Check: 1 绕过最低面板版本校验（仅回环豁免）
         status, payload, _ = self.harness.request(
             "GET", "/state", panel_version=None, headers={"X-Khc-Self-Check": "1"}
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
+        self.assertEqual(status, 426)
+        self.assertEqual(payload["error"]["code"], "panel_too_old")
 
         status2, payload2, _ = self.harness.request(
             "GET", "/state", panel_version="0.3.0", headers={"X-Khc-Self-Check": "1"}
         )
-        self.assertEqual(status2, 200)
-        self.assertTrue(payload2["ok"])
+        self.assertEqual(status2, 426)
+        self.assertEqual(payload2["error"]["code"], "panel_too_old")
 
     def test_self_check_still_requires_hmac(self) -> None:
         # 自检头只豁免版本协商，不豁免鉴权
