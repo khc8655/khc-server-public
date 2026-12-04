@@ -4,30 +4,17 @@
  * GET /api/v1/nodes/:id/mode —— 只读：D1 配置 + Agent `/state`（3s）派生 3 态。
  * 不写 D1 / 不更新 last_seen_at / 不写 audit；节点不可达仍 200（mode=unknown）。
  *
- * 应用知识全部在适配器 `status().modeImpact`；本路由只做通用汇总：
- * - 从配置里读取「是否启用组网」得到期望模式（唯一真源，缺省视为启用）；
- * - 任一应用 rev > appliedRev 即为未应用配置；
- * - 把 `/state` 所有适配器的 modeImpact 交给 lib/mode.ts。
+ * 与 GET /nodes/:id/overview 共用 lib/mode.ts#buildNodeMode，工作区打开优先由 /overview 回填。
  */
 import { Hono } from 'hono';
-import {
-  agentStateSchema,
-  nodeModeSchema,
-  type AgentState,
-} from '@khc/contracts';
+import { agentStateSchema, type AgentState } from '@khc/contracts';
 import type { AppBindings, AppDeps } from '../types';
-import type { AppConfigRecord } from '../domain/repos';
 import { requireAuth } from '../middleware/auth';
-import { nodeToken, requireNode } from './helpers';
+import { getNodeCached, nodeToken } from './helpers';
 import { nowSec } from '../lib/ids';
-import { collectModeImpacts, deriveNodeMode } from '../lib/mode';
-import { desiredMode } from '../lib/node-summary';
+import { buildNodeMode } from '../lib/mode';
 
 const AGENT_TIMEOUT_MS = 3000;
-
-function configDirty(configs: AppConfigRecord[]): boolean {
-  return configs.some((record) => (record.rev ?? 0) > (record.appliedRev ?? 0));
-}
 
 export function modeRoutes(deps: AppDeps): Hono<AppBindings> {
   const router = new Hono<AppBindings>();
@@ -36,7 +23,7 @@ export function modeRoutes(deps: AppDeps): Hono<AppBindings> {
   router.use('/nodes/*', requireAuth);
 
   router.get('/nodes/:id/mode', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
+    const node = await getNodeCached(deps, c.req.param('id'));
     const token = await nodeToken(c.env, node);
 
     let state: AgentState | null = null;
@@ -57,19 +44,13 @@ export function modeRoutes(deps: AppDeps): Hono<AppBindings> {
 
     const configs = await deps.apps.listByNode(node.id);
 
-    const derivation = deriveNodeMode({
-      desired: desiredMode(configs),
-      reachable,
-      impacts: collectModeImpacts(state?.adapters),
-      configDirty: configDirty(configs),
-      basePath: `/hubs/${encodeURIComponent(node.id)}`,
-    });
-
     c.header('Cache-Control', 'no-store');
     return c.json(
-      nodeModeSchema.parse({
+      buildNodeMode({
         nodeId: node.id,
-        ...derivation,
+        configs,
+        reachable,
+        state,
         checkedAt: nowSec(),
       }),
     );

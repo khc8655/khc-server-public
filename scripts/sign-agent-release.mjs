@@ -18,7 +18,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { buildReleasePayload, canonical } from './lib/agent-manifest.mjs';
+import { buildReleasePayload, canonical, rawPublicKeyFrom } from './lib/agent-manifest.mjs';
 
 function arg(name, fallback = undefined) {
   const index = process.argv.indexOf(`--${name}`);
@@ -68,11 +68,10 @@ try {
   process.exit(2);
 }
 
-const privateKey = crypto.createPrivateKey(fs.readFileSync(keyPath));
-const publicKey = crypto.createPublicKey(privateKey);
-const spki = publicKey.export({ format: 'der', type: 'spki' });
-const raw = spki.subarray(spki.length - 32);
+const keyPem = fs.readFileSync(keyPath, 'utf8');
+const privateKey = crypto.createPrivateKey(keyPem);
+const rawPubkeyB64 = rawPublicKeyFrom(keyPem);
 const signature = crypto.sign(null, Buffer.from(canonical(payload)), privateKey).toString('base64');
 fs.writeFileSync(out, JSON.stringify({ payload, signature }, null, 2) + '\n', { mode: 0o644 });
 console.log(`manifest: ${out}（${payload.releases.length} 条：${payload.releases.map((r) => r.version).join(' → ')}）`);
-console.log(`public raw(base64): ${raw.toString('base64')}`);
+console.log(`public raw(base64): ${rawPubkeyB64}`);

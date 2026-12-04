@@ -1,19 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from '../app/router';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { renderApp, jsonResponse as json } from '../test/renderApp';
 import { PANEL_VERSION_LABEL } from '../version';
 
 const NOW = Math.floor(Date.now() / 1000);
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 beforeEach(() => {
   window.scrollTo = vi.fn();
@@ -25,14 +16,7 @@ afterEach(() => {
 });
 
 async function renderOverview() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: ['/'] }));
-  const result = render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return { ...result, router };
+  return renderApp('/');
 }
 
 describe('OverviewPage（首页概览 · U2）', () => {

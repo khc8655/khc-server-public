@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { Certificate, TaskResponse } from '@khc/contracts';
 import { ApiError } from '../../data/client';
-import { fetchTask, friendlyAgentError } from '../../data/apps';
+import { fetchTask, friendlyAgentError, pollUntil, runPostApplyRefreshes } from '../../data/apps';
 import { hubAppsQueryOptions, hubQueryOptions, refreshHubRuntime } from '../../data/queries';
 import { certificatesQueryOptions, pickPreferredCertId } from '../../data/certs';
 import {
@@ -908,10 +908,7 @@ export default function SitesPage() {
       return;
     }
     await invalidateState();
-    for (let i = 0; i < 2; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      await Promise.all([invalidateConfig(), invalidateState()]);
-    }
+    await runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
   };
 
   const applyNow = async () => {
@@ -1302,11 +1299,11 @@ export default function SitesPage() {
       setStartConfirm(false);
       toast.show({ message: zh.sites.serviceStartSuccess });
       // systemd 启动是异步的：连续探测几次，避免 Toast 成功但抽屉仍显示「未运行」。
-      let info = await loadService();
-      for (let i = 0; i < 8 && info && info.active !== true; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        info = await loadService({ silent: true });
-      }
+      await pollUntil(
+        (attempt) => loadService(attempt > 0 ? { silent: true } : undefined),
+        (info) => info?.active === true || info === null,
+        { intervalMs: 500, maxAttempts: 9 },
+      );
       await invalidateState();
     } catch (error) {
       if (error instanceof ApiError) {

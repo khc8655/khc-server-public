@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState, Node, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
-import { fetchAppConfig, fetchTask, hostFwMessages } from '../../data/apps';
+import { fetchAppConfig, fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
 import {
   CADDY_SITE_APP,
   envelopeErrorText,
@@ -339,8 +339,8 @@ export default function WireGuardPage() {
   const hubQuery = useQuery(hubQueryOptions(hubId));
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
-  const modeQuery = useQuery(nodeModeQueryOptions(hubId));
   const { channels, stateQuery } = useHubChannelsContext();
+  const modeQuery = useQuery(nodeModeQueryOptions(hubId));
   const caddyMode = modeQuery.data?.mode === 'caddy';
 
   const configState = configQuery.data;
@@ -452,12 +452,7 @@ export default function WireGuardPage() {
     await Promise.all([invalidateConfig(), invalidateState()]);
     // apply 结果写回 D1 可能短暂滞后；后台再补两次拉取，避免页面停在「有未应用的改动」。
     // 不阻塞当前动作（删除/保存的成功提示要立即出现）。
-    void (async () => {
-      for (let i = 0; i < 2; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        await Promise.all([invalidateConfig(), invalidateState()]);
-      }
-    })();
+    void runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
   };
 
   const submitInstall = async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchTask, hostFwMessages } from '../../data/apps';
+import { fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
 import type { TaskResponse } from '@khc/contracts';
 import { hubAppsQueryOptions, refreshHubRuntime } from '../../data/queries';
 import {
@@ -259,10 +259,7 @@ export function ForwardsCard({
       setApplyError(null);
       await Promise.all([invalidateConfig(), invalidateState()]);
       // apply 结果写回 D1 可能短暂滞后；再补两次拉取，避免行状态停在「待应用」。
-      for (let i = 0; i < 2; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        await Promise.all([invalidateConfig(), invalidateState()]);
-      }
+      await runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
     } catch (error) {
       const next = failure ?? forwardApiError(error, zh.forwards.applyFailed);
       setApplyError(next);

@@ -104,8 +104,11 @@ export function selectPreviousRelease(payload, newVersion) {
   const current = releases[0];
   if (!current || typeof current !== 'object') return null;
   if (typeof current.version !== 'string' || current.version === newVersion) return null;
-  if (typeof current.url !== 'string' || typeof current.sha256 !== 'string') return null;
-  if (!SHA256_RE.test(current.sha256.toLowerCase())) return null;
+  try {
+    assertRelease(current, '上一版');
+  } catch {
+    return null;
+  }
   return { version: current.version, url: current.url, sha256: current.sha256.toLowerCase() };
 }
 

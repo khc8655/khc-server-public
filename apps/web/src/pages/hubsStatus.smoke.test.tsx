@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from '../app/router';
+import { renderApp, jsonResponse as json } from '../test/renderApp';
 
 /**
  * 节点列表状态（2026-11-07 改口径）：
@@ -13,13 +11,6 @@ import { createAppRouter } from '../app/router';
  * - 探测请求整体失败才落到「未知」并给错误横幅；
  * - 手动「刷新状态」= 强制再探一轮（绕过 15s 结果复用）。
  */
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 function node(id: string, name: string): Record<string, unknown> {
   return {
@@ -102,13 +93,7 @@ afterEach(() => {
 });
 
 async function renderHubs() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: ['/hubs'] }));
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderApp('/hubs');
   await screen.findByRole('heading', { name: '节点' });
 }
 

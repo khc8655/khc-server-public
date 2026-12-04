@@ -127,6 +127,21 @@ describe('selectPreviousRelease', () => {
   it('缺 url 的条目不带回滚', () => {
     expect(selectPreviousRelease({ releases: [{ version: OLD, sha256: archiveSha }] }, NEW)).toBeNull();
   });
+
+  it('拒绝非法 version（如 ../ 路径穿越）或非 https url', () => {
+    expect(
+      selectPreviousRelease(
+        { releases: [{ version: '../evil', url: 'https://x/a.tar.gz', sha256: archiveSha }] },
+        NEW,
+      ),
+    ).toBeNull();
+    expect(
+      selectPreviousRelease(
+        { releases: [{ version: OLD, url: 'http://x/a.tar.gz', sha256: archiveSha }] },
+        NEW,
+      ),
+    ).toBeNull();
+  });
 });
 
 describe('carryOverPrevious（fail-open）', () => {

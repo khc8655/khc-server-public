@@ -4,20 +4,11 @@
  * 以及全局页无节点上下文时顶栏入口隐藏；打开抽屉不新增请求。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from './router';
+import { renderApp, jsonResponse as json } from '../test/renderApp';
 
 const NOW = Math.floor(Date.now() / 1000);
-
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 const node = {
   id: 'tyo-1',
@@ -92,19 +83,8 @@ function mockApi() {
   );
 }
 
-async function renderRoute(path: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [path] }));
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
-}
-
 async function openTaskDrawer() {
-  await renderRoute('/hubs/tyo-1');
+  await renderApp('/hubs/tyo-1');
   expect(await screen.findByRole('heading', { name: 'tyo-1' })).toBeTruthy();
   await userEvent.click(await screen.findByRole('button', { name: '任务' }));
   return screen.findByRole('dialog');
@@ -172,7 +152,7 @@ describe('B3 任务快照', () => {
   });
 
   it('全局页无节点上下文：顶栏任务入口隐藏，且不请求快照', async () => {
-    await renderRoute('/hubs');
+    renderApp('/hubs');
     expect(await screen.findByRole('heading', { name: '节点' })).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '任务' })).toBeNull();

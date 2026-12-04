@@ -1,6 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { CfFetch, CfFetchResult } from '../src/lib/cf-dns';
+import { findZone, verifyToken, type CfFetch, type CfFetchResult } from '../src/lib/cf-dns';
+import { D1SettingsRepo } from '../src/db/d1/settings';
+import { encryptSecret } from '../src/lib/crypto';
+import { loadCfAccounts } from '../src/routes/cfDns';
 import { authHeaders, createNode, loginAsAdmin, makeTestContext } from './helpers/context';
+import { openRawDatabase, toD1 } from './helpers/sqlite-d1';
 
 /**
  * CF DNS 集成（#E1 / 第 5 步）：全部走注入的 mock fetch，不触达真实 CF API。
@@ -123,15 +127,15 @@ async function enableCfDns(
   token = TOKEN,
 ): Promise<void> {
   const res = await ctx.app.request(
-    '/api/v1/cf-dns',
+    '/api/v1/cf-dns/accounts',
     {
-      method: 'PUT',
+      method: 'POST',
       headers: authHeaders(cookie),
-      body: JSON.stringify({ enabled: true, zoneName: ZONE, token }),
+      body: JSON.stringify({ name: '默认凭据', token }),
     },
     ctx.env,
   );
-  expect(res.status).toBe(200);
+  expect(res.status).toBe(201);
 }
 
 async function createIpNode(
@@ -170,71 +174,26 @@ async function createRecordFor(
   );
 }
 
-describe('CF DNS 集成：配置与测试连接', () => {
-  it('保存配置后状态只报告是否已配置，任何响应都不回显 Token', async () => {
-
-    const before = await ctx.app.request('/api/v1/cf-dns', { headers: authHeaders(cookie) }, ctx.env);
-    expect(before.status).toBe(200);
-    expect(((await before.json()) as Record<string, unknown>).enabled).toBe(false);
-
-    await enableCfDns(ctx, cookie);
-
-    const status = await ctx.app.request('/api/v1/cf-dns', { headers: authHeaders(cookie) }, ctx.env);
-    const body = (await status.json()) as Record<string, unknown>;
-    expect(body).toEqual({ enabled: true, configured: true, hasToken: true, zoneName: ZONE });
-    expect(JSON.stringify(body)).not.toContain(TOKEN);
-
-    // settings 列表也不泄漏
-    const settings = await ctx.app.request('/api/v1/settings', { headers: authHeaders(cookie) }, ctx.env);
-    expect(JSON.stringify(await settings.json())).not.toContain(TOKEN);
-
-    // Token 只写不读：D1 层存储为密文（Memory repo 同样经 encryptSecret 包装）
-    const stored = await ctx.settings.getValue('cf_dns');
-    expect(JSON.stringify(stored)).not.toContain(TOKEN);
-  });
-
-  it('未配置前测试连接返回明确错误，启用前缺 Token/Zone 拒绝保存', async () => {
-
-    const test = await ctx.app.request(
-      '/api/v1/cf-dns/test',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    expect(test.status).toBe(409);
-    expect(((await test.json()) as { error: { code: string } }).error.code).toBe('cf_dns_not_configured');
-
-    const bad = await ctx.app.request(
+describe('CF DNS 错误码映射与已移除旧接口', () => {
+  it('旧单 Zone /cf-dns 与 /cf-dns/test 已移除', async () => {
+    const legacyGet = await ctx.app.request('/api/v1/cf-dns', { headers: authHeaders(cookie) }, ctx.env);
+    expect(legacyGet.status).toBe(404);
+    const legacyPut = await ctx.app.request(
       '/api/v1/cf-dns',
-      {
-        method: 'PUT',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ enabled: true, zoneName: null }),
-      },
+      { method: 'PUT', headers: authHeaders(cookie), body: JSON.stringify({ enabled: true, zoneName: ZONE }) },
       ctx.env,
     );
-    expect(bad.status).toBe(400);
-  });
-
-  it('测试连接成功返回 Zone 信息', async () => {
-    await enableCfDns(ctx, cookie);
-
-    const res = await ctx.app.request(
+    expect(legacyPut.status).toBe(404);
+    const legacyTest = await ctx.app.request(
       '/api/v1/cf-dns/test',
       { method: 'POST', headers: authHeaders(cookie) },
       ctx.env,
     );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { zone: { id: string; name: string } };
-    expect(body.zone.id).toBe(ZONE_ID);
-    expect(body.zone.name).toBe(ZONE);
+    expect(legacyTest.status).toBe(404);
   });
 
   it('Token 无效 → cf_dns_auth；权限不足 → cf_dns_permission（提示所需权限）；Zone 不存在 → cf_dns_zone；网络失败 → cf_dns_network', async () => {
-    const cases: Array<{
-      name: string;
-      state: MockState;
-      code: string;
-    }> = [
+    const cases: Array<{ name: string; state: MockState; code: string }> = [
       {
         name: 'token 无效（9109）',
         state: {
@@ -248,7 +207,6 @@ describe('CF DNS 集成：配置与测试连接', () => {
         state: {
           ...defaultState(),
           zone: { status: 403, body: { success: false, errors: [{ message: 'You do not have permission' }] } },
-          verify: undefined,
         },
         code: 'cf_dns_permission',
       },
@@ -261,16 +219,20 @@ describe('CF DNS 集成：配置与测试连接', () => {
     ];
     for (const item of cases) {
       state = { ...item.state, verify: item.state.verify ?? defaultState().verify };
-      await enableCfDns(ctx, cookie);
-      const res = await ctx.app.request(
-        '/api/v1/cf-dns/test',
-        { method: 'POST', headers: authHeaders(cookie) },
-        ctx.env,
-      );
-      const body = (await res.json()) as { error: { code: string; message: string } };
-      expect(body.error.code, item.name).toBe(item.code);
+      const fetcher = cfMockRef(() => state);
+      let caught: { code?: string; message?: string } | null = null;
+      try {
+        if (item.code === 'cf_dns_auth') {
+          await verifyToken(fetcher, TOKEN);
+        } else {
+          await findZone(fetcher, TOKEN, ZONE);
+        }
+      } catch (err) {
+        caught = err as { code?: string; message?: string };
+      }
+      expect(caught?.code, item.name).toBe(item.code);
       if (item.code === 'cf_dns_permission') {
-        expect(body.error.message).toContain('Zone→DNS→Read');
+        expect(caught?.message).toContain('Zone→DNS→Read');
       }
     }
   });
@@ -397,8 +359,8 @@ describe('CF DNS 集成：代建与联动删除', () => {
     const nodeId = await createIpNode(ctx, cookie, 'aws-6', 'https://6.6.6.6:8880');
     await createRecordFor(ctx, cookie, nodeId);
 
-    // 模拟凭据被清空（PUT 空配置）
-    await ctx.settings.remove('cf_dns');
+    // 模拟凭据被清空
+    await ctx.settings.remove('cf_dns_accounts');
     const del = await ctx.app.request(
       `/api/v1/cf-dns/records/${nodeId}`,
       { method: 'DELETE', headers: authHeaders(cookie) },
@@ -411,7 +373,7 @@ describe('CF DNS 集成：代建与联动删除', () => {
   });
 
   it('未鉴权请求一律 401', async () => {
-    const res = await ctx.app.request('/api/v1/cf-dns', {}, ctx.env);
+    const res = await ctx.app.request('/api/v1/cf-dns/accounts', {}, ctx.env);
     expect(res.status).toBe(401);
   });
 });
@@ -451,9 +413,28 @@ describe('CF DNS 多凭据', () => {
     expect(body.accounts[0]?.enabledZoneIds).toEqual([ZONE_ID]);
     expect(JSON.stringify(body)).not.toContain(TOKEN);
 
-    // 落库只存密文
-    const stored = await ctx.settings.getValue('cf_dns_accounts');
-    expect(JSON.stringify(stored)).not.toContain(TOKEN);
+    // settings 解密值去掉内层 encToken，而底层 D1 value_enc 仍保持单一 AES-GCM 密文
+    const stored = (await ctx.settings.getValue('cf_dns_accounts')) as {
+      accounts: Array<{ token?: string; encToken?: string }>;
+    };
+    expect(stored.accounts[0]?.token).toBe(TOKEN);
+    expect(stored.accounts[0]?.encToken).toBeUndefined();
+
+    // 验证真实 SQLite D1 存储层 value_enc 为 enc:v3: 密文，且读取兼容历史 encToken
+    const raw = openRawDatabase();
+    raw.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_enc TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    const d1 = toD1(raw);
+    const settingsRepo = new D1SettingsRepo(d1, ctx.env.MASTER_ENC_KEY!);
+    const legacyEncToken = await encryptSecret(ctx.env.MASTER_ENC_KEY!, TOKEN, { aad: 'cf_dns.token|acc-legacy' });
+    await settingsRepo.put('cf_dns_accounts', {
+      accounts: [{ id: 'acc-legacy', name: '旧账号', encToken: legacyEncToken, enabled: true, zones: [], enabledZoneIds: [] }],
+    });
+    const rawRow = raw.prepare("SELECT value_enc FROM settings WHERE key = 'cf_dns_accounts'").get() as { value_enc: string };
+    expect(rawRow.value_enc).toMatch(/^enc:v3:/);
+    expect(rawRow.value_enc).not.toContain(TOKEN);
+    const compat = await loadCfAccounts({ ...ctx, settings: settingsRepo }, ctx.env);
+    expect(compat[0]?.token).toBe(TOKEN);
+    raw.close();
   });
 
   it('可勾选 Zone 子集；不属于该凭据的 Zone 拒绝', async () => {
@@ -617,20 +598,6 @@ describe('CF DNS 多凭据', () => {
     );
     expect(empty.status).toBe(400);
     expect(((await empty.json()) as { error: { code: string } }).error.code).toBe('cf_dns_no_zones');
-  });
-
-  it('旧单 Zone 配置在新增凭据时迁移，不保留双份真相', async () => {
-    await enableCfDns(ctx, cookie);
-    const account = await addAccount('新账号');
-
-    const list = await ctx.app.request(
-      '/api/v1/cf-dns/accounts',
-      { headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    const accounts = ((await list.json()) as { accounts: Array<{ id: string }> }).accounts;
-    expect(accounts.map((item) => item.id)).toEqual(['legacy', account.id]);
-    expect(await ctx.settings.getValue('cf_dns')).toBeNull();
   });
 
   it('删除凭据只清面板配置，返回剩余列表', async () => {

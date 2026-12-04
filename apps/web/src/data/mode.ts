@@ -8,7 +8,7 @@ import {
   type NodeModeValue,
 } from '@khc/contracts';
 import { ApiError, apiRequest } from './client';
-import { fetchAppConfig, runAppAction, saveAppConfig } from './apps';
+import { fetchAppConfig, pollUntil, runAppAction, saveAppConfig } from './apps';
 import { fetchHubState } from './hubs';
 
 export const NODE_MODE_WG = 'wg';
@@ -172,30 +172,26 @@ export async function waitForWireGuardMode(
   target: ModeTarget,
   options: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal } = {},
 ): Promise<void> {
-  const timeoutMs = options.timeoutMs ?? 60_000;
-  const maxIntervalMs = 10_000;
-  const signal = options.signal;
-  const deadline = Date.now() + timeoutMs;
-  let delay = options.intervalMs ?? 2_000;
-  while (true) {
-    if (signal?.aborted) {
-      const error = new Error('模式切换轮询已取消');
-      error.name = 'AbortError';
-      throw error;
-    }
-    const state = await fetchHubState(hubId);
-    const running = wireGuardRunningFromState(state);
-    const converged = target === 'wg' ? running === true : running === false;
-    if (converged) return;
-    if (Date.now() >= deadline) {
-      throw new ModeSwitchError(
-        'E_MODE_VERIFY_TIMEOUT',
-        target === 'wg'
-          ? 'WireGuard 未在 60 秒内启动，请查看诊断'
-          : 'WireGuard 未在 60 秒内停止，请查看诊断',
-      );
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(delay, Math.max(0, deadline - Date.now()))));
-    delay = Math.min(delay * 2, maxIntervalMs);
+  const { converged } = await pollUntil(
+    () => fetchHubState(hubId),
+    (state) => {
+      const running = wireGuardRunningFromState(state);
+      return target === 'wg' ? running === true : running === false;
+    },
+    {
+      intervalMs: options.intervalMs ?? 2_000,
+      maxIntervalMs: 10_000,
+      timeoutMs: options.timeoutMs ?? 60_000,
+      signal: options.signal,
+      abortMessage: '模式切换轮询已取消',
+    },
+  );
+  if (!converged) {
+    throw new ModeSwitchError(
+      'E_MODE_VERIFY_TIMEOUT',
+      target === 'wg'
+        ? 'WireGuard 未在 60 秒内启动，请查看诊断'
+        : 'WireGuard 未在 60 秒内停止，请查看诊断',
+    );
   }
 }

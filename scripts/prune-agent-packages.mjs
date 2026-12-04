@@ -17,18 +17,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compareSemver } from './lib/release.mjs';
+import { readRepoVersion } from './verify-agent-release.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const PKG_DIR = path.join(ROOT, 'apps/web/public/agent');
 const MANIFEST_FILE = path.join(PKG_DIR, 'release-manifest.json');
-const AGENT_UTIL = path.join(ROOT, 'agent/khc/util.py');
-
-function readAgentVersion() {
-  const text = fs.readFileSync(AGENT_UTIL, 'utf8');
-  const m = /^[ \t]*VERSION[ \t]*=[ \t]*["']([^"']+)["']/m.exec(text);
-  if (!m) throw new Error('无法从 agent/khc/util.py 读取 VERSION');
-  return m[1];
-}
 
 /**
  * 清单里登记的所有版本（结构：{ payload: { releases: [{ version, url, sha256 }] }, signature }）。
@@ -70,7 +63,7 @@ function parseArgs(argv) {
 function main() {
   const { check, keep } = parseArgs(process.argv.slice(2));
   const all = listPackages();
-  const current = readAgentVersion();
+  const current = readRepoVersion();
   const manifestVersions = readManifestVersions();
 
   if (all.length === 0) {

@@ -4,6 +4,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   redirect,
   useRouterState,
   type RouterHistory,
@@ -13,17 +14,7 @@ import { ApiError } from '../data/client';
 import { safeRedirectTarget, setSessionExpiredHandler } from '../data/session';
 import AppShell from './AppShell';
 import LoginPage from '../pages/LoginPage';
-import OverviewPage from '../pages/OverviewPage';
-import HubsPage from '../pages/HubsPage';
-import HubOverviewPage from '../pages/HubOverviewPage';
-import HubOpsPage from '../pages/HubOpsPage';
-import AppPage from '../pages/AppPage';
-import WireGuardPage from '../apps/wireguard/page';
-import SitesPage from '../apps/caddy/page';
-import SettingsPage from '../pages/SettingsPage';
-import HubSettingsPage from '../apps/node-settings/page';
 import { NotFoundPage } from '../pages/GlobalPages';
-import { lazyRouteComponent } from '@tanstack/react-router';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -31,13 +22,19 @@ export interface RouterContext {
 
 /** 登录页与组件样例页不套外壳；其余页面统一使用 AppShell。 */
 function RootLayout() {
-  // 以「已渲染完成的位置」判定是否套外壳：跳转进行中 Outlet 仍渲染旧页面，
-  // 若按目标地址提前摘掉外壳，旧页面会在没有 Toast 等 Provider 的情况下渲染一帧并报错
-  // （会话过期跳回登录页、退出登录都会经过这一步）。
-  const pathname = useRouterState({
-    select: (state) => (state.resolvedLocation ?? state.location).pathname,
+  // 以 matches 正在渲染的路由为准判断是否免套外壳（避免懒加载 `/` 时 resolvedLocation 滞后一帧导致 ToastProvider missing）。
+  const isBare = useRouterState({
+    select: (state) => {
+      if (state.matches.length > 1) {
+        return state.matches.some(
+          (match) => match.routeId === '/login' || match.routeId.startsWith('/dev/gallery'),
+        );
+      }
+      const pathname = (state.resolvedLocation ?? state.location).pathname;
+      return pathname === '/login' || pathname.startsWith('/dev/gallery');
+    },
   });
-  if (pathname === '/login' || pathname.startsWith('/dev/gallery')) return <Outlet />;
+  if (isBare) return <Outlet />;
   return (
     <AppShell>
       <Outlet />
@@ -87,14 +84,14 @@ async function requireSession({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: OverviewPage,
+  component: lazyRouteComponent(() => import('../pages/OverviewPage')),
   beforeLoad: requireSession,
 });
 
 const hubsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs',
-  component: HubsPage,
+  component: lazyRouteComponent(() => import('../pages/HubsPage')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): { create?: boolean } => ({
     create:
@@ -107,7 +104,7 @@ const hubsRoute = createRoute({
 const hubOverviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId',
-  component: HubOverviewPage,
+  component: lazyRouteComponent(() => import('../pages/HubOverviewPage')),
   beforeLoad: requireSession,
 });
 
@@ -123,7 +120,7 @@ const hubAppsRoute = createRoute({
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId/apps/$app',
-  component: AppPage,
+  component: lazyRouteComponent(() => import('../pages/AppPage')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): { tab?: string } => ({
     tab: typeof search.tab === 'string' ? search.tab : undefined,
@@ -133,7 +130,7 @@ const appRoute = createRoute({
 const hubWireguardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId/wireguard',
-  component: WireGuardPage,
+  component: lazyRouteComponent(() => import('../apps/wireguard/page')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): { drawer?: string } => ({
     drawer: typeof search.drawer === 'string' ? search.drawer : undefined,
@@ -153,14 +150,14 @@ const hubPeersRoute = createRoute({
 const hubOpsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId/ops',
-  component: HubOpsPage,
+  component: lazyRouteComponent(() => import('../pages/HubOpsPage')),
   beforeLoad: requireSession,
 });
 
 const hubSitesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId/sites',
-  component: SitesPage,
+  component: lazyRouteComponent(() => import('../apps/caddy/page')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): {
     drawer?: string;
@@ -203,7 +200,7 @@ const hubCertsRoute = createRoute({
 const hubSettingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hubs/$hubId/settings',
-  component: HubSettingsPage,
+  component: lazyRouteComponent(() => import('../apps/node-settings/page')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): { tab?: string } => ({
     tab: typeof search.tab === 'string' ? search.tab : undefined,
@@ -213,7 +210,7 @@ const hubSettingsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
-  component: SettingsPage,
+  component: lazyRouteComponent(() => import('../pages/SettingsPage')),
   beforeLoad: requireSession,
   validateSearch: (search: Record<string, unknown>): { tab?: string; drawer?: string } => ({
     tab: typeof search.tab === 'string' ? search.tab : undefined,

@@ -904,6 +904,38 @@ export const nodeOverviewDataSchema = z.object({
 });
 export type NodeOverviewData = z.infer<typeof nodeOverviewDataSchema>;
 
+// ---------------------------------------------------------------------------
+// C4：双模式预检（docs/dual-mode.md §6.1）
+// ---------------------------------------------------------------------------
+
+export const modeIssueSchema = z.object({
+  code: z.string().min(1),
+  message: z.string().min(1),
+  fixRoute: z.string().optional(),
+  /** 阻断/影响的机器可读细节（例如冲突的 proto/port/occupiedBy）。 */
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+export type ModeIssue = z.infer<typeof modeIssueSchema>;
+
+/** 节点模式只剩 3 态：wg / caddy / unknown（Agent 不可达或未配置）。 */
+export const nodeModeValueSchema = z.enum(['wg', 'caddy', 'unknown']);
+export type NodeModeValue = z.infer<typeof nodeModeValueSchema>;
+
+export const modeTargetSchema = z.enum(['wg', 'caddy']);
+export type ModeTarget = z.infer<typeof modeTargetSchema>;
+
+export const nodeModeSchema = z.object({
+  nodeId: z.string().min(1),
+  mode: nodeModeValueSchema,
+  /** 下一个可切换到的模式；unknown 时为 null。 */
+  target: modeTargetSchema.nullable(),
+  reachable: z.boolean(),
+  blockers: z.array(modeIssueSchema),
+  warnings: z.array(modeIssueSchema),
+  checkedAt: z.number().int().nonnegative(),
+});
+export type NodeMode = z.infer<typeof nodeModeSchema>;
+
 /** GET /api/v1/nodes/:id/overview：聚合节点 D1 摘要、/state 与统一投影 */
 export const nodeOverviewResponseSchema = z.object({
   node: nodeSchema,
@@ -915,6 +947,7 @@ export const nodeOverviewResponseSchema = z.object({
   tls: tlsProbeSchema.nullable().optional(),
   state: agentStateSchema.nullable(),
   overview: nodeOverviewDataSchema,
+  mode: nodeModeSchema.optional(),
 });
 export type NodeOverviewResponse = z.infer<typeof nodeOverviewResponseSchema>;
 
@@ -1312,37 +1345,7 @@ export const nodeDiagnosticsResponseSchema = z.object({
 });
 export type NodeDiagnosticsResponse = z.infer<typeof nodeDiagnosticsResponseSchema>;
 
-// ---------------------------------------------------------------------------
-// C4：双模式预检（docs/dual-mode.md §6.1）
-// ---------------------------------------------------------------------------
-
-export const modeIssueSchema = z.object({
-  code: z.string().min(1),
-  message: z.string().min(1),
-  fixRoute: z.string().optional(),
-  /** 阻断/影响的机器可读细节（例如冲突的 proto/port/occupiedBy）。 */
-  details: z.record(z.string(), z.unknown()).optional(),
-});
-export type ModeIssue = z.infer<typeof modeIssueSchema>;
-
-/** 节点模式只剩 3 态：wg / caddy / unknown（Agent 不可达或未配置）。 */
-export const nodeModeValueSchema = z.enum(['wg', 'caddy', 'unknown']);
-export type NodeModeValue = z.infer<typeof nodeModeValueSchema>;
-
-export const modeTargetSchema = z.enum(['wg', 'caddy']);
-export type ModeTarget = z.infer<typeof modeTargetSchema>;
-
-export const nodeModeSchema = z.object({
-  nodeId: z.string().min(1),
-  mode: nodeModeValueSchema,
-  /** 下一个可切换到的模式；unknown 时为 null。 */
-  target: modeTargetSchema.nullable(),
-  reachable: z.boolean(),
-  blockers: z.array(modeIssueSchema),
-  warnings: z.array(modeIssueSchema),
-  checkedAt: z.number().int().nonnegative(),
-});
-export type NodeMode = z.infer<typeof nodeModeSchema>;
+// （C4：双模式契约已在 nodeOverviewResponseSchema 上方定义）
 
 // ---------------------------------------------------------------------------
 // C5：Agent 生命周期命令生成（docs/agent-lifecycle.md）
@@ -1485,23 +1488,6 @@ export const cfZoneNameSchema = z
   .max(253)
   .regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i, 'Zone 名必须是普通域名（如 example.com）');
 
-export const cfDnsConfigRequestSchema = z.object({
-  enabled: z.boolean(),
-  zoneName: cfZoneNameSchema.nullable(),
-  /** 不传 = 保留已存 Token（编辑 Zone/开关时不需重填） */
-  token: z.string().trim().min(20).max(200).optional(),
-});
-export type CfDnsConfigRequest = z.infer<typeof cfDnsConfigRequestSchema>;
-
-/** 状态只读：永不回显 Token 值，只报告是否已配置。 */
-export const cfDnsStatusResponseSchema = z.object({
-  enabled: z.boolean(),
-  configured: z.boolean(),
-  hasToken: z.boolean(),
-  zoneName: z.string().nullable(),
-});
-export type CfDnsStatusResponse = z.infer<typeof cfDnsStatusResponseSchema>;
-
 /** 单条凭据（账号）里可用的 Zone；Token 只存密文，响应永不回显。 */
 export const cfDnsZoneRefSchema = z.object({ id: z.string(), name: z.string() });
 export type CfDnsZoneRef = z.infer<typeof cfDnsZoneRefSchema>;
@@ -1596,15 +1582,7 @@ export const cfDnsAccountResponseSchema = z.object({
 });
 export type CfDnsAccountResponse = z.infer<typeof cfDnsAccountResponseSchema>;
 
-/** 测试连接：校验 Token 有效性 + Zone 可读；DNS Edit 权限在首次写记录时验证。 */
-export const cfDnsTestResponseSchema = z.object({
-  ok: z.literal(true),
-  tokenStatus: z.string(),
-  zone: z.object({ id: z.string(), name: z.string(), status: z.string() }),
-});
-export type CfDnsTestResponse = z.infer<typeof cfDnsTestResponseSchema>;
-
-/** 未传 zoneId/subdomain = 旧单 Zone 路径（<节点名>.<Zone>）；传了则按所选 Zone 建记录。 */
+/** 按所选 Zone + 子域名建记录（恰好单一启用 Zone 时也可省去 zoneId）。 */
 export const cfDnsRecordCreateRequestSchema = z.object({
   nodeId: z.string().min(1).max(64),
   zoneId: z.string().min(1).max(64).optional(),

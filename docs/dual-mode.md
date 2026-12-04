@@ -1,6 +1,6 @@
 # Hub 双模式设计：纯 Caddy 网关 ↔ WireGuard 组网（C4）
 
-> 状态：现行 ｜ 最后核验：2026-11-27 ｜ 关联：docs/design-v3.md §2.1、docs/backup.md
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：docs/design-v3.md §2.1、docs/backup.md
 > 范围：节点双模式（wg/caddy/unknown）机制
 
 > **一句话**：**模式只由一个字段决定——`wireguard.config.enabled`**；切换 = "先把目标服务验到健康，再对 WireGuard 做一次可回退的启停"；Caddy 站点与证书在两种模式下配置完全不动，因此**站点零中断**，而 WireGuard 客户端按模式定义会断开（这不是故障，是模式语义）。
@@ -315,6 +315,8 @@ Caddy → WG:
 ## 6. Worker：预检 API 与编排取舍
 
 ### 6.1 `GET /api/v1/nodes/:id/mode`（只读预检）
+
+> 工作区 `GET /api/v1/nodes/:id/overview` 已通过 `apps/api/src/lib/mode.ts#buildNodeMode` 同源计算并返回 `mode` 字段，面板进入节点工作区时优先回填 `['hubs', hubId, 'mode']` 缓存，避免重复请求 `/mode`。
 
 | 项 | 规定 |
 |---|---|

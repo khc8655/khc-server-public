@@ -15,9 +15,8 @@ import { compareSemver } from '../../data/agent';
 import {
   fetchTask,
   friendlyAgentError,
-  isTransientTaskPollError,
+  pollNodeTask,
   runAppAction,
-  taskPollBackoffMs,
 } from '../../data/apps';
 import {
   appStatus,
@@ -233,51 +232,22 @@ export function InstalledAppDrawer({
 
   const pollTask = async (taskId: string): Promise<PollOutcome> => {
     const maxPolls = Math.ceil(taskWaitMs / Math.max(pollIntervalMs, 5));
-    let current: TaskResponse | null = null;
-    let consecutivePollErrors = 0;
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt <= maxPolls; attempt += 1) {
-      if (attempt > 0) {
-        const delay = taskPollBackoffMs(pollIntervalMs, consecutivePollErrors);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        if (!mountedRef.current) {
-          if (current) return { task: current, timedOut: false };
-          throw lastError instanceof Error ? lastError : new Error('任务查询已取消');
-        }
-      }
-
-      try {
-        const next = await fetchTask(hubId, taskId);
-        if (!mountedRef.current) return { task: next, timedOut: false };
-        consecutivePollErrors = 0;
-        lastError = null;
-        current = next;
+    let latest: TaskResponse | null = null;
+    const outcome = await pollNodeTask(hubId, taskId, {
+      pollIntervalMs,
+      maxPolls,
+      backoffMode: 'transient-error',
+      isCancelled: () => !mountedRef.current,
+      onUpdate: (next) => {
+        latest = next;
         setTask(next);
-        if (current.task.state !== 'pending' && current.task.state !== 'running') {
-          return { task: current, timedOut: false };
-        }
-      } catch (pollErr) {
-        if (!mountedRef.current) {
-          if (current) return { task: current, timedOut: false };
-          throw pollErr;
-        }
-        if (!isTransientTaskPollError(pollErr)) {
-          throw pollErr;
-        }
-        consecutivePollErrors += 1;
-        lastError = pollErr;
-      }
+      },
+    });
+    if (outcome.cancelled) {
+      if (latest) return { task: latest, timedOut: false };
+      throw new Error('任务查询已取消');
     }
-
-    if (current && (current.task.state === 'pending' || current.task.state === 'running')) {
-      // 等待上限到了任务仍在跑：交给调用方提示「仍在进行」，不要判失败。
-      return { task: current, timedOut: true };
-    }
-    if (lastError !== null) {
-      throw lastError;
-    }
-    return { task: current!, timedOut: false };
+    return { task: outcome.task!, timedOut: outcome.timedOut };
   };
 
   const controlUnit = async (unitName: string, op: 'start' | 'stop' | 'restart') => {

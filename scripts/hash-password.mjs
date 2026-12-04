@@ -4,15 +4,14 @@
  *
  * 用法：
  *   node scripts/hash-password.mjs 'your-strong-password'
- *   # 或交互输入（不回显）
+ *   # 或交互输入（TTY 下隐藏回显；也支持标准输入管道）
  *   node scripts/hash-password.mjs
  *
  * 输出形如：pbkdf2$100000$<salt>$<hash>
  * 把该值配置为 Cloudflare Worker 的 Secret `ADMIN_PW_HASH`。
  */
 
-import { createInterface } from 'node:readline/promises';
-import { stdin as input, stdout as output } from 'node:process';
+import { stdin as input, stderr } from 'node:process';
 
 const ITERATIONS = 100_000;
 
@@ -39,16 +38,53 @@ async function hashPassword(password) {
   return `pbkdf2$${ITERATIONS}$${toB64Url(salt)}$${toB64Url(new Uint8Array(bits))}`;
 }
 
+function readSecretFromTty() {
+  return new Promise((resolve, reject) => {
+    stderr.write('输入管理员口令（不回显）：');
+    const wasRaw = input.isRaw;
+    input.setRawMode(true);
+    input.resume();
+    input.setEncoding('utf8');
+    let value = '';
+    const cleanup = () => {
+      input.off('data', onData);
+      input.setRawMode(Boolean(wasRaw));
+      input.pause();
+    };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === '\u0003') {
+          stderr.write('\n');
+          cleanup();
+          reject(new Error('已取消输入'));
+          return;
+        }
+        if (ch === '\r' || ch === '\n') {
+          stderr.write('\n');
+          cleanup();
+          resolve(value);
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          value = value.slice(0, -1);
+          continue;
+        }
+        value += ch;
+      }
+    };
+    input.on('data', onData);
+  });
+}
+
 async function readPassword() {
   const cliPassword = process.argv[2];
   if (cliPassword) return cliPassword;
-  const rl = createInterface({ input, output });
-  try {
-    const value = await rl.question('输入管理员口令（将生成哈希）：');
-    return value;
-  } finally {
-    rl.close();
+  if (input.isTTY) {
+    return readSecretFromTty();
   }
+  const chunks = [];
+  for await (const chunk of input) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n.*$/s, '');
 }
 
 const password = await readPassword();

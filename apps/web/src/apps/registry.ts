@@ -3,13 +3,9 @@ export interface AppPageMeta {
   defaults?: Record<string, unknown>;
 }
 
-/** 只扫描 apps/<app>/page.tsx；host-ops 等组件目录没有 page.tsx，不会成为 /apps/:app 页面。 */
-const modules = import.meta.glob('./*/page.tsx', { eager: true }) as Record<
-  string,
-  { meta?: AppPageMeta }
->;
+const APP_META: Record<string, AppPageMeta> = {};
 
-/** 加一个应用页面 = 新增 src/apps/<app>/page.tsx，不改路由 */
+/** 应用页面元数据按需注册；不急加载全部 apps 页面模块。 */
 export function getAppMeta(app: string): AppPageMeta {
-  return modules[`./${app}/page.tsx`]?.meta ?? {};
+  return APP_META[app] ?? {};
 }

@@ -451,6 +451,28 @@ describe('GET /nodes/:id/mode', () => {
     const body = (await res.json()) as { blockers: Array<{ code: string }> };
     expect(codes(body.blockers)).toContain(MODE_CODES.configDirty);
   });
+
+  it('GET /nodes/:id/overview 内嵌 mode 与 GET /nodes/:id/mode 派生一致', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const { id } = await createNode(ctx, cookie);
+    await seedModeConfigs(ctx, id, { wg: { ...WG_CONFIG, enabled: false } });
+    ctx.agent.handler = async () => ({
+      status: 200,
+      body: { ok: true, ...agentState({ wgRunning: false, caddyActive: true, portConflict: true }) },
+    });
+
+    const [modeRes, overviewRes] = await Promise.all([
+      ctx.app.request(`/api/v1/nodes/${id}/mode`, { headers: authHeaders(cookie) }, ctx.env),
+      ctx.app.request(`/api/v1/nodes/${id}/overview`, { headers: authHeaders(cookie) }, ctx.env),
+    ]);
+    expect(modeRes.status).toBe(200);
+    expect(overviewRes.status).toBe(200);
+    const modeBody = (await modeRes.json()) as Record<string, unknown>;
+    const overviewBody = (await overviewRes.json()) as { mode?: Record<string, unknown> };
+    expect(overviewBody.mode).toBeDefined();
+    expect({ ...overviewBody.mode, checkedAt: 0 }).toEqual({ ...modeBody, checkedAt: 0 });
+  });
 });
 
 // ---------------------------------------------------------------------------

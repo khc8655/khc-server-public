@@ -16,7 +16,7 @@ import {
   type Node,
   type TaskResponse,
 } from '@khc/contracts';
-import { fetchTask, isTransientTaskPollError, runAppAction, taskPollBackoffMs } from '../../data/apps';
+import { fetchTask, pollNodeTask, runAppAction } from '../../data/apps';
 import { appManifestsQueryOptions } from '../../data/appManifests';
 import { buildDomainEndpoint, normalizeDomain } from '../../data/endpoint';
 import { callHostOps, isHostOpsAbortError, normalizeFirewallShow } from '../../data/hostOps';
@@ -509,57 +509,33 @@ export function InstallAndPublishDrawer({
         if (!envelope.ok || !envelope.taskId) {
           throw envelope.error ?? new Error(zh.hosted.wizardFailedInstall);
         }
-        const pollDeadline = Date.now() + installTimeoutMs;
-        let current: TaskResponse | null = null;
-        let consecutivePollErrors = 0;
-
-        while (true) {
-          if (current !== null || consecutivePollErrors > 0) {
-            const remaining = pollDeadline - Date.now();
-            if (remaining <= 0) {
-              throw new Error(
-                fmt(zh.hosted.wizardInstallTimeout, {
-                  seconds: String(Math.round(installTimeoutMs / 1000)),
-                }),
-              );
-            }
-            const delay = taskPollBackoffMs(pollIntervalMs, consecutivePollErrors);
-            await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
-            if (cancelledRef.current) return;
-          }
-
-          try {
-            const next = await fetchTask(hubId, envelope.taskId);
-            if (cancelledRef.current) return;
-            consecutivePollErrors = 0;
+        const outcome = await pollNodeTask(hubId, envelope.taskId, {
+          pollIntervalMs,
+          timeoutMs: installTimeoutMs,
+          backoffMode: 'transient-error',
+          isCancelled: () => cancelledRef.current,
+          onUpdate: (next) => {
             setPollWarning(null);
-            current = next;
             setTask(next);
-            if (current.task.state !== 'pending' && current.task.state !== 'running') {
-              break;
-            }
-          } catch (pollErr) {
-            if (cancelledRef.current) return;
-            if (!isTransientTaskPollError(pollErr)) {
-              throw pollErr;
-            }
-            if (Date.now() >= pollDeadline) {
-              throw new Error(
-                fmt(zh.hosted.wizardInstallTimeout, {
-                  seconds: String(Math.round(installTimeoutMs / 1000)),
-                }),
-              );
-            }
-            consecutivePollErrors += 1;
+          },
+          onTransientError: (pollErr) => {
             const reason =
               pollErr instanceof Error && pollErr.message ? pollErr.message : '网络波动';
             setPollWarning(
               `暂时无法读取节点进度（${reason}），任务仍在节点后台运行，将自动重试…`,
             );
-          }
+          },
+        });
+        if (outcome.cancelled) return;
+        if (outcome.timedOut) {
+          throw new Error(
+            fmt(zh.hosted.wizardInstallTimeout, {
+              seconds: String(Math.round(installTimeoutMs / 1000)),
+            }),
+          );
         }
-        if (!current || current.task.state !== 'done') {
-          throw current?.task.error ?? new Error(zh.hosted.wizardFailedInstall);
+        if (!outcome.task || outcome.task.task.state !== 'done') {
+          throw outcome.task?.task.error ?? new Error(zh.hosted.wizardFailedInstall);
         }
         setInstallDone(true);
         await refreshHubRuntime(queryClient, hubId, { force: true });

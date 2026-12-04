@@ -102,7 +102,7 @@
 
 | 路由 | 说明 | 文件 |
 |---|---|---|
-| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影，派生在 `lib/node-overview.ts`；Agent 离线仍返回 D1 部分） | `nodes.ts` |
+| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影 + `mode` 派生；Agent 离线仍返回 D1 部分） | `nodes.ts` |
 | `GET /nodes/:id/mode` | 节点模式（wg/caddy/unknown，见 `docs/dual-mode.md`） | `mode.ts` |
 | `GET /nodes/:id/audit` | 节点操作审计查询 | `nodes.ts` |
 | `GET /diagnostics/hints`，`GET /nodes/:id/diagnostics` | 诊断（7 核心码，见 `docs/diagnostics.md`） | `diagnostics.ts` |
@@ -111,7 +111,6 @@
 | `GET/POST /cf-dns/accounts`，`PUT/DELETE /cf-dns/accounts/:id`，`POST /cf-dns/accounts/:id/refresh` | DNS 多凭据（Token 密文存 `settings.cf_dns_accounts`，只写不回显） | `cfDns.ts` |
 | `GET /cf-dns/zones`，`GET /cf-dns/records?zoneId=`，`POST /cf-dns/records`，`POST /cf-dns/records/:zoneId`，`PATCH/DELETE /cf-dns/records/:zoneId/:recordId`，`DELETE /cf-dns/records/:nodeId` | 跨凭据启用 Zone 汇总；列出现有 A/AAAA/CNAME；全局域名管理可新增/改/删单条记录（设置页）；按 Zone+子域名代建记录并写 `nodes.domain`；按节点联动删除 | `cfDns.ts` |
 | `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文）。面板只存配置，不做 Cloudflare Tunnel CRUD；被节点引用时禁止删除 | `tunnels.ts` |
-| `GET/PUT /cf-dns`，`POST /cf-dns/test` | 旧版单 Token + 单 Zone 端点（兼容保留，首次多凭据写入时迁移） | `cfDns.ts` |
 | `GET/POST /certs`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`issue-dns01` 默认开启 `autoSync=true`，`sync`/`renew` 覆盖绑定 `tlsCertId` 的节点（热重载控制通道 TLS）、`sourceNodeId` 与引用 `$cert` 的 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
 | `GET/POST /ssh-keys`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 公钥库（0009；只存公钥，Worker 侧规范化并计算 `SHA256:` 指纹，重复指纹 409） | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
@@ -190,10 +189,10 @@ CREATE TABLE app_configs (
 CREATE TABLE revisions (
   node_id TEXT NOT NULL, app TEXT NOT NULL, rev INTEGER NOT NULL,
   config_json TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL,
-  PRIMARY KEY (node_id, app, rev)
+  PRIMARY KEY (node_id, app, rev)        -- 写入自动按 (node_id, app) 保留最近 50 条
 );
 CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
-  actor TEXT, node_id TEXT, app TEXT, action TEXT, detail_json TEXT);
+  actor TEXT, node_id TEXT, app TEXT, action TEXT, detail_json TEXT); -- 写入自动保留最近 1000 条
 ```
 
 Peers、反代站点、端口转发不再单独建表，都是各自应用 `config_json` 的字段。登录限流改用 D1（或内存兜底），去掉 KV。
