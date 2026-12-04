@@ -1,6 +1,9 @@
 import type { AuditEntry, AuditRecord, AuditRepo } from '../../domain/repos';
 import { nowSec } from '../../lib/ids';
 
+/** 审计表最多保留最近 1000 条记录，防止 D1 随时间无限增长。 */
+export const MAX_AUDIT_ROWS = 1000;
+
 export class D1AuditRepo implements AuditRepo {
   constructor(private readonly db: D1Database) {}
 
@@ -17,6 +20,12 @@ export class D1AuditRepo implements AuditRepo {
         entry.action,
         entry.detail ? JSON.stringify(entry.detail) : null,
       )
+      .run();
+    await this.db
+      .prepare(
+        'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
+      )
+      .bind(MAX_AUDIT_ROWS)
       .run();
   }
 

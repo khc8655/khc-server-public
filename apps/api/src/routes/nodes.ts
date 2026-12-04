@@ -30,6 +30,7 @@ import {
   projectNodeProbe,
 } from '../lib/node-overview';
 import { summarizeAppSummaries, summarizeNodeApps } from '../lib/node-summary';
+import { buildNodeMode } from '../lib/mode';
 import { recordNodeAppManifestCapabilities } from '../lib/manifest-lifecycle';
 import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
@@ -790,13 +791,21 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       ...toPublicNode(nodeForPublic),
       summary: summarizeNodeApps(configs),
     };
+    const now = nowSec();
     const overview = projectNodeOverview({
       node,
       configs,
       certs,
       state: stateResult.state,
       tls: stateResult.tls,
-      now: nowSec(),
+      now,
+    });
+    const mode = buildNodeMode({
+      nodeId: node.id,
+      configs,
+      reachable: stateResult.reachable,
+      state: stateResult.state,
+      checkedAt: now,
     });
     return c.json(
       nodeOverviewResponseSchema.parse({
@@ -809,6 +818,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
         tls: stateResult.tls,
         state: stateResult.state,
         overview,
+        mode,
       }),
     );
   });

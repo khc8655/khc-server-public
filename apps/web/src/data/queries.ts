@@ -63,7 +63,7 @@ export const revisionsQueryOptions = (hubId: string, app: string) =>
     enabled: Boolean(hubId && app),
   });
 
-/** 将 `/overview` 返回的节点与控制面状态回填进共享缓存，消除额外 `/nodes/:id` 与 `/state` 请求。 */
+/** 将 `/overview` 返回的节点、控制面状态与模式预检回填进共享缓存，消除额外 `/nodes/:id`、`/state` 与 `/mode` 请求。 */
 export function fillHubOverviewCaches(
   queryClient: Pick<QueryClient, 'setQueryData'>,
   hubId: string,
@@ -79,6 +79,9 @@ export function fillHubOverviewCaches(
     tls: data.tls,
     state: data.state,
   });
+  if (data.mode) {
+    queryClient.setQueryData(['hubs', hubId, 'mode'], data.mode);
+  }
 }
 
 /** 强制重拉一次 `/overview` 并回填共享缓存（只读刷新，不失效其它查询）。 */
@@ -110,12 +113,14 @@ export async function refreshHubRuntime(
   queryClient.removeQueries({ queryKey: HUB_PROBE_CACHE_KEY, exact: true });
   const global = queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
   let filled = false;
+  let filledMode = false;
   if (opts?.force) {
     try {
       const fresh = await fetchHubOverview(hubId, { force: true });
       queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
       fillHubOverviewCaches(queryClient, hubId, fresh);
       filled = true;
+      filledMode = Boolean(fresh.mode);
     } catch {
       // force 直拉失败时退回失效，由挂载中的 Provider 重试。
     }
@@ -128,6 +133,7 @@ export async function refreshHubRuntime(
         const sub = query.queryKey[2];
         if (sub === 'state') return false; // 由 /overview 回填，不单独打 /state
         if (filled && (sub === undefined || sub === 'overview')) return false;
+        if (filledMode && sub === 'mode') return false;
         return true;
       },
     }),

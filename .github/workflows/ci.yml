@@ -88,6 +88,21 @@ jobs:
       - name: Agent package retention
         run: node scripts/prune-agent-packages.mjs --check
 
+      - name: App manifest uninstall (cleanup)
+        run: ./scripts/manifest-uninstall-test.sh
+
+      - name: Installer lifecycle
+        run: ./scripts/install-lifecycle-test.sh
+
+      - name: Node script syntax
+        run: for f in scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
+
+      - name: Docs lint
+        run: node scripts/docs-lint.mjs --strict
+
+      - name: Shell syntax
+        run: bash -n agent/*.sh scripts/*.sh
+
       - name: Build web
         run: pnpm build
 

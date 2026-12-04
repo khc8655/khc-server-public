@@ -3,7 +3,6 @@ import {
   cfDnsAccountResponseSchema,
   cfDnsAccountUpdateRequestSchema,
   cfDnsAccountsResponseSchema,
-  cfDnsConfigRequestSchema,
   cfDnsRecordCreateForZoneRequestSchema,
   cfDnsRecordDeleteResponseSchema,
   cfDnsRecordItemResponseSchema,
@@ -11,8 +10,6 @@ import {
   cfDnsRecordUpdateRequestSchema,
   cfDnsResolveCheckRequestSchema,
   cfDnsResolveCheckResponseSchema,
-  cfDnsStatusResponseSchema,
-  cfDnsTestResponseSchema,
   cfDnsZoneListResponseSchema,
   cfDnsZoneRecordsResponseSchema,
   type CfDnsAccount,
@@ -25,42 +22,7 @@ import {
 } from '@khc/contracts';
 import { apiRequest } from './client';
 
-/** CF DNS 集成（#E1 / 第 5 步）：多凭据设置、代建/联动删除；Token 只写不读。 */
-
-export interface CfDnsStatus {
-  enabled: boolean;
-  configured: boolean;
-  hasToken: boolean;
-  zoneName: string | null;
-}
-
-export async function fetchCfDnsStatus(): Promise<CfDnsStatus> {
-  const body = await apiRequest<unknown>('/api/v1/cf-dns');
-  return cfDnsStatusResponseSchema.parse(body);
-}
-
-export async function saveCfDnsConfig(input: {
-  enabled: boolean;
-  zoneName: string | null;
-  token?: string;
-}): Promise<CfDnsStatus> {
-  const payload = cfDnsConfigRequestSchema.parse(input);
-  const body = await apiRequest<unknown>('/api/v1/cf-dns', {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  });
-  return cfDnsStatusResponseSchema.parse(body);
-}
-
-export interface CfDnsTestResult {
-  tokenStatus: string;
-  zone: { id: string; name: string; status: string };
-}
-
-export async function testCfDnsConnection(): Promise<CfDnsTestResult> {
-  const body = await apiRequest<unknown>('/api/v1/cf-dns/test', { method: 'POST' });
-  return cfDnsTestResponseSchema.parse(body);
-}
+/** CF DNS 集成：多凭据设置、代建/联动删除；Token 只写不读。 */
 
 export async function fetchCfDnsAccounts(): Promise<CfDnsAccount[]> {
   const body = await apiRequest<unknown>('/api/v1/cf-dns/accounts');

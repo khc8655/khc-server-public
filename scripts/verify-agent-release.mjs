@@ -27,7 +27,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { verifyAppManifestSignature } from './lib/agent-manifest.mjs';
+import { verifyAppManifestSignature, verifyManifestSignature } from './lib/agent-manifest.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const AGENT_DIR = path.join(REPO_ROOT, 'agent');
@@ -56,7 +56,8 @@ export function sha256File(file) {
 
 /** 从 tar.gz 读包内声明的 VERSION（兼容 khc/util.py 与 khc/__init__.py 两种布局） */
 export function readPackageVersion(archive) {
-  const list = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  const resolved = path.resolve(archive);
+  const list = spawnSync('tar', ['-tz', '-f', resolved], { encoding: 'utf8' });
   if (list.status !== 0) throw new Error(`无法列出包内容：${list.stderr}`);
   const lines = list.stdout.split('\n').map((line) => line.trim());
   // 与 readRepoVersion 同一优先级（util.py 先于 __init__.py），不依赖包内条目顺序：
@@ -66,7 +67,7 @@ export function readPackageVersion(archive) {
     .filter(Boolean);
   if (entries.length === 0) throw new Error('包内缺少 khc/(util|__init__).py');
   for (const entry of entries) {
-    const text = spawnSync('tar', ['-xzOf', archive, entry], { encoding: 'utf8' });
+    const text = spawnSync('tar', ['-xzO', '-f', resolved, '--', entry], { encoding: 'utf8' });
     if (text.status !== 0) throw new Error(`无法读取包内 ${entry}：${text.stderr}`);
     const match = VERSION_RE.exec(text.stdout);
     if (match) return match[1];
@@ -153,7 +154,8 @@ function repoSources() {
  */
 export function checkPackagedSources(archive) {
   const problems = [];
-  const list = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  const resolved = path.resolve(archive);
+  const list = spawnSync('tar', ['-tz', '-f', resolved], { encoding: 'utf8' });
   if (list.status !== 0) return [`无法列出包内容：${list.stderr}`];
 
   const packaged = new Map();
@@ -170,7 +172,7 @@ export function checkPackagedSources(archive) {
     ) {
       continue;
     }
-    const content = spawnSync('tar', ['-xzOf', archive, entry], { encoding: 'utf8' });
+    const content = spawnSync('tar', ['-xzO', '-f', resolved, '--', entry], { encoding: 'utf8' });
     if (content.status !== 0) {
       problems.push(`无法读取包内 ${entry}：${content.stderr}`);
       continue;
@@ -210,29 +212,9 @@ export function checkManifest(manifestFile, pubkeyB64, archive) {
   if (!manifest?.payload?.releases || typeof manifest.signature !== 'string') {
     return ['清单缺少 payload.releases / signature'];
   }
-  const canonical = (value) =>
-    value === null || typeof value !== 'object'
-      ? JSON.stringify(value)
-      : Array.isArray(value)
-        ? `[${value.map(canonical).join(',')}]`
-        : `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-  const signature = Buffer.from(manifest.signature, 'base64');
-  const verified = (() => {
-    try {
-      // pubkey 是 raw 32 字节（base64），拼 Ed25519 SPKI 头后构造公钥
-      const raw = Buffer.from(pubkeyB64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-      const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
-      return crypto.verify(
-        null,
-        Buffer.from(canonical(manifest.payload)),
-        crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' }),
-        signature,
-      );
-    } catch {
-      return false;
-    }
-  })();
-  if (!verified) return ['清单签名校验失败（公钥或签名不匹配）'];
+  if (!verifyManifestSignature(manifest, pubkeyB64)) {
+    return ['清单签名校验失败（公钥或签名不匹配）'];
+  }
   const actualSha = sha256File(path.resolve(archive));
   const matched = manifest.payload.releases.some(
     (release) => release.sha256?.toLowerCase() === actualSha,

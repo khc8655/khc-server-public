@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+import { createElement, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SnapshotLoop, type SnapshotState } from './snapshot';
+import { useHubSnapshot } from './snapshot';
 
 const SNAP = {
   ts: 1,
@@ -12,121 +16,191 @@ const SNAP = {
   },
 };
 
-function makeLoop(overrides: Partial<ConstructorParameters<typeof SnapshotLoop>[0]> = {}) {
-  let calls = 0;
-  const updates: SnapshotState[] = [];
-  let failNext = false;
-  const loop = new SnapshotLoop({
-    mode: 'forward',
-    fetchSnapshot: async () => {
-      calls += 1;
-      if (failNext) {
-        failNext = false;
-        throw new Error('network');
-      }
-      return SNAP;
+function makeWrapper() {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false },
     },
-    onUpdate: (state) => updates.push(state),
-    ...overrides,
   });
-  return {
-    loop,
-    updates,
-    calls: () => calls,
-    fail: () => {
-      failNext = true;
-    },
-    last: () => updates[updates.length - 1],
-  };
+  return ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
 }
 
-describe('SnapshotLoop：10s 节奏 / 可见性 / 上限 / 环形缓冲', () => {
+function setDocumentHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+}
+
+describe('useHubSnapshot：React Query 10s 轮询 / 可见性 / 上限 / 环形缓冲', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    setDocumentHidden(false);
   });
+
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    setDocumentHidden(false);
   });
 
-  it('打开即拉一次，之后每 10 秒一次', async () => {
-    const h = makeLoop();
-    h.loop.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.calls()).toBe(1);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(h.calls()).toBe(4); // 0s + 10s + 20s + 30s
-    expect(h.last()?.status).toBe('live');
+  it('hubId 为空时不发起请求并保持 disabled', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() => useHubSnapshot(''), { wrapper: makeWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.status).toBe('disabled');
+    expect(result.current.mode).toBe('none');
   });
 
-  it('隐藏立即停表，增量 0；切回恢复且不叠加第二个循环', async () => {
-    const h = makeLoop();
-    h.loop.start();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls()).toBe(2);
+  it('打开即拉一次，之后每 10 秒一次，并按 ringSize 截断历史', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ reachable: true, snapshot: SNAP }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
 
-    h.loop.setVisible(false);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(h.calls()).toBe(2);
+    const { result } = renderHook(
+      () => useHubSnapshot('hub-1', { ringSize: 3 }),
+      { wrapper: makeWrapper() },
+    );
 
-    h.loop.setVisible(true);
-    // 已超过 10s，切回立即补一次，然后恢复 10s 节奏。
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls()).toBe(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls).toBe(1);
+    expect(result.current.status).toBe('live');
 
-    // 反复切可见/隐藏不应制造并行计时器：每 10 秒只允许 +1。
-    h.loop.setVisible(false);
-    h.loop.setVisible(true);
-    h.loop.setVisible(false);
-    h.loop.setVisible(true);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls()).toBe(5);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(calls).toBe(4);
+    expect(result.current.history).toHaveLength(3);
+    expect(result.current.history.at(-1)?.cpu).toBe(10);
   });
 
-  it('60 次/10 分钟上限到顶后停住，手动刷新只补一次', async () => {
-    const h = makeLoop({ maxPolls: 3 });
-    h.loop.start();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(h.calls()).toBe(3);
-    expect(h.last()?.status).toBe('stopped');
-    expect(h.last()?.capped).toBe(true);
+  it('标签隐藏立即停表，切回可见按间隔恢复且不叠加循环', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ reachable: true, snapshot: SNAP }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
 
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(h.calls()).toBe(3);
+    renderHook(() => useHubSnapshot('hub-1'), { wrapper: makeWrapper() });
 
-    h.loop.refresh();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.calls()).toBe(4);
-    expect(h.last()?.status).toBe('stopped');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(calls).toBe(2);
 
-    // 手动重启自动循环：重置计数并重新进入 10s 自动轮询
-    h.loop.restart();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.calls()).toBe(5);
-    expect(h.last()?.status).toBe('live');
-    expect(h.last()?.capped).toBe(false);
+    await act(async () => {
+      setDocumentHidden(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(calls).toBe(2);
 
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls()).toBe(6);
+    await act(async () => {
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(calls).toBe(4);
   });
 
-  it('环形缓冲只保留最近 N 个点', async () => {
-    const h = makeLoop({ ringSize: 3 });
-    h.loop.start();
-    await vi.advanceTimersByTimeAsync(40_000);
-    expect(h.last()?.history).toHaveLength(3);
-    expect(h.last()?.history.at(-1)?.cpu).toBe(10);
+  it('达最大次数后自动停表；refresh 单次补拉，restart 重置并恢复 10s 轮询', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ reachable: true, snapshot: SNAP }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const { result } = renderHook(
+      () => useHubSnapshot('hub-1', { maxPolls: 3 }),
+      { wrapper: makeWrapper() },
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(calls).toBe(3);
+    expect(result.current.status).toBe('stopped');
+    expect(result.current.capped).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(calls).toBe(3);
+
+    await act(async () => {
+      result.current.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls).toBe(4);
+    expect(result.current.status).toBe('stopped');
+
+    await act(async () => {
+      result.current.restart();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls).toBe(5);
+    expect(result.current.status).toBe('live');
+    expect(result.current.capped).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(calls).toBe(6);
   });
 
-  it('失败进入 fallback 并继续按节奏自动恢复', async () => {
-    const h = makeLoop();
-    h.fail();
-    h.loop.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(h.last()?.status).toBe('fallback');
-    expect(h.last()?.error).toContain('network');
+  it('请求失败进入 fallback 并保留上一帧，恢复后回到 live', async () => {
+    let fail = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (fail) {
+          fail = false;
+          throw new Error('network');
+        }
+        return new Response(JSON.stringify({ reachable: true, snapshot: SNAP }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
 
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.last()?.status).toBe('live');
-    expect(h.last()?.error).toBeNull();
+    const { result } = renderHook(() => useHubSnapshot('hub-1'), { wrapper: makeWrapper() });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.status).toBe('fallback');
+    expect(result.current.error).toContain('network');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(result.current.status).toBe('live');
+    expect(result.current.error).toBeNull();
+    expect(result.current.snapshot).toEqual(SNAP);
   });
 });

@@ -1,19 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from '../../app/router';
+import { renderApp, jsonResponse as json } from '../../test/renderApp';
 
 const NOW = Math.floor(Date.now() / 1000);
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 const node = {
   id: 'tyo-1',
@@ -60,6 +51,7 @@ let blockers: { code: string; message: string; fixRoute?: string }[] = [];
 let warnings: { code: string; message: string }[] = [];
 let wireguardRunning = true;
 let applyFails = false;
+let includeOverviewMode = false;
 let requests: { url: string; init?: RequestInit }[] = [];
 
 function modeBody() {
@@ -91,6 +83,7 @@ function mockApi() {
   warnings = [];
   wireguardRunning = true;
   applyFails = false;
+  includeOverviewMode = false;
   requests = [];
   vi.stubGlobal(
     'fetch',
@@ -151,6 +144,7 @@ function mockApi() {
             managedServices: [],
             failedUnits: [],
           },
+          ...(includeOverviewMode ? { mode: modeBody() } : {}),
         });
       }
       if (url === '/api/v1/nodes/tyo-1/mode') return json(modeBody());
@@ -232,13 +226,7 @@ afterEach(() => {
 });
 
 async function renderRoute(path: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [path] }));
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  renderApp(path);
 }
 
 async function openModeSegment() {
@@ -385,5 +373,13 @@ describe('节点模式 UI', () => {
     expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/overview')).toBe(true);
     expect(requests.some((item) => item.url.endsWith('/mode'))).toBe(false);
     expect(requests.some((item) => item.url.endsWith('/state'))).toBe(false);
+  });
+
+  it('设置页 /overview 已返回 mode 时直接回填缓存，不再额外请求 /mode', async () => {
+    includeOverviewMode = true;
+    await renderRoute('/hubs/tyo-1/settings');
+    expect(await screen.findByText('节点模式')).toBeTruthy();
+    expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/overview')).toBe(true);
+    expect(requests.some((item) => item.url.endsWith('/mode'))).toBe(false);
   });
 });

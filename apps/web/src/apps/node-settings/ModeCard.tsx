@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { nodeModeQueryOptions } from '../../data/mode';
+import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import {
   Banner,
   Button,
@@ -23,7 +24,12 @@ export function ModeCard({
   offline: boolean;
   onOpenComponents?: () => void;
 }) {
-  const modeQuery = useQuery(nodeModeQueryOptions(hubId));
+  const { overviewQuery } = useHubChannelsContext();
+  const baseMode = nodeModeQueryOptions(hubId);
+  const modeQuery = useQuery({
+    ...baseMode,
+    enabled: Boolean(hubId) && !overviewQuery.isPending,
+  });
   const [open, setOpen] = useState(false);
   const mode = modeQuery.data;
   const modeOffline = offline || mode?.reachable === false;

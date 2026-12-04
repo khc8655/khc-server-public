@@ -1,15 +1,12 @@
 /**
- * 10 秒快照轮询（单控制面通道）。
- *
- * - 打开页面先拉一次；仅页面可见时每 10 秒一次；
- * - `visibilitychange` 隐藏立即停表；切回按剩余间隔恢复，不会叠加第二个循环；
- * - 硬上限：10 分钟或 60 次请求（二者等价），到顶停表并显示「已停止自动刷新 · 数据截至 xx:xx」；
+ * 10 秒快照轮询（单控制面通道，基于 React Query）：
+ * - 打开页面先拉一次；仅页面可见时每 10 秒一次（`refetchIntervalInBackground: false`）；
+ * - 硬上限：10 分钟或 60 次请求，到顶停表并显示「已停止自动刷新 · 数据截至 xx:xx」；
  * - 统一经 Worker `/api/v1/nodes/:id/snapshot` 转发（Worker 内 2s 去重）；
- * - 同源多标签经 BroadcastChannel 共享一个 10s 计时器与最近快照：只有 leader 发请求，
- *   其余读广播；leader 关闭后由最早加入的存活标签接管；任一标签可见才继续。
  * - 图表数据只进本地环形缓冲，不落任何中间存储。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { focusManager, useQuery } from '@tanstack/react-query';
 import { type AgentSnapshot, type NodeSnapshotResponse } from '@khc/contracts';
 import { apiRequest } from './client';
 
@@ -53,6 +50,12 @@ export interface SnapshotObservation extends SnapshotState {
   restart: () => void;
 }
 
+export interface SnapshotHookOptions {
+  intervalMs?: number;
+  maxPolls?: number;
+  ringSize?: number;
+}
+
 const INITIAL_STATE: SnapshotState = {
   status: 'disabled',
   mode: 'none',
@@ -75,503 +78,6 @@ function pointFrom(snapshot: AgentSnapshot, at: number): SnapshotPoint {
   };
 }
 
-export interface SnapshotLoopOptions {
-  fetchSnapshot: () => Promise<AgentSnapshot>;
-  onUpdate: (state: SnapshotState) => void;
-  mode: SnapshotMode;
-  intervalMs?: number;
-  maxPolls?: number;
-  maxSessionMs?: number;
-  ringSize?: number;
-  now?: () => number;
-  initiallyVisible?: boolean;
-  /** 同源多标签共享计时器与快照，避免多标签页放大 Worker 请求。 */
-  shared?: SharedSnapshotOptions;
-}
-
-/** 与 DOM `BroadcastChannel` 同形的最小接口，便于单测注入假通道。 */
-export interface SnapshotChannelLike {
-  postMessage(data: unknown): void;
-  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
-  removeEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
-  close(): void;
-}
-
-export interface SharedSnapshotOptions {
-  /** 同一节点一个频道，避免不同节点的标签页串数据。 */
-  hubId: string;
-  /** 单测可固定标签 id；默认随机。 */
-  tabId?: string;
-  /** 单测注入假通道；默认 `BroadcastChannel`。 */
-  createChannel?: (name: string) => SnapshotChannelLike;
-}
-
-const SHARED_HEARTBEAT_MS = 2_000;
-/** 超过该时间没收到心跳即视为标签已关闭/崩溃。 */
-const SHARED_PEER_TTL_MS = 6_000;
-/** 启动后等一小会儿 hello 互通，避免新标签抢在旧 leader 之前多发一次请求。 */
-const SHARED_SETTLE_MS = 100;
-
-interface SharedPeer {
-  id: string;
-  joinedAt: number;
-  visible: boolean;
-  /** 最近一次收到该标签消息的本地时间 */
-  at: number;
-}
-
-type SharedMessage =
-  | {
-      type: 'hello' | 'visibility';
-      id: string;
-      joinedAt: number;
-      visible: boolean;
-      startedAt: number;
-      polls: number;
-    }
-  | {
-      type: 'state';
-      id: string;
-      joinedAt: number;
-      at: number;
-      startedAt: number;
-      polls: number;
-      snapshot: AgentSnapshot | null;
-      error: string | null;
-      status: SnapshotStatus;
-      capped: boolean;
-    }
-  | { type: 'bye'; id: string }
-  | { type: 'refresh'; id: string; joinedAt: number }
-  | { type: 'restart'; id: string; joinedAt: number };
-
-/**
- * 与 React 解耦的轮询状态机（单测可直接驱动）。
- * 保证任意时刻最多一个 setTimeout；隐藏/停止/卸载都会清理。
- */
-export class SnapshotLoop {
-  private readonly fetchSnapshot: () => Promise<AgentSnapshot>;
-  private readonly onUpdate: (state: SnapshotState) => void;
-  private readonly intervalMs: number;
-  private readonly maxPolls: number;
-  private readonly maxSessionMs: number;
-  private readonly ringSize: number;
-  private readonly now: () => number;
-
-  private state: SnapshotState;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  /** 启动 settle 计时器；独立于轮询 timer，避免被可见性/暂停逻辑清掉后永远不 ready。 */
-  private settleTimer: ReturnType<typeof setTimeout> | null = null;
-  private visible: boolean;
-  private running = false;
-  private fetching = false;
-  private startedAt: number | null = null;
-
-  private readonly shared: SharedSnapshotOptions | null;
-  private channel: SnapshotChannelLike | null = null;
-  private heartbeat: ReturnType<typeof setInterval> | null = null;
-  private readonly tabId: string;
-  private joinedAt = 0;
-  private peers = new Map<string, SharedPeer>();
-  private leader: boolean;
-  private ready: boolean;
-
-  constructor(options: SnapshotLoopOptions) {
-    this.fetchSnapshot = options.fetchSnapshot;
-    this.onUpdate = options.onUpdate;
-    this.intervalMs = options.intervalMs ?? SNAPSHOT_POLL_MS;
-    this.maxPolls = options.maxPolls ?? SNAPSHOT_MAX_POLLS;
-    this.maxSessionMs = options.maxSessionMs ?? SNAPSHOT_MAX_SESSION_MS;
-    this.ringSize = options.ringSize ?? SNAPSHOT_RING_SIZE;
-    this.now = options.now ?? Date.now;
-    this.visible = options.initiallyVisible ?? true;
-    this.shared = options.shared ?? null;
-    this.tabId = options.shared?.tabId ?? Math.random().toString(36).slice(2);
-    this.leader = this.shared === null;
-    this.ready = this.shared === null;
-    this.state = { ...INITIAL_STATE, mode: options.mode };
-  }
-
-  getState(): SnapshotState {
-    return this.state;
-  }
-
-  start(): void {
-    if (this.running) return;
-    this.running = true;
-    this.startedAt = this.now();
-    this.joinedAt = this.now();
-    if (this.shared === null) {
-      void this.tick();
-      return;
-    }
-    if (!this.openChannel()) return;
-    this.post({
-      type: 'hello',
-      id: this.tabId,
-      joinedAt: this.joinedAt,
-      visible: this.visible,
-      startedAt: this.startedAt,
-      polls: 0,
-    });
-    // 先让同源其它标签回 hello/visibility，再决定是否首发；避免新标签抢跑多一次请求。
-    this.clearTimer();
-    this.settleTimer = setTimeout(() => {
-      this.settleTimer = null;
-      // 即使当前是 follower 也要标记 settled，后续接管 leader 时才有资格排程。
-      this.ready = true;
-      this.leader = this.computeLeader();
-      if (!this.running || !this.leader) return;
-      if (this.anyVisible()) void this.tick();
-    }, SHARED_SETTLE_MS);
-  }
-
-  stop(): void {
-    this.running = false;
-    this.clearTimer();
-    if (this.settleTimer !== null) {
-      clearTimeout(this.settleTimer);
-      this.settleTimer = null;
-    }
-    if (this.channel !== null) {
-      this.post({ type: 'bye', id: this.tabId });
-      this.channel.removeEventListener('message', this.handleMessage);
-      this.channel.close();
-      this.channel = null;
-    }
-    if (this.heartbeat !== null) {
-      clearInterval(this.heartbeat);
-      this.heartbeat = null;
-    }
-    this.peers.clear();
-  }
-
-  setVisible(visible: boolean): void {
-    if (this.visible === visible) return;
-    this.visible = visible;
-    if (this.shared !== null) {
-      this.post({
-        type: 'visibility',
-        id: this.tabId,
-        joinedAt: this.joinedAt,
-        visible,
-        startedAt: this.startedAt ?? this.now(),
-        polls: this.state.pollCount,
-      });
-      this.recomputeLeadership();
-      return;
-    }
-    if (!visible) {
-      this.clearTimer();
-      return;
-    }
-    this.ensure();
-  }
-
-  /** 手动刷新一次；不受自动上限影响，但不会重启自动循环。 */
-  refresh(): void {
-    if (this.fetching) return;
-    if (this.shared !== null && !this.leader) {
-      this.post({ type: 'refresh', id: this.tabId, joinedAt: this.joinedAt });
-      return;
-    }
-    void this.tick({ manual: true });
-  }
-
-  /** 手动刷新并重置自动轮询预算（立即拉一帧并重新进入 10s 自动刷新）。 */
-  restart(): void {
-    if (!this.running) return;
-    if (this.shared !== null && !this.leader) {
-      this.post({ type: 'restart', id: this.tabId, joinedAt: this.joinedAt });
-      return;
-    }
-    this.clearTimer();
-    this.startedAt = this.now();
-    this.commit({ pollCount: 0, capped: false });
-    if (this.fetching) return;
-    void this.tick();
-  }
-
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-  }
-
-  private anyVisible(): boolean {
-    if (this.shared === null) return this.visible;
-    if (this.visible) return true;
-    const now = this.now();
-    for (const peer of this.peers.values()) {
-      if (peer.visible && now - peer.at <= SHARED_PEER_TTL_MS) return true;
-    }
-    return false;
-  }
-
-  /** leader 且 ready：按剩余间隔排一次；已有计时器/无可见标签/到顶时不重复排。 */
-  private ensure(): void {
-    if (!this.running || !this.leader || !this.ready || this.state.capped) return;
-    if (!this.anyVisible()) {
-      this.clearTimer();
-      return;
-    }
-    if (this.timer !== null) return;
-    const wait =
-      this.state.lastAt === null ? 0 : Math.max(0, this.intervalMs - (this.now() - this.state.lastAt));
-    this.schedule(wait);
-  }
-
-  private openChannel(): boolean {
-    let create = this.shared?.createChannel;
-    if (create === undefined) {
-      if (typeof BroadcastChannel === 'undefined') {
-        this.leader = true;
-        this.ready = true;
-        return false;
-      }
-      create = (name) => new BroadcastChannel(name) as unknown as SnapshotChannelLike;
-    }
-    try {
-      this.channel = create(`khc-snapshot:${this.shared?.hubId ?? ''}`);
-    } catch {
-      this.channel = null;
-      this.leader = true;
-      this.ready = true;
-      return false;
-    }
-    this.channel.addEventListener('message', this.handleMessage);
-    this.heartbeat = setInterval(() => this.beat(), SHARED_HEARTBEAT_MS);
-    return true;
-  }
-
-  private post(message: SharedMessage): void {
-    try {
-      this.channel?.postMessage(message);
-    } catch {
-      // 通道关闭/序列化失败不影响本标签继续轮询。
-    }
-  }
-
-  private beat(): void {
-    if (!this.running) return;
-    this.prunePeers();
-    this.post({
-      type: 'visibility',
-      id: this.tabId,
-      joinedAt: this.joinedAt,
-      visible: this.visible,
-      startedAt: this.startedAt ?? this.now(),
-      polls: this.state.pollCount,
-    });
-    this.recomputeLeadership();
-  }
-
-  private prunePeers(): void {
-    const now = this.now();
-    for (const [id, peer] of this.peers) {
-      if (now - peer.at > SHARED_PEER_TTL_MS) this.peers.delete(id);
-    }
-  }
-
-  private touch(id: string, joinedAt: number, visible?: boolean): void {
-    if (id === this.tabId) return;
-    const prev = this.peers.get(id);
-    this.peers.set(id, {
-      id,
-      joinedAt: prev?.joinedAt ?? joinedAt,
-      visible: visible ?? prev?.visible ?? false,
-      at: this.now(),
-    });
-  }
-
-  /** 自己是否为「最早加入的存活标签」；新标签不会抢走现有 leader。 */
-  private computeLeader(): boolean {
-    let best = { id: this.tabId, joinedAt: this.joinedAt };
-    const now = this.now();
-    for (const peer of this.peers.values()) {
-      if (now - peer.at > SHARED_PEER_TTL_MS) continue;
-      if (
-        peer.joinedAt < best.joinedAt ||
-        (peer.joinedAt === best.joinedAt && peer.id < best.id)
-      ) {
-        best = { id: peer.id, joinedAt: peer.joinedAt };
-      }
-    }
-    return best.id === this.tabId;
-  }
-
-  private recomputeLeadership(): void {
-    if (this.shared === null || !this.running) return;
-    const next = this.computeLeader();
-    if (!next) {
-      // 只有原本在带节奏的标签才需要清掉自己的轮询 timer；follower 的 settle 计时器不能被误清。
-      if (this.leader) {
-        this.leader = false;
-        this.clearTimer();
-      }
-      return;
-    }
-    this.leader = true;
-    // 仍在启动稳定期内先等着，由 settle 回调决定是否首发；已 settled 才排程。
-    if (!this.ready) return;
-    if (!this.anyVisible()) {
-      this.clearTimer();
-      return;
-    }
-    this.ensure();
-  }
-
-  private readonly handleMessage = (event: { data: unknown }): void => {
-    const message = event.data as SharedMessage | null;
-    if (!message || typeof message !== 'object' || message.id === this.tabId) return;
-    switch (message.type) {
-      case 'hello':
-        this.touch(message.id, message.joinedAt, message.visible);
-        this.post({
-          type: 'visibility',
-          id: this.tabId,
-          joinedAt: this.joinedAt,
-          visible: this.visible,
-          startedAt: this.startedAt ?? this.now(),
-          polls: this.state.pollCount,
-        });
-        if (this.leader) this.postState();
-        this.recomputeLeadership();
-        break;
-      case 'visibility':
-        this.touch(message.id, message.joinedAt, message.visible);
-        this.recomputeLeadership();
-        break;
-      case 'state':
-        this.touch(message.id, message.joinedAt);
-        this.applySharedState(message);
-        break;
-      case 'bye':
-        this.peers.delete(message.id);
-        this.recomputeLeadership();
-        break;
-      case 'refresh':
-        if (this.leader && !this.fetching) void this.tick({ manual: true });
-        break;
-      case 'restart':
-        if (this.leader) this.restart();
-        break;
-      default:
-        break;
-    }
-  };
-
-  private postState(): void {
-    if (this.shared === null || !this.leader) return;
-    this.post({
-      type: 'state',
-      id: this.tabId,
-      joinedAt: this.joinedAt,
-      at: this.state.lastAt ?? this.now(),
-      startedAt: this.startedAt ?? this.now(),
-      polls: this.state.pollCount,
-      snapshot: this.state.snapshot,
-      error: this.state.error,
-      status: this.state.status,
-      capped: this.state.capped,
-    });
-  }
-
-  private applySharedState(message: Extract<SharedMessage, { type: 'state' }>): void {
-    if (this.leader) return;
-    this.startedAt = message.startedAt;
-    const patch: Partial<SnapshotState> = {
-      status: message.status,
-      error: message.error,
-      lastAt: message.at,
-      pollCount: message.polls,
-      capped: message.capped,
-    };
-    // hello 触发的重播可能与已有快照同一点，按 lastAt 去重，避免 follower 环形缓冲重复。
-    if (message.snapshot !== null && message.at !== this.state.lastAt) {
-      patch.snapshot = message.snapshot;
-      patch.receivedAt = message.at;
-      patch.history = [...this.state.history, pointFrom(message.snapshot, message.at)].slice(
-        -this.ringSize,
-      );
-    }
-    this.commit(patch);
-    if (this.state.capped) this.clearTimer();
-  }
-
-
-  private cappedNow(): boolean {
-    if (this.state.pollCount >= this.maxPolls) return true;
-    return this.startedAt !== null && this.now() - this.startedAt >= this.maxSessionMs;
-  }
-
-  private schedule(delay: number): void {
-    this.clearTimer();
-    if (!this.running || this.state.capped) return;
-    if (this.shared === null ? !this.visible : !this.leader || !this.anyVisible()) return;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.tick();
-    }, delay);
-  }
-
-  private async tick(options: { manual?: boolean } = {}): Promise<void> {
-    const { manual = false } = options;
-    if (!this.running && !manual) return;
-    // 共享模式下只有 leader 发请求；已排的 timer 可能在可见性变化后失效，这里再兜一次。
-    if (!manual && this.shared !== null && (!this.leader || !this.anyVisible())) return;
-    if (this.fetching) return;
-    if (!manual && this.cappedNow()) {
-      this.commit({ status: 'stopped', capped: true });
-      this.postState();
-      return;
-    }
-
-    this.fetching = true;
-    this.commit({ lastAt: this.now(), pollCount: this.state.pollCount + 1 });
-    try {
-      const snapshot = await this.fetchSnapshot();
-      if (!this.running && !manual) return;
-      const at = this.now();
-      const history = [...this.state.history, pointFrom(snapshot, at)].slice(-this.ringSize);
-      this.commit({
-        snapshot,
-        receivedAt: at,
-        error: null,
-        history,
-        status: this.cappedNow() ? 'stopped' : 'live',
-        capped: this.cappedNow(),
-      });
-    } catch (error) {
-      if (!this.running && !manual) return;
-      this.commit({
-        error: error instanceof Error ? error.message : String(error),
-        status: this.cappedNow() ? 'stopped' : 'fallback',
-        capped: this.cappedNow(),
-      });
-    } finally {
-      this.fetching = false;
-    }
-    // 成功/失败/手动刷新都把最新状态广播给同源其它标签（follower 据此渲染并同步计数）。
-    this.postState();
-
-    if (manual) return;
-    if (this.cappedNow()) {
-      this.commit({ status: 'stopped', capped: true });
-      this.postState();
-      return;
-    }
-    const elapsed = this.state.lastAt === null ? this.intervalMs : this.now() - this.state.lastAt;
-    this.schedule(Math.max(0, this.intervalMs - elapsed));
-  }
-
-  private commit(patch: Partial<SnapshotState>): void {
-    this.state = { ...this.state, ...patch };
-    this.onUpdate(this.state);
-  }
-}
-
 async function forwardSnapshot(hubId: string): Promise<AgentSnapshot> {
   const body = await apiRequest<NodeSnapshotResponse>(
     `/api/v1/nodes/${encodeURIComponent(hubId)}/snapshot`,
@@ -583,46 +89,130 @@ async function forwardSnapshot(hubId: string): Promise<AgentSnapshot> {
   return body.snapshot;
 }
 
-export function useHubSnapshot(hubId: string): SnapshotObservation {
-  const [state, setState] = useState<SnapshotState>(INITIAL_STATE);
-  const loopRef = useRef<SnapshotLoop | null>(null);
+export function useHubSnapshot(
+  hubId: string,
+  options: SnapshotHookOptions = {},
+): SnapshotObservation {
+  const intervalMs = options.intervalMs ?? SNAPSHOT_POLL_MS;
+  const maxPolls = options.maxPolls ?? SNAPSHOT_MAX_POLLS;
+  const ringSize = options.ringSize ?? SNAPSHOT_RING_SIZE;
+
+  const [state, setState] = useState<SnapshotState>(() =>
+    hubId ? { ...INITIAL_STATE, mode: 'forward' } : INITIAL_STATE,
+  );
+  const [hidden, setHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
+  const pollCountRef = useRef(0);
+  const cappedRef = useRef(false);
+  const hiddenRef = useRef(typeof document !== 'undefined' ? document.hidden : false);
+  const manualRef = useRef(false);
+  const lastAtRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!hubId) return;
-    let mounted = true;
-    const shared: SharedSnapshotOptions | undefined =
-      typeof BroadcastChannel !== 'undefined'
-        ? {
-            hubId,
-            createChannel: (name) =>
-              new BroadcastChannel(name) as unknown as SnapshotChannelLike,
-          }
-        : undefined;
-    const loop = new SnapshotLoop({
-      mode: 'forward',
-      initiallyVisible: !document.hidden,
-      shared,
-      fetchSnapshot: () => forwardSnapshot(hubId),
-      onUpdate: (next) => {
-        if (mounted) setState(next);
-      },
-    });
-    loopRef.current = loop;
-    loop.start();
-    const onVisibility = () => loop.setVisible(!document.hidden);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      mounted = false;
-      document.removeEventListener('visibilitychange', onVisibility);
-      loop.stop();
-      loopRef.current = null;
-    };
+    pollCountRef.current = 0;
+    cappedRef.current = false;
+    hiddenRef.current = typeof document !== 'undefined' ? document.hidden : false;
+    manualRef.current = false;
+    lastAtRef.current = null;
+    setHidden(hiddenRef.current);
+    setState(hubId ? { ...INITIAL_STATE, mode: 'forward' } : INITIAL_STATE);
   }, [hubId]);
 
-  return {
-    ...state,
-    refresh: () => loopRef.current?.refresh(),
-    reconnect: () => loopRef.current?.refresh(),
-    restart: () => loopRef.current?.restart(),
-  };
+  const { refetch } = useQuery({
+    queryKey: ['hubs', hubId, 'snapshot'],
+    enabled: Boolean(hubId),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: hidden || state.capped ? false : intervalMs,
+    queryFn: async () => {
+      const manual = manualRef.current;
+      manualRef.current = false;
+      if (!manual && (cappedRef.current || hiddenRef.current)) return state.snapshot;
+      const nextCount = pollCountRef.current + 1;
+      pollCountRef.current = nextCount;
+      const attemptAt = Date.now();
+      lastAtRef.current = attemptAt;
+      const cappedNow = cappedRef.current || nextCount >= maxPolls;
+      cappedRef.current = cappedNow;
+      try {
+        const snapshot = await forwardSnapshot(hubId);
+        const at = Date.now();
+        setState((prev) => ({
+          ...prev,
+          mode: 'forward',
+          snapshot,
+          receivedAt: at,
+          lastAt: attemptAt,
+          error: null,
+          pollCount: nextCount,
+          capped: cappedNow,
+          status: cappedNow ? 'stopped' : 'live',
+          history: [...prev.history, pointFrom(snapshot, at)].slice(-ringSize),
+        }));
+        return snapshot;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setState((prev) => ({
+          ...prev,
+          mode: 'forward',
+          lastAt: attemptAt,
+          error: message,
+          pollCount: nextCount,
+          capped: cappedNow,
+          status: cappedNow ? 'stopped' : 'fallback',
+        }));
+        return null;
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (!hubId || typeof document === 'undefined') return;
+    focusManager.setFocused(!document.hidden);
+    const onVisibility = () => {
+      const nextHidden = document.hidden;
+      hiddenRef.current = nextHidden;
+      setHidden(nextHidden);
+      focusManager.setFocused(!nextHidden);
+      if (
+        !nextHidden &&
+        !cappedRef.current &&
+        (lastAtRef.current === null || Date.now() - lastAtRef.current >= intervalMs)
+      ) {
+        void refetch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      focusManager.setFocused(true);
+    };
+  }, [hubId, intervalMs, refetch]);
+
+  const refresh = useCallback(() => {
+    if (!hubId) return;
+    manualRef.current = true;
+    void refetch();
+  }, [hubId, refetch]);
+
+  const restart = useCallback(() => {
+    if (!hubId) return;
+    manualRef.current = true;
+    pollCountRef.current = 0;
+    cappedRef.current = false;
+    setState((prev) => ({
+      ...prev,
+      mode: 'forward',
+      pollCount: 0,
+      capped: false,
+    }));
+    void refetch();
+  }, [hubId, refetch]);
+
+  return { ...state, refresh, reconnect: refresh, restart };
 }

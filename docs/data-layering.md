@@ -1,6 +1,6 @@
 # 数据分层：控制面与快照
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：docs/design-v3.md §2.3、ADR-0010、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：docs/design-v3.md §2.3、ADR-0010、ADR-0021
 > 范围：D1/Agent 数据归属边界（配置 vs 运行快照）
 
 本文件定义 khc-server 的数据归属，避免“实时状态”和“可恢复配置”混在一起。
@@ -14,7 +14,7 @@ C. 浏览器 → Worker /nodes/:id/snapshot ──HMAC──▶ Agent /snapshot 
 ```
 
 - 控制面是**唯一入口**，浏览器不再直连 Agent（`live-ticket`、8899 端口与 `/_live/snapshot` 已下线）；进入节点工作区时仅在 `HubChannelsProvider` 拉取一次 `/overview`（聚合节点详情、控制面 `/state` 与 D1 投影并回填共享缓存），工作区内切换子页不再发 `/state` 或 `/nodes/:id`，**不做周期轮询**。
-- 轻量快照只提供 **CPU/内存/磁盘/负载/uptime/tasks**，页面可见时每 10s 轮询一次、隐藏即停、支持 `BroadcastChannel` 多标签页共享、单次 10 分钟/60 次上限（ADR-0010）；Worker `/nodes/:id/snapshot` 对非 `force` 并发请求在整个在途周期内去重复用并在完成后维持 2s 短缓存，浏览器侧 `SNAPSHOT_TIMEOUT_MS` 为 10s（在 Worker 8s 内部超时之上留出 2s 余量）；连不上/到顶时页面保留上一帧并给出状态文案。
+- 轻量快照只提供 **CPU/内存/磁盘/负载/uptime/tasks**，前端通过 React Query `useQuery` 在页面可见时每 10s 轮询一次（`refetchIntervalInBackground: false`，隐藏即停）、单次 10 分钟/60 次上限（ADR-0010）；Worker `/nodes/:id/snapshot` 对非 `force` 并发请求在整个在途周期内去重复用并在完成后维持 2s 短缓存，浏览器侧 `SNAPSHOT_TIMEOUT_MS` 为 10s（在 Worker 8s 内部超时之上留出 2s 余量）；连不上/到顶时页面保留上一帧并给出状态文案。
 - 浏览器不持有节点 token 与直连票据。
 
 ## 2. D1 中保留什么
@@ -25,10 +25,10 @@ C. 浏览器 → Worker /nodes/:id/snapshot ──HMAC──▶ Agent /snapshot 
 | 节点 token 密文 | `nodes.token_enc` | 控制面 RPC 凭据 |
 | 应用期望配置 | `app_configs.config_json` | 用户意图，必须持久化 |
 | 配置版本 / 已应用版本 / apply 失败摘要 | `app_configs.rev/applied_rev/last_apply_error` | 控制状态，不含运行快照 |
-| 配置历史 | `revisions` | 回滚、审计 |
+| 配置历史 | `revisions` | 回滚、审计（写入时按 `(node_id, app)` 保留最近 50 条） |
 | 证书和私钥密文 | `certificates` | 配置资产 |
 | DNS/全局凭据 | `settings` | 配置资产 |
-| 操作审计 | `audit` | 安全与追责 |
+| 操作审计 | `audit` | 安全与追责（写入时保留最近 1000 条） |
 | 最近可达租约 | `nodes.last_seen_at` | 仅表示「最近一次成功探测」（300s 窗口）；`unknown`=未探测/租约过期，`offline` 只由前端实际探测失败产生 |
 
 `nodes.last_state_json` 已停止使用。旧版本写入的完整 `/state` 快照由
@@ -93,8 +93,7 @@ canSave 恒为 true（保存只写 D1，与通道无关，见 docs/design-v3.md 
 ## 7. Worker 请求预算
 
 - **刷新策略**：打开页面拉一次 + 写后/手动刷新。`QueryClient` 默认
-  `retry: false`、`refetchOnWindowFocus: false`、`refetchOnReconnect: false`；全仓无
-  `refetchInterval`。
+  `retry: false`、`refetchOnWindowFocus: false`、`refetchOnReconnect: false`；仅 `useHubSnapshot` 使用 `refetchInterval: 10_000` + `refetchIntervalInBackground: false`（60 次硬上限）。
 - **工作区单一入口与分段缓存**：进入节点工作区只请求一次 `/overview` 并回填节点与运行态缓存，切换工作区页签不重发 `/state` 或 `/nodes/:id`（写操作后由 `refreshHubRuntime` 按需刷新 `/overview`）。节点栏右侧「刷新状态」会同时强制重拉 `/overview?force=1`（更新 Peer 在线、站点与服务）并重启 10s 快照自动轮询（`live.restart()`）。主机运维页各分段（服务、进程、定时任务、SSH 公钥、日志错误）读结果缓存 30s（失败不缓存，手动刷新可重拉）；服务类写操作后只刷新 `svc.list` 与 `/snapshot`（2.1s 内避开 Worker 2s 去重窗口）。
 - **不做按节点 fan-out**：概览页只拉 `/nodes` + `/certificates`；`/hubs` 打开不探测，
   [刷新状态] 才 1 + N 次（单次、手动）；证书站点占用只在打开详情/删除确认时按需拉取。

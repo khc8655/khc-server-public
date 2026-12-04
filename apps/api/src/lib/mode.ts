@@ -8,7 +8,10 @@
  * - 这里不出现任何应用名或应用判断。阻断与影响由适配器 `status().modeImpact`
  *   计算，本文件只按目标模式筛选、拼接摘要、排序输出。
  */
-import type { ModeIssue, ModeTarget, NodeMode, NodeModeValue } from '@khc/contracts';
+import type { AgentState, ModeIssue, ModeTarget, NodeMode, NodeModeValue } from '@khc/contracts';
+import { nodeModeSchema } from '@khc/contracts';
+import type { AppConfigRecord } from '../domain/repos';
+import { desiredMode } from './node-summary';
 
 export type ModeDerivation = Omit<NodeMode, 'nodeId' | 'checkedAt'>;
 
@@ -193,3 +196,25 @@ export function deriveNodeMode(input: ModeDeriveInput): ModeDerivation {
 
 /** 兼容别名：docs/dual-mode.md §2.4 的伪代码叫 deriveMode。 */
 export const deriveMode = deriveNodeMode;
+
+/** 统一从 D1 配置与 Agent `/state` 派生 NodeMode（供 GET /mode 与 GET /overview 复用）。 */
+export function buildNodeMode(input: {
+  nodeId: string;
+  configs: AppConfigRecord[];
+  reachable: boolean;
+  state: AgentState | null;
+  checkedAt: number;
+}): NodeMode {
+  const derivation = deriveNodeMode({
+    desired: desiredMode(input.configs),
+    reachable: input.reachable,
+    impacts: collectModeImpacts(input.state?.adapters),
+    configDirty: input.configs.some((record) => (record.rev ?? 0) > (record.appliedRev ?? 0)),
+    basePath: `/hubs/${encodeURIComponent(input.nodeId)}`,
+  });
+  return nodeModeSchema.parse({
+    nodeId: input.nodeId,
+    ...derivation,
+    checkedAt: input.checkedAt,
+  });
+}

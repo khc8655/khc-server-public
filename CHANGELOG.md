@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.51.1] - 2026-12-04
+### Changed
+- 控制面与前端瘦身（B4）：快照轮询改用标准 `useQuery`，工作区 `/overview` 内嵌 `mode` 派生并移除 `tailwindcss` 依赖、开启路由按需懒加载，`revisions` 与 `audit` 写入启用保留上限裁剪。
+- Cloudflare DNS 与脚本清理：下线旧单 Zone `/cf-dns` 接口与内层重复加密（读兼容历史密文），统一任务轮询、合并脚本验签工具并修复口令输入回显与 CI 门禁对齐。
+
 ## [0.51.0] - 2026-12-04
 ### Security
 - 应用清单只读化与签名闭环：下线控制面在线增删改及 v1 兼容，改为仓库 `apps/manifests/` 只读适配并由 CI Ed25519 签名（`khc-app-manifest-v1`），Agent `0.15.0` 强验签后执行。

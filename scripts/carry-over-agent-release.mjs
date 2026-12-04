@@ -33,16 +33,7 @@ import {
   sha256,
   verifyManifestSignature,
 } from './lib/agent-manifest.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/** 内置发布公钥（与 Agent、Worker 同值）；直接读文件，避免 import CLI 脚本的副作用。 */
-export function readBuiltinPubkey() {
-  const text = fs.readFileSync(path.join(REPO_ROOT, 'agent/khc/release_verify.py'), 'utf8');
-  const match = /RELEASE_PUBKEY_B64\s*=\s*"([^"]+)"/.exec(text);
-  if (!match) throw new Error('无法从 agent/khc/release_verify.py 读出 RELEASE_PUBKEY_B64');
-  return match[1];
-}
+export { readBuiltinPubkey } from './verify-agent-release.mjs';
 
 function arg(name, fallback = undefined) {
   const index = process.argv.indexOf(`--${name}`);

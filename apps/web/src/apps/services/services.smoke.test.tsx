@@ -3,19 +3,10 @@
  * 旧 /services 路由 302 重定向到「应用」页（U3：取消「对外服务」Tab）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from '../../app/router';
+import { cleanup, screen } from '@testing-library/react';
+import { renderApp, jsonResponse as json } from '../../test/renderApp';
 
 const NOW = Math.floor(Date.now() / 1000);
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
 
 const node = {
   id: 'tyo-1',
@@ -115,16 +106,7 @@ afterEach(() => {
 
 describe('旧 /services 暗路由重定向（U3）', () => {
   it('/hubs/:id/services 302 重定向到「应用」页（/hubs/:id/sites）', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const router = createAppRouter(
-      queryClient,
-      createMemoryHistory({ initialEntries: ['/hubs/tyo-1/services'] }),
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderApp('/hubs/tyo-1/services');
     expect(await screen.findByRole('heading', { name: '应用' })).toBeTruthy();
     expect(router.state.location.pathname).toBe('/hubs/tyo-1/sites');
     expect((await screen.findAllByText(/https:\/\/blog\.example\.dev/)).length).toBeGreaterThan(0);

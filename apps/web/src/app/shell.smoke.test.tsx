@@ -164,9 +164,9 @@ describe('AppShell 与页面渲染', () => {
     const fetchMock = vi.mocked(globalThis.fetch);
     await renderRoute('/hubs/tyo-1');
     expect(await screen.findByRole('heading', { name: 'tyo-1' })).toBeTruthy();
-    expect(await screen.findByText('主机')).toBeTruthy();
     // 新 5-Tab 名称（无「对外服务」；无 WG 且 0 转发时隐藏「网络」）
     const hubBarNav = document.querySelector('.ui-hubbar-tabs') as HTMLElement;
+    await waitFor(() => expect(hubBarNav.textContent).toContain('主机'));
     expect(hubBarNav.textContent).toContain('概况');
     expect(hubBarNav.textContent).toContain('应用');
     expect(hubBarNav.textContent).toContain('主机');

@@ -4,15 +4,14 @@
  */
 import { queryOptions } from '@tanstack/react-query';
 import {
-  taskResponseSchema,
   type AgentOps,
   type AgentState,
   type AppConfig,
   type AgentEnvelope,
   type AgentTask,
 } from '@khc/contracts';
-import { ApiError, apiRequest } from './client';
-import { fetchAppConfig, runAppAction, saveAppConfig } from './apps';
+import { ApiError } from './client';
+import { fetchAppConfig, pollNodeTask, runAppAction, saveAppConfig } from './apps';
 
 export const HOST_OPS_APP = 'host-ops';
 export const HOST_OPS_TARGET_SELF = 'self';
@@ -535,36 +534,6 @@ function abortError(): Error {
   return error;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(abortError());
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      reject(abortError());
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-async function fetchTask(hubId: string, taskId: string): Promise<AgentTask> {
-  const body = await apiRequest<unknown>(
-    `/api/v1/nodes/${encodeURIComponent(hubId)}/tasks/${encodeURIComponent(taskId)}`,
-  );
-  const parsed = taskResponseSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new Error('任务状态响应格式不合法');
-  }
-  return parsed.data.task;
-}
-
 async function runHostOpsTaskAction<T = unknown>(
   hubId: string,
   actionName: string,
@@ -602,52 +571,44 @@ async function runHostOpsTaskAction<T = unknown>(
   }
   options.onProgress?.({ taskId, state: 'queued' });
 
-  const deadline = Date.now() + timeoutMs;
-  let delay = pollIntervalMs;
-  let first = true;
-  while (true) {
-    if (signal?.aborted) throw abortError();
-    if (!first && Date.now() >= deadline) {
-      return taskErrorResult<T>(
-        'E_TASK_TIMEOUT',
-        `任务在 ${Math.round(timeoutMs / 1000)} 秒内未完成`,
-        `taskId: ${taskId}`,
-      );
-    }
-    first = false;
-
-    let task: AgentTask;
-    try {
-      task = await fetchTask(hubId, taskId);
-    } catch (error) {
-      if (isHostOpsAbortError(error)) throw error;
-      if (error instanceof ApiError) return apiErrorResult<T>(error);
-      return taskErrorResult<T>(
-        'E_TASK_POLL',
-        error instanceof Error && error.message ? error.message : '任务状态查询失败',
-        `taskId: ${taskId}`,
-      );
-    }
-    if (signal?.aborted) throw abortError();
-    options.onProgress?.({ taskId, state: task.state });
-
-    if (task.state === 'done') return taskResultFromValue<T>(task.result);
-    if (task.state === 'error') return taskFailure<T>(task, '任务执行失败');
-    if (task.state === 'canceled') {
-      return taskErrorResult<T>('E_TASK_CANCELED', '任务已取消', `taskId: ${taskId}`);
-    }
-
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      return taskErrorResult<T>(
-        'E_TASK_TIMEOUT',
-        `任务在 ${Math.round(timeoutMs / 1000)} 秒内未完成`,
-        `taskId: ${taskId}`,
-      );
-    }
-    await sleep(Math.min(delay, remaining), signal);
-    delay = Math.min(delay * 2, HOST_OPS_TASK_POLL_MAX_MS);
+  let polled;
+  try {
+    polled = await pollNodeTask(hubId, taskId, {
+      pollIntervalMs,
+      maxIntervalMs: HOST_OPS_TASK_POLL_MAX_MS,
+      timeoutMs,
+      backoffMode: 'exponential',
+      signal,
+      onUpdate: (next) => options.onProgress?.({ taskId, state: next.task.state }),
+    });
+  } catch (error) {
+    if (isHostOpsAbortError(error)) throw error;
+    if (error instanceof ApiError) return apiErrorResult<T>(error);
+    return taskErrorResult<T>(
+      'E_TASK_POLL',
+      error instanceof Error && error.message ? error.message : '任务状态查询失败',
+      `taskId: ${taskId}`,
+    );
   }
+
+  if (polled.timedOut || !polled.task) {
+    return taskErrorResult<T>(
+      'E_TASK_TIMEOUT',
+      `任务在 ${Math.round(timeoutMs / 1000)} 秒内未完成`,
+      `taskId: ${taskId}`,
+    );
+  }
+  const task = polled.task.task;
+  if (task.state === 'done') return taskResultFromValue<T>(task.result);
+  if (task.state === 'error') return taskFailure<T>(task, '任务执行失败');
+  if (task.state === 'canceled') {
+    return taskErrorResult<T>('E_TASK_CANCELED', '任务已取消', `taskId: ${taskId}`);
+  }
+  return taskErrorResult<T>(
+    'E_TASK_TIMEOUT',
+    `任务在 ${Math.round(timeoutMs / 1000)} 秒内未完成`,
+    `taskId: ${taskId}`,
+  );
 }
 
 /**

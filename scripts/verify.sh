@@ -33,9 +33,9 @@ echo "==> d1 migrations (local)"
 echo "==> installer lifecycle"
 ./scripts/install-lifecycle-test.sh
 echo "==> node script syntax"
-for f in scripts/uptime-check.mjs scripts/lib/uptime-check.mjs scripts/relay-latency-baseline.mjs scripts/lib/relay-latency.mjs scripts/lib/admin-session.mjs scripts/lib/manifest-diff.mjs scripts/sign-app-manifests.mjs scripts/docs-lint.mjs scripts/d1-baseline.mjs; do node --check "$f"; done
+for f in scripts/*.mjs scripts/lib/*.mjs; do node --check "$f"; done
 echo "==> docs lint"
 node scripts/docs-lint.mjs --strict
 echo "==> shell syntax"
-bash -n agent/install.sh agent/uninstall.sh agent/package.sh scripts/verify.sh scripts/host-ops-peer-e2e.sh scripts/install-lifecycle-test.sh scripts/install-system-test.sh scripts/d1-migration-local-test.sh scripts/caddy-tls-modes-e2e.sh scripts/manifest-uninstall-test.sh scripts/build-agent-release.sh
+bash -n agent/*.sh scripts/*.sh
 echo "==> OK"

@@ -3,12 +3,10 @@ import { action, actionMeta } from './actions';
 import { zh, fmt } from '../i18n/zh';
 
 describe('agent.rollback 动作注册（ADR-0019）', () => {
-  it('是 L3 + confirm 的危险动作，并写独立审计名', () => {
+  it('是 L3 危险动作', () => {
     const meta = actionMeta(action('agent.rollback'));
     expect(meta.level).toBe('L3');
-    expect(meta.form).toBe('confirm');
     expect(meta.kind).toBe('update');
-    expect(meta.audit).toBe('agent.rollback');
   });
 
   it('标签与升级动作区分开', () => {

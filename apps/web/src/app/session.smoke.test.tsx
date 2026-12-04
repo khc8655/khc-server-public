@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { createAppRouter } from './router';
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-}
+import { cleanup, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { renderApp, jsonResponse as json } from '../test/renderApp';
 
 let meStatus = 200;
 let nodesStatus = 200;
@@ -25,6 +20,10 @@ beforeEach(() => {
         if (meStatus !== 200) return json({ error: { code: 'unauthorized', message: '请先登录' } }, meStatus);
         return json({ user: { name: 'admin' } });
       }
+      if (url === '/api/v1/auth/login') {
+        meStatus = 200;
+        return json({ ok: true, user: { name: 'admin' }, expiresAt: Math.floor(Date.now() / 1000) + 3600 });
+      }
       if (url === '/api/v1/nodes') {
         if (nodesStatus === 401) return json({ error: { code: 'unauthorized', message: '会话已过期，请重新登录' } }, 401);
         return json({ nodes: [] });
@@ -41,14 +40,7 @@ afterEach(() => {
 });
 
 async function renderRoute(path: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [path] }));
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return { router, queryClient };
+  return renderApp(path);
 }
 
 describe('会话过期回到登录页（S-01）', () => {
@@ -81,5 +73,18 @@ describe('会话过期回到登录页（S-01）', () => {
     expect(await screen.findByText(/无法连接控制面/)).toBeTruthy();
     expect(router.state.location.pathname).toBe('/hubs');
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });
+
+  it('登录提交跳转到懒加载 `/` 概览页不触发 ToastProvider missing', async () => {
+    meStatus = 401;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { router } = await renderRoute('/login');
+    await userEvent.type(await screen.findByLabelText('管理员口令'), 'dev-pass-1234');
+    await userEvent.click(screen.getByRole('button', { name: '登录' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(await screen.findByRole('heading', { name: '概览' })).toBeTruthy();
+    const providerErrors = consoleError.mock.calls.filter((call) => String(call[0]).includes('ToastProvider missing'));
+    expect(providerErrors).toEqual([]);
+    consoleError.mockRestore();
   });
 });

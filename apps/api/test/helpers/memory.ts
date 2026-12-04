@@ -167,7 +167,7 @@ export class MemoryAppConfigRepo implements AppConfigRepo {
     };
     this.configs.set(key, record);
     history.push({ nodeId, app, rev, config: input.config, note: input.note ?? null, createdAt: ts });
-    this.revisions.set(key, history);
+    this.revisions.set(key, history.slice(-50));
     return record;
   }
 
@@ -201,6 +201,9 @@ export class MemoryAuditRepo implements AuditRepo {
 
   async log(entry: AuditEntry): Promise<void> {
     this.entries.push(entry);
+    if (this.entries.length > 1000) {
+      this.entries.splice(0, this.entries.length - 1000);
+    }
   }
 
   async list(input: { nodeId?: string | null; limit?: number } = {}): Promise<import('../../src/domain/repos').AuditRecord[]> {

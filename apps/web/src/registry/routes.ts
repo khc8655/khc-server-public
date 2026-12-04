@@ -3,33 +3,6 @@
  * 页面与导航只引用这里的路径与标题键。
  */
 import type { zh } from '../i18n/zh';
-import type { ActionId } from './actions';
-
-export type RouteScope = 'global' | 'hub';
-export type PageTemplate = 'T1' | 'T2' | 'T3' | 'T4' | 'T5';
-
-export interface RouteMeta {
-  path: string;
-  scope: RouteScope;
-  template: PageTemplate;
-  /** i18n 字典中的页面标题键 */
-  title: keyof typeof zh.nav;
-  /** 该页唯一的页头主操作 */
-  primary?: ActionId;
-}
-
-export const routes = [
-  { path: '/login', scope: 'global', template: 'T5', title: 'overview' },
-  { path: '/', scope: 'global', template: 'T1', title: 'overview' },
-  { path: '/hubs', scope: 'global', template: 'T2', title: 'hubs', primary: 'hub.create' },
-  { path: '/hubs/:hubId', scope: 'hub', template: 'T1', title: 'hubOverview' },
-  { path: '/hubs/:hubId/sites', scope: 'hub', template: 'T2', title: 'sites', primary: 'site.create' },
-  { path: '/hubs/:hubId/wireguard', scope: 'hub', template: 'T2', title: 'wireguard', primary: 'peer.create' },
-  { path: '/hubs/:hubId/ops', scope: 'hub', template: 'T2', title: 'ops' },
-  { path: '/hubs/:hubId/apps/:app', scope: 'hub', template: 'T3', title: 'apps' },
-  { path: '/hubs/:hubId/settings', scope: 'hub', template: 'T4', title: 'hubSettings' },
-  { path: '/settings', scope: 'global', template: 'T4', title: 'settings' },
-] as const;
 
 export type HubSection =
   | 'sites'

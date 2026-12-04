@@ -16,6 +16,8 @@ const CONFIG_COLUMNS =
   'node_id, app, schema_version, config_json, secrets_enc, rev, applied_rev, last_apply_error, updated_at';
 /** 历史 v1 包装前缀（A-11 前的密文行）；新行直接带 crypto 层 enc:v2:<keyId>: 前缀 */
 const ENC_V1_PREFIX = 'enc:v1:';
+/** 每个 `(node_id, app)` 最多保留的历史配置版本条数（与 listRevisions LIMIT 50 一致）。 */
+export const MAX_REVISIONS_PER_APP = 50;
 
 /**
  * D1 实现：app_configs.config_json / revisions.config_json 在库里以 AES-GCM 密文保存，
@@ -215,6 +217,13 @@ export class D1AppConfigRepo implements AppConfigRepo {
       const current = await this.get(nodeId, app);
       if (!current) throw new Error('app_configs 写入后无法回读');
       return current;
+    }
+
+    if (rev > MAX_REVISIONS_PER_APP) {
+      await this.db
+        .prepare('DELETE FROM revisions WHERE node_id = ? AND app = ? AND rev <= ?')
+        .bind(nodeId, app, rev - MAX_REVISIONS_PER_APP)
+        .run();
     }
 
     return {

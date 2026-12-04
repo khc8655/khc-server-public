@@ -4,7 +4,6 @@ import {
   cfDnsAccountResponseSchema,
   cfDnsAccountUpdateRequestSchema,
   cfDnsAccountsResponseSchema,
-  cfDnsConfigRequestSchema,
   cfDnsRecordCreateForZoneRequestSchema,
   cfDnsRecordCreateRequestSchema,
   cfDnsRecordDeleteResponseSchema,
@@ -13,8 +12,6 @@ import {
   cfDnsRecordUpdateRequestSchema,
   cfDnsResolveCheckRequestSchema,
   cfDnsResolveCheckResponseSchema,
-  cfDnsStatusResponseSchema,
-  cfDnsTestResponseSchema,
   cfDnsZoneListResponseSchema,
   cfDnsZoneRecordsResponseSchema,
   okResponseSchema,
@@ -24,7 +21,7 @@ import {
 } from '@khc/contracts';
 import type { AppBindings, AppDeps, Env } from '../types';
 import { AppError, badRequest, misconfigured, notFound } from '../lib/errors';
-import { encryptSecret, decryptSecret } from '../lib/crypto';
+import { decryptSecret } from '../lib/crypto';
 import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
 import { forgetNode, requireNode } from './helpers';
@@ -39,43 +36,30 @@ import {
   listDnsRecords,
   listZones,
   updateRecord,
-  verifyToken,
   type CfFetch,
 } from '../lib/cf-dns';
 
 /**
  * Cloudflare DNS 集成：
- * - 单 Zone 旧配置存 settings（key=cf_dns），保留兼容；
- * - 多账号配置存 settings（key=cf_dns_accounts）：每条 = 名称 + 加密 Token + 该 Token 可见的 Zone 列表，
- *   主人勾选启用哪些 Zone；子域名选择与安装命令靠这份配置。
+ * - 多账号配置存 settings（key=cf_dns_accounts，D1SettingsRepo 整行以 AES-GCM + AAD 加密存储）；
+ *   每条 = 名称 + Token + 该 Token 可见的 Zone 列表，主人勾选启用哪些 Zone。
  * - 加节点后代建 A/AAAA 记录（comment 标记面板托管），域名写回 nodes.domain；
  * - 删节点时联动删除（错误清单回显，不阻断节点删除本身）。
  */
 
-const CF_DNS_KEY = 'cf_dns';
 const CF_DNS_ACCOUNTS_KEY = 'cf_dns_accounts';
 const nodeKey = (nodeId: string) => `cf_dns_node_${nodeId}`;
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 const IPV6_RE = /^\[?[0-9a-f:]+\]?$/i;
 
-/** 落库形态：token 只存密文（encToken），读路径永不回显明文。 */
-interface CfDnsStored {
-  encToken: string;
-  zoneName: string;
-  enabled: boolean;
-  zoneId: string | null;
-}
-
-interface CfDnsConfig extends Omit<CfDnsStored, 'encToken'> {
-  token: string;
-}
-
+/** D1SettingsRepo.put 已以 AES-GCM + AAD 加密整个 JSON；读路径兼容历史内层 encToken 行。 */
 interface StoredAccount {
   id: string;
   name: string;
   accountName?: string | null;
-  encToken: string;
+  token?: string;
+  encToken?: string;
   enabled: boolean;
   zones: CfDnsZoneRef[];
   enabledZoneIds: string[];
@@ -110,90 +94,53 @@ interface ManagedRecords {
   records: ManagedRecord[];
 }
 
-async function loadConfig(deps: AppDeps, env: Env): Promise<CfDnsConfig | null> {
-  const stored = (await deps.settings.getValue(CF_DNS_KEY)) as CfDnsStored | null;
-  if (!stored || typeof stored.encToken !== 'string' || typeof stored.zoneName !== 'string') {
-    return null;
-  }
-  if (!env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
-  const token = await decryptSecret(env.MASTER_ENC_KEY, stored.encToken, {
-    previousKey: env.MASTER_ENC_KEY_PREVIOUS,
-    aad: 'cf_dns.legacy_token',
-  });
-  if (!token) return null;
-  return {
-    token,
-    zoneName: stored.zoneName,
-    enabled: !!stored.enabled,
-    zoneId: stored.zoneId ?? null,
-  };
-}
-
-/** 读多账号配置；没有则把旧单 Zone 配置投影成一条只读账号（删除/编辑时会迁移）。 */
+/** 读取多账号配置（兼容历史内层 encToken 密文行，读路径永不回显明文）。 */
 export async function loadCfAccounts(deps: AppDeps, env: Env): Promise<AccountRuntime[]> {
   if (!env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
   const file = (await deps.settings.getValue(CF_DNS_ACCOUNTS_KEY)) as StoredAccounts | null;
-  if (file && Array.isArray(file.accounts) && file.accounts.length > 0) {
-    const result: AccountRuntime[] = [];
-    for (const account of file.accounts) {
-      if (!account || typeof account.encToken !== 'string') continue;
-      const token = await decryptSecret(env.MASTER_ENC_KEY, account.encToken, {
+  if (!file || !Array.isArray(file.accounts) || file.accounts.length === 0) return [];
+  const result: AccountRuntime[] = [];
+  for (const account of file.accounts) {
+    if (!account) continue;
+    let token: string | null = null;
+    if (typeof account.token === 'string' && account.token.length > 0) {
+      token = account.token;
+    } else if (typeof account.encToken === 'string' && account.encToken.length > 0) {
+      token = await decryptSecret(env.MASTER_ENC_KEY, account.encToken, {
         previousKey: env.MASTER_ENC_KEY_PREVIOUS,
         aad: `cf_dns.token|${account.id}`,
       });
-      if (!token) continue;
-      result.push({
-        id: account.id,
-        name: account.name,
-        accountName: account.accountName ?? null,
-        token,
-        enabled: !!account.enabled,
-        zones: Array.isArray(account.zones) ? account.zones : [],
-        enabledZoneIds: Array.isArray(account.enabledZoneIds)
-          ? account.enabledZoneIds
-          : (account.zones ?? []).map((zone) => zone.id),
-      });
     }
-    return result;
+    if (!token) continue;
+    result.push({
+      id: account.id,
+      name: account.name,
+      accountName: account.accountName ?? null,
+      token,
+      enabled: !!account.enabled,
+      zones: Array.isArray(account.zones) ? account.zones : [],
+      enabledZoneIds: Array.isArray(account.enabledZoneIds)
+        ? account.enabledZoneIds
+        : (account.zones ?? []).map((zone) => zone.id),
+    });
   }
-  const legacy = await loadConfig(deps, env);
-  if (!legacy) return [];
-  const zones: CfDnsZoneRef[] = legacy.zoneName
-    ? [{ id: legacy.zoneId ?? '', name: legacy.zoneName }]
-    : [];
-  return [
-    {
-      id: 'legacy',
-      name: '默认（旧单 Zone）',
-      accountName: null,
-      token: legacy.token,
-      enabled: legacy.enabled,
-      zones,
-      enabledZoneIds: zones.map((zone) => zone.id),
-    },
-  ];
+  return result;
 }
 
 const loadAccounts = loadCfAccounts;
 
 async function persistAccounts(deps: AppDeps, env: Env, accounts: AccountRuntime[]): Promise<void> {
   if (!env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
-  const stored: StoredAccount[] = [];
-  for (const account of accounts) {
-    stored.push({
-      id: account.id,
-      name: account.name,
-      accountName: account.accountName,
-      // 明文 Token 只在内存里流转；落库前逐条加密
-      encToken: await encryptSecret(env.MASTER_ENC_KEY, account.token, {
-        keyId: env.MASTER_ENC_KEY_ID,
-        aad: `cf_dns.token|${account.id}`,
-      }),
-      enabled: account.enabled,
-      zones: account.zones,
-      enabledZoneIds: account.enabledZoneIds,
-    });
-  }
+  // settings.value_enc 在 D1SettingsRepo.put 已作 AES-GCM + AAD 加密，不再双层加密 token。
+  const stored: StoredAccount[] = accounts.map((account) => ({
+    id: account.id,
+    name: account.name,
+    accountName: account.accountName,
+    token: account.token,
+    enabled: account.enabled,
+    zones: account.zones,
+    enabledZoneIds: account.enabledZoneIds,
+  }));
   await deps.settings.put(CF_DNS_ACCOUNTS_KEY, { accounts: stored });
 }
 
@@ -308,86 +255,6 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
   router.use('/cf-dns', requireAuth);
   router.use('/cf-dns/*', requireAuth);
 
-  // 状态：永不回显 Token，只报告是否已配置（保留旧单 Zone 口径）。
-  router.get('/cf-dns', async (c) => {
-    const config = await loadConfig(deps, c.env);
-    const hasToken = !!config?.token;
-    const zoneName = config?.zoneName ?? null;
-    return c.json(
-      cfDnsStatusResponseSchema.parse({
-        enabled: !!config?.enabled,
-        configured: hasToken && !!zoneName,
-        hasToken,
-        zoneName,
-      }),
-    );
-  });
-
-  // 旧单 Zone 保存入口（保留兼容；新界面走 /cf-dns/accounts）。
-  router.put('/cf-dns', async (c) => {
-    if (!c.env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
-    const body = await parseJsonBody(c, cfDnsConfigRequestSchema);
-    const existing = (await deps.settings.getValue(CF_DNS_KEY)) as CfDnsStored | null;
-    if (body.enabled && (!body.zoneName || (!body.token && !existing?.encToken))) {
-      throw badRequest('启用前需提供 Zone 名与 API Token', {
-        zoneName: body.zoneName ? '' : '必填',
-        token: body.token || existing?.encToken ? '' : '必填',
-      });
-    }
-    const stored: CfDnsStored = {
-      encToken:
-        body.token !== undefined
-          ? await encryptSecret(c.env.MASTER_ENC_KEY, body.token, {
-              keyId: c.env.MASTER_ENC_KEY_ID,
-              aad: 'cf_dns.legacy_token',
-            })
-          : existing?.encToken ?? '',
-      zoneName: body.zoneName ?? existing?.zoneName ?? '',
-      enabled: body.enabled,
-      zoneId: body.zoneName && body.zoneName === existing?.zoneName ? existing?.zoneId ?? null : null,
-    };
-    await deps.settings.put(CF_DNS_KEY, stored);
-    await deps.audit.log({
-      actor: c.get('user').name,
-      action: 'cfDns.put',
-      detail: { enabled: stored.enabled, zoneName: stored.zoneName, tokenProvided: !!body.token },
-    });
-    return c.json(
-      cfDnsStatusResponseSchema.parse({
-        enabled: stored.enabled,
-        configured: !!stored.encToken && !!stored.zoneName,
-        hasToken: !!stored.encToken,
-        zoneName: stored.zoneName || null,
-      }),
-    );
-  });
-
-  // 旧单 Zone 测试连接（保留兼容）。
-  router.post('/cf-dns/test', async (c) => {
-    const config = await loadConfig(deps, c.env);
-    if (!config?.token || !config.zoneName) {
-      throw new AppError(409, 'cf_dns_not_configured', '请先保存 Cloudflare Token 与 Zone 名');
-    }
-    const fetcher_ = fetcher(deps);
-    const tokenStatus = await verifyToken(fetcher_, config.token);
-    const zone = await findZone(fetcher_, config.token, config.zoneName);
-    if (config.zoneId !== zone.id) {
-      const stored = (await deps.settings.getValue(CF_DNS_KEY)) as CfDnsStored | null;
-      await deps.settings.put(CF_DNS_KEY, {
-        encToken: stored?.encToken ?? '',
-        zoneName: config.zoneName,
-        enabled: config.enabled,
-        zoneId: zone.id,
-      });
-    }
-    await deps.audit.log({
-      actor: c.get('user').name,
-      action: 'cfDns.test',
-      detail: { zoneName: zone.name },
-    });
-    return c.json(cfDnsTestResponseSchema.parse({ ok: true, tokenStatus, zone }));
-  });
-
   // 多凭据：列表（Token 只回 hasToken 语义，绝不回显）
   router.get('/cf-dns/accounts', async (c) => {
     const accounts = await loadAccounts(deps, c.env);
@@ -418,12 +285,8 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
       zones,
       enabledZoneIds: zones.map((zone) => zone.id),
     };
-    // 若仍是旧单 Zone 配置，迁移成多凭据文件（旧账号原文保留为新列表的第一条）
-    const next = accounts.length ? [...accounts, account] : [account];
+    const next = [...accounts, account];
     await persistAccounts(deps, c.env, next);
-    if (accounts.some((item) => item.id === 'legacy')) {
-      await deps.settings.remove(CF_DNS_KEY);
-    }
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cfDns.account.create',
@@ -454,10 +317,6 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
       account.enabledZoneIds = body.enabledZoneIds;
     }
     await persistAccounts(deps, c.env, accounts);
-    if (account.id === 'legacy') {
-      // 迁移完成后删除旧单 Zone 配置，避免双份真相
-      await deps.settings.remove(CF_DNS_KEY);
-    }
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cfDns.account.update',
@@ -478,8 +337,6 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
     } else {
       await persistAccounts(deps, c.env, remaining);
     }
-    // 旧单 Zone 账号被删时一并清掉旧键，防止列表里又冒出来
-    if (id === 'legacy') await deps.settings.remove(CF_DNS_KEY);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cfDns.account.delete',
@@ -491,7 +348,6 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
   // 多凭据：重新拉取 Zone 列表（合并已勾选项）
   router.post('/cf-dns/accounts/:id/refresh', async (c) => {
     const id = c.req.param('id');
-    if (id === 'legacy') throw badRequest('旧单 Zone 配置不支持刷新；请重新添加凭据');
     const accounts = await loadAccounts(deps, c.env);
     const account = accounts.find((item) => item.id === id);
     if (!account) throw notFound('凭据不存在');
@@ -745,13 +601,6 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
       zoneId = selection.zone.id;
       zoneName = selection.zone.name;
       accountId = selection.account.id;
-      // 旧单 Zone 配置没有缓存 id：解析成功后回写，避免每次代建都重新查 Zone。
-      if (selection.account.id === 'legacy') {
-        const stored = (await deps.settings.getValue(CF_DNS_KEY)) as CfDnsStored | null;
-        if (stored && !stored.zoneId) {
-          await deps.settings.put(CF_DNS_KEY, { ...stored, zoneId });
-        }
-      }
     }
 
     const name = body.subdomain ? `${body.subdomain}.${zoneName}` : `${node.name}.${zoneName}`;
@@ -814,23 +663,9 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
         }
       }
       if (!token) {
-        // 历史托管记录没有 accountId：退回旧单 Zone 配置
-        const config = await loadConfig(deps, c.env);
-        if (!config?.token) {
-          errors.push(`${record.name}：面板已无对应 Cloudflare 凭据，请手工删除`);
-          remaining.push(record);
-          continue;
-        }
-        token = config.token;
-        if (!zoneId) {
-          try {
-            zoneId = (await findZone(fetcher_, token, config.zoneName)).id;
-          } catch (error) {
-            errors.push(`${record.name}：${error instanceof Error ? error.message : 'Zone 解析失败'}`);
-            remaining.push(record);
-            continue;
-          }
-        }
+        errors.push(`${record.name}：面板已无对应 Cloudflare 凭据，请手工删除`);
+        remaining.push(record);
+        continue;
       }
       try {
         await deleteRecord(fetcher_, token, zoneId, record.id);
