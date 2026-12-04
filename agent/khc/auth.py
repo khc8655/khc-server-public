@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import threading
 import time
 from typing import Any, Iterable, Mapping, Optional
@@ -27,6 +28,7 @@ from .util import Unauthorized, header_value, sha256_bytes
 DEFAULT_WINDOW_SECONDS = 60
 DEFAULT_NONCE_TTL_SECONDS = 120
 DEFAULT_MAX_NONCE_LENGTH = 128
+SIG_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def compute_signature(
@@ -182,7 +184,7 @@ class Auth:
                 "timestamp outside allowed window",
                 details={"reason": "timestamp_out_of_window", "windowSeconds": self.window},
             )
-        if not signature:
+        if not signature or not SIG_HEX_RE.match(signature):
             raise Unauthorized("invalid signature", details={"reason": "bad_signature"})
         return ts_text, nonce, signature
 

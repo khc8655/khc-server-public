@@ -1540,14 +1540,10 @@ class AdapterTestBase(unittest.TestCase):
         self.runner = AdapterRunner()
         self.adapter = HostOps()
         self.ctx = Ctx(self.paths, command_runner=self.runner)
-        # U4：self 路径改进程内执行，测试用 runner 接管这一层（不真的起解释器）
-        self._inproc = ADAPTER_MODULE._INPROC_EXECUTOR
-        ADAPTER_MODULE._INPROC_EXECUTOR = self.runner.run_in_process
 
     def tearDown(self) -> None:
         # call_task 在后台线程里跑：终态先可见、落盘后完成，清理前先 join。
         join_kernel_tasks()
-        ADAPTER_MODULE._INPROC_EXECUTOR = self._inproc
         self._tmp.cleanup()
 
     @staticmethod
@@ -2238,104 +2234,13 @@ class AdapterCallTests(AdapterTestBase):
         self.assertEqual(result["data"], {"hostname": "hub"})
         self.assertEqual(result["v"], HOST_SCRIPT.SCRIPT_VERSION)
         self.assertFalse(result["updateRequired"])
-        # 进程内执行：不应出现起 python 子进程的调用（macOS 下 basename 可能是 python3.14）
+        # Hub self 统一走子进程执行本地 khc-host，无进程内全局可变状态竞争
         py_bin = os.path.basename(sys.executable)
-        self.assertEqual(self.runner.commands(py_bin), [])
-        self.assertEqual(self.runner.calls[-1], ["khc-host-inproc", "status"])
+        py_calls = self.runner.commands(py_bin)
+        self.assertEqual(len(py_calls), 1)
+        self.assertTrue(str(py_calls[0][1]).endswith("khc-host"))
+        self.assertEqual(py_calls[0][2], "status")
         self.assertEqual(json.loads(self.runner.last_input()), {})
-
-    def test_call_self_falls_back_to_subprocess_on_environment_error(self) -> None:
-        """进程内执行撞上环境限制（如沙箱只读）时，回退子进程再试一次。
-
-        只对环境类错误回退；业务错误（参数非法、受保护单元）不回退，
-        否则会把耗时翻倍、审计里还多一条记录。
-        """
-
-        calls: list[str] = []
-
-        def inproc(verb, payload, state_dir):
-            calls.append(verb)
-            return RunResult(
-                cmd=["khc-host", verb],
-                rc=0,
-                stdout=json.dumps({
-                    "ok": False,
-                    "v": HOST_SCRIPT.SCRIPT_VERSION,
-                    "error": {"code": "E_NO_PRIV", "message": "需要 root"},
-                }),
-            )
-
-        ADAPTER_MODULE._INPROC_EXECUTOR = inproc
-        self.runner.self_result = {"ok": True, "v": HOST_SCRIPT.SCRIPT_VERSION, "data": {"via": "subprocess"}}
-        result = self.call({"target": "self", "verb": "status", "params": {}})
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["data"], {"via": "subprocess"})
-        self.assertEqual(calls, ["status"])  # 进程内试过一次
-        self.assertTrue(self.runner.commands(os.path.basename(sys.executable)))  # 然后回退到子进程
-
-    def test_inproc_read_is_not_blocked_by_running_write(self) -> None:
-        """进程内执行不再用大锁包住 main()：慢写动词进行中，只读动词照常返回。"""
-
-        import threading
-        import types
-
-        module = ADAPTER_MODULE._khc_host_module()
-        real_main = module.main
-        gate = threading.Event()
-        entered = threading.Event()
-
-        def fake_main(argv, payload):
-            if argv[0] == "svc.disable":
-                entered.set()
-                gate.wait(5)
-            return {"ok": True, "v": module.SCRIPT_VERSION, "data": {"verb": argv[0]}}
-
-        ADAPTER_MODULE._INPROC_EXECUTOR = None
-        module.main = fake_main
-        ctx = types.SimpleNamespace(data=self.tmp)
-        saved = (module.STATE_DIR, module.PROC_ROOT, getattr(module, "DATA_DIR", None))
-        try:
-            writer = threading.Thread(
-                target=ADAPTER_MODULE._call_host_script_in_process,
-                args=(ctx, "svc.disable", "{}", self.tmp),
-            )
-            writer.start()
-            self.assertTrue(entered.wait(2))
-            result: dict = {}
-
-            def read() -> None:
-                result["r"] = ADAPTER_MODULE._call_host_script_in_process(ctx, "status", "{}", self.tmp)
-
-            reader = threading.Thread(target=read)
-            reader.start()
-            reader.join(1.0)
-            self.assertFalse(reader.is_alive(), "只读动词被写动词阻塞")
-            self.assertIn('"verb":"status"', result["r"].stdout.replace(" ", ""))
-        finally:
-            gate.set()
-            writer.join(2)
-            module.main = real_main
-            module.STATE_DIR, module.PROC_ROOT, module.DATA_DIR = saved
-
-    def test_call_self_does_not_fall_back_on_business_error(self) -> None:
-        """业务错误不回退：子进程会给一样的答案，重跑只是白费时间。"""
-
-        def inproc(verb, payload, state_dir):
-            return RunResult(
-                cmd=["khc-host", verb],
-                rc=0,
-                stdout=json.dumps({
-                    "ok": False,
-                    "v": HOST_SCRIPT.SCRIPT_VERSION,
-                    "error": {"code": "E_PROTECTED", "message": "服务受保护"},
-                }),
-            )
-
-        ADAPTER_MODULE._INPROC_EXECUTOR = inproc
-        result = self.call({"target": "self", "verb": "status", "params": {}})
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "E_PROTECTED")
-        self.assertEqual(self.runner.commands(os.path.basename(sys.executable)), [])  # 没有回退
 
     def test_call_self_generates_missing_script(self) -> None:
         self.runner.self_result = {"ok": True, "v": HOST_SCRIPT.SCRIPT_VERSION, "data": {}}
@@ -3103,14 +3008,8 @@ class HttpContractTests(unittest.TestCase):
         self.adapter = HostOps()
         self.kernel = make_kernel(self.paths, [self.adapter], runner=self.runner)
         self.harness = HttpHarness(self.kernel, TEST_TOKEN).start()
-        self._inproc = ADAPTER_MODULE._INPROC_EXECUTOR
-        ADAPTER_MODULE._INPROC_EXECUTOR = self.runner.run_in_process
         self.addCleanup(self.harness.stop)
-        self.addCleanup(self._restore_inproc)
         self.addCleanup(self._tmp.cleanup)
-
-    def _restore_inproc(self) -> None:
-        ADAPTER_MODULE._INPROC_EXECUTOR = self._inproc
 
     def test_action_error_is_http_200(self) -> None:
         # FakeRunner 不会真的写 key：hub_pubkey 返回 E_SCRIPT_MISSING，但 HTTP 仍是 200

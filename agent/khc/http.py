@@ -233,9 +233,7 @@ class ApiApp:
         不带该头，升级完成后被判 426 → 误判不健康 → 自动回滚，升级永远升不上去。
         """
 
-        if _header(headers, "X-Khc-Self-Check") == "1":
-            return
-        # 本机回环来源（升级看门狗、安装自检）同样豁免：旧版看门狗脚本不带上面的头。
+        # 仅本机回环来源允许豁免版本协商（升级看门狗与安装自检）；绝不允许远端伪造 X-Khc-Self-Check 绕过。
         if client_ip and client_ip in self.self_check_sources:
             return
         if not MIN_PANEL_VERSION:
@@ -324,6 +322,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- 核心 ---------------------------------------------------------------
     def _handle(self, method: str) -> None:
+        # B2：无条件关闭 HTTP Keep-Alive（单次请求即释放 64 并发槽位），
+        # 同时消除 /health 长连接占槽 DoS、precheck 401 残留 body 流失步与超时衰减。
+        self.close_connection = True
         app: ApiApp = self.server.khc_app  # type: ignore[attr-defined]
         try:
             path = urlsplit(self.path).path or "/"
@@ -377,26 +378,33 @@ class _Handler(BaseHTTPRequestHandler):
         deadline = time.monotonic() + 10.0
         chunks: list[bytes] = []
         remaining = length
-        while remaining > 0:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise BadRequest("请求体读取超时", code="request_timeout")
-            sock = getattr(self, "connection", None)
+        sock = getattr(self, "connection", None)
+        try:
+            while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise BadRequest("请求体读取超时", code="request_timeout")
+                if sock is not None and hasattr(sock, "settimeout"):
+                    try:
+                        sock.settimeout(min(10.0, left))
+                    except OSError:
+                        pass
+                try:
+                    chunk = self.rfile.read(min(65536, remaining))
+                except TimeoutError as exc:
+                    raise BadRequest("请求体读取超时", code="request_timeout") from exc
+                except OSError as exc:
+                    raise BadRequest("请求体读取中断", code="invalid_request") from exc
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        finally:
             if sock is not None and hasattr(sock, "settimeout"):
                 try:
-                    sock.settimeout(min(10.0, left))
+                    sock.settimeout(self.timeout)
                 except OSError:
                     pass
-            try:
-                chunk = self.rfile.read(min(65536, remaining))
-            except TimeoutError as exc:
-                raise BadRequest("请求体读取超时", code="request_timeout") from exc
-            except OSError as exc:
-                raise BadRequest("请求体读取中断", code="invalid_request") from exc
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
         if remaining > 0:
             raise BadRequest("请求体不完整", code="invalid_request")
         return b"".join(chunks)
@@ -418,6 +426,7 @@ class _Handler(BaseHTTPRequestHandler):
             if status != 204:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Khc-Version", VERSION)
             for key, value in (extra_headers or {}).items():
@@ -542,6 +551,7 @@ def create_server(
         if not tls_key:
             raise ValueError("tls_cert 与 tls_key 必须成对提供")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=str(tls_cert), keyfile=str(tls_key))
     httpd = _Server((host, int(port)), _Handler, ssl_context=context)
     if context is not None:
@@ -572,6 +582,7 @@ def reload_tls(server: ThreadingHTTPServer) -> bool:
         return False
     cert, key = files
     probe = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    probe.minimum_version = ssl.TLSVersion.TLSv1_2
     probe.load_cert_chain(certfile=cert, keyfile=key)
     server._ssl_context = probe  # type: ignore[attr-defined]
     server.khc_ssl_context = probe  # type: ignore[attr-defined]

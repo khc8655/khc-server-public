@@ -238,6 +238,29 @@ class Task:
         with self._lock:
             return self.state in TERMINAL_STATES
 
+    _PERSIST_SECRET_KEYS = frozenset(
+        {"keypem", "key_pem", "privatekey", "private_key", "presharedkey", "preshared_key"}
+    )
+
+    @classmethod
+    def _sanitize_persisted_result(cls, value: Any) -> Any:
+        """任务结果落盘（保留 7 天）前剥离私钥与 secret 卡片，防止明文私钥驻留磁盘。"""
+
+        if isinstance(value, dict):
+            if value.get("kind") == "secret" and "value" in value:
+                sanitized = dict(value)
+                sanitized["value"] = "***"
+                return sanitized
+            out: dict[str, Any] = {}
+            for k, v in value.items():
+                if str(k).lower() in cls._PERSIST_SECRET_KEYS:
+                    continue
+                out[k] = cls._sanitize_persisted_result(v)
+            return out
+        if isinstance(value, list):
+            return [cls._sanitize_persisted_result(item) for item in value]
+        return copy.deepcopy(value)
+
     # -- 落盘（A-9）---------------------------------------------------------
     def to_record(self) -> dict[str, Any]:
         """持久化记录（upgrade.json 风格：纯 JSON、时间用 ISO8601）。"""
@@ -249,7 +272,7 @@ class Task:
                 "action": self.action,
                 "state": self.state,
                 "progress": int(self.progress),
-                "result": copy.deepcopy(self.result),
+                "result": self._sanitize_persisted_result(self.result),
                 "error": copy.deepcopy(self.error),
                 "createdAt": iso_utc(self.created_at),
                 "updatedAt": iso_utc(self.updated_at),

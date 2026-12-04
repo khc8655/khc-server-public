@@ -202,8 +202,9 @@ class TlsReloadAndStateTests(unittest.TestCase):
                 conn = http.client.HTTPSConnection("127.0.0.1", served.port, timeout=5, context=context)
                 try:
                     conn.request("GET", "/health")
+                    der = conn.sock.getpeercert(binary_form=True)  # type: ignore[union-attr]
                     conn.getresponse().read()
-                    return conn.sock.getpeercert(binary_form=True)  # type: ignore[union-attr]
+                    return der
                 finally:
                     conn.close()
 

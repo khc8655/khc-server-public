@@ -66,7 +66,7 @@ import time
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.8.3"
+SCRIPT_VERSION = "1.9.0"
 PROTOCOL_VERSION = 1
 
 MAX_INPUT_BYTES = 64 * 1024
@@ -197,6 +197,21 @@ WRITE_VERBS = (
     "tune.journal-vacuum",
     "tune.apt-clean",
 )
+# Peer 模式（authorized_keys 强制追加 --peer）仅放行只读动词 + 下列安全写动词，
+# 其余写动词（fw.* / cron.set / cleanup / svc.disable / svc.enable / svc.reset-failed）
+# 以及内部动词 __fw_rollback 均由 Peer 本地脚本直接拒绝（防 Hub 被攻破后横向接管 Peer）。
+PEER_SAFE_WRITE_VERBS = frozenset(
+    {
+        "svc.restart",
+        "tune.journal-vacuum",
+        "tune.apt-clean",
+        "tune.swap",
+        "tune.bbr",
+        "keys.add",
+        "keys.remove",
+    }
+)
+PEER_ALLOWED_VERBS = (frozenset(PUBLIC_VERBS) - frozenset(WRITE_VERBS)) | PEER_SAFE_WRITE_VERBS
 # 所有动词统一经控制面（Worker HMAC -> Agent）转发，不再维护浏览器直连通道分类（ADR-0021）。
 INTERNAL_VERBS = ("__fw_rollback",)
 
@@ -208,6 +223,7 @@ ERROR_CODES = (
     "E_SCRIPT_MISSING",
     "E_SCRIPT_OLD",
     "E_NO_PRIV",
+    "E_PEER_FORBIDDEN",
     "E_PROTECTED",
     "E_LOCKOUT",
     "E_LAST_KEY",
@@ -456,8 +472,8 @@ def _atomic_write(path: str, content: str, *, mode: int = 0o600) -> None:
         os.chmod(tmp_path, mode)
         if previous is not None:
             try:
-                os.chown(tmp_path, previous.st_uid, previous.st_gid)
-            except (OSError, AttributeError):  # pragma: no cover - 非 root/平台差异
+                os.chown(tmp_path, previous.st_uid, previous.st_gid, follow_symlinks=False)
+            except (OSError, AttributeError, NotImplementedError):  # pragma: no cover - 非 root/平台差异
                 pass
         os.replace(tmp_path, path)
         try:
@@ -4150,6 +4166,10 @@ def main(argv: Optional[list[str]] = None, stdin_text: str = "", *, env: Optiona
 
     environ = os.environ if env is None else env
     arguments = list(sys.argv[1:] if argv is None else argv)
+    peer_mode = False
+    if arguments and arguments[0] == "--peer":
+        peer_mode = True
+        arguments = arguments[1:]
     if arguments:
         verb, extra = arguments[0], arguments[1:]
     else:
@@ -4158,14 +4178,17 @@ def main(argv: Optional[list[str]] = None, stdin_text: str = "", *, env: Optiona
         if not tokens:
             return fail("E_BAD_REQUEST", "缺少动词（SSH_ORIGINAL_COMMAND 为空）")
         verb, extra = tokens[0], tokens[1:]
-    if extra and _as_text(verb) != "__fw_rollback":
+    clean_verb = _as_text(verb)
+    if extra and (peer_mode or clean_verb != "__fw_rollback"):
         # 动词只允许单个 token，参数必须放 stdin（防参数注入）。
         return fail("E_BAD_REQUEST", "动词之后不允许附加参数")
+    if peer_mode and clean_verb not in PEER_ALLOWED_VERBS:
+        return fail("E_PEER_FORBIDDEN", f"Peer 模式不支持该操作: {clean_verb or '(空)'}")
     try:
         params = _decode_params(stdin_text)
     except HostError as exc:
         return fail(exc.code, exc.message)
-    return run_verb(verb, params, extra)
+    return run_verb(clean_verb, params, extra)
 
 
 def main_cli(argv: Optional[list[str]] = None) -> int:
@@ -4189,6 +4212,8 @@ __all__ = [
     "ROOT_OVERRIDE",
     "MAX_INPUT_BYTES",
     "MAX_OUTPUT_BYTES",
+    "PEER_ALLOWED_VERBS",
+    "PEER_SAFE_WRITE_VERBS",
     "PUBLIC_VERBS",
     "SCRIPT_VERSION",
     "WRITE_VERBS",

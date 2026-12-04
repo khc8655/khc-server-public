@@ -319,12 +319,25 @@ def default_streaming_runner(
 
 
 def default_downloader(url: str, dest: str, *, timeout: float = 300) -> None:
-    """用 urllib 下载到 dest（临时路径）。异常由 Ctx 包装成 DownloadFailed。"""
+    """用 urllib 下载到 dest（临时路径），仅允许 https:// 与 https 重定向。异常由 Ctx 包装成 DownloadFailed。"""
 
+    import urllib.parse
     import urllib.request
 
-    request = urllib.request.Request(url, headers={"User-Agent": "khc-agent/0.1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response, open(dest, "wb") as out:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError(f"下载仅允许 https:// 地址: {url}")
+
+    class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            target = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
+            if target.scheme.lower() != "https" or not target.hostname:
+                raise ValueError(f"拒绝重定向到非 https 地址: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    request = urllib.request.Request(url, headers={"User-Agent": "khc-agent/0.14.0"})
+    with opener.open(request, timeout=timeout) as response, open(dest, "wb") as out:
         while True:
             chunk = response.read(1 << 16)
             if not chunk:
@@ -592,8 +605,12 @@ class Ctx:
         timeout: float = 300,
     ) -> str:
         self.check_cancel()
-        ensure_dir(os.path.dirname(os.path.abspath(dest)))
-        tmp_path = dest + ".part"
+        import tempfile
+
+        parent_dir = os.path.dirname(os.path.abspath(dest))
+        ensure_dir(parent_dir)
+        fd, tmp_path = tempfile.mkstemp(prefix=".dl-", suffix=".part", dir=parent_dir)
+        os.close(fd)
         self.log(f"download {url}")
         try:
             self._downloader(url, tmp_path, timeout=timeout)
@@ -614,9 +631,8 @@ class Ctx:
                     "下载文件 sha256 校验失败",
                     details={"url": url, "expected": sha256.strip().lower(), "actual": actual},
                 )
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, dest)
-        if self.paths.profile == "system":
-            os.chmod(dest, 0o600)
         return dest
 
 

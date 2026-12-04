@@ -987,7 +987,7 @@ def _enable_linger(
 
 def _chown_to_user(path: str, user: str) -> None:
     account = _account(user)
-    os.chown(path, account.pw_uid, account.pw_gid)
+    os.chown(path, account.pw_uid, account.pw_gid, follow_symlinks=False)
 
 
 def _ensure_user_dir(path: str, user: str) -> None:

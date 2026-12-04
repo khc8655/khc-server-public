@@ -129,74 +129,6 @@ PEER_SAFE_WRITE_VERBS = frozenset(
 )
 
 
-def _should_fallback(interpreted: Mapping[str, Any]) -> bool:
-    """进程内执行失败时，是否值得改用子进程重试一次。
-
-    **只有「环境类」失败才回退**：进程内跑脚本会受 Agent 沙箱限制（例如某个动词要写的
-    路径不在 ``ReadWritePaths`` 里），而子进程走 sudo、权限模型不同。这类失败换条路径
-    可能就好了。
-
-    **业务类错误一律不回退**：参数非法、单元受保护、服务不存在这些，子进程会给出
-    一模一样的答案，再跑一次只是把耗时翻倍，还会让审计里出现两条记录。
-    """
-
-    error = interpreted.get("error")
-    if not isinstance(error, Mapping):
-        return False
-    code = str(error.get("code") or "")
-    # 这几类是「本进程干不了」，不是「这件事做不成」
-    return code in {
-        "E_NO_PRIV",
-        "E_UNSUPPORTED",
-        "E_SCRIPT_MISSING",
-        "E_IO",
-        "E_PERMISSION",
-    }
-
-
-def _call_host_script_in_process(
-    ctx: Ctx,
-    verb: str,
-    payload: str,
-    state_dir: str,
-) -> Any:
-    """在 Agent 进程内直接执行 khc-host 动词，不起子进程（2026-11-16 U4）。
-
-    **为什么**：实测每次 ``python3 khc-host <verb>`` 要 83–185 ms，其中 Python 启动
-    只占 12–23 ms，其余是加载 124 KB 脚本与它的 import。而模块已在 Agent 内缓存时，
-    ``main()`` 只要 0.035 ms。所以 self 路径改进程内调用，Peer 仍走 SSH（那是另一台机器，
-    无法进程内）。
-
-    **返回值刻意构造成 ``RunResult``**：``_interpret_call`` 从 ``result.stdout`` 解析 JSON，
-    这样下游（版本校验、错误映射、审计）一行都不用改，两条路径行为完全一致。
-
-    **状态目录必须显式覆盖**：``khc_host.STATE_DIR`` 在 import 时读环境变量后固化，
-    而 Agent 沙箱里 ``/etc`` 只读。若不覆盖，写操作会尝试写 ``/etc/khc-host`` 而失败。
-    """
-    if _INPROC_EXECUTOR is not None:
-        return _INPROC_EXECUTOR(verb, payload, state_dir)
-    module = _khc_host_module()
-    # 对齐运行期全局：这三个值对一个 Agent 进程是常量，重复赋同值是幂等的，
-    # 锁只护赋值本身，不再包住 main()（2026-11-27）：否则一个 30s 的写动词会让
-    # 10s 一次的只读轮询全部排队。写动词之间的互斥由内核节点级写锁负责
-    # （kernel._acquire_write，sync 与 task 模式都持有到动作结束，冲突直接 409 busy）。
-    with _INPROC_LOCK:
-        module.STATE_DIR = state_dir
-        module.PROC_ROOT = "/proc"
-        module.DATA_DIR = ctx.data
-    try:
-        payload_obj = module.main([verb], payload)
-    except Exception as exc:  # noqa: BLE001 - 任何异常都转成子进程同款的失败信封
-        return RunResult(
-            cmd=["khc-host", verb],
-            rc=1,
-            stdout="",
-            stderr=f"{type(exc).__name__}: {exc}",
-        )
-    text = module.serialize(payload_obj)
-    return RunResult(cmd=["khc-host", verb], rc=0, stdout=text + "\n", stderr="")
-
-
 def peer_allowed_verbs(module: Any) -> frozenset[str]:
     """Peer 可用动词集合：只读查询动词 + PEER_SAFE_WRITE_VERBS；其余写动词一律拒绝。"""
 
@@ -209,10 +141,6 @@ def peer_allowed_verbs(module: Any) -> frozenset[str]:
 
 _script_module = None
 _MODULE_LOCK = threading.Lock()
-_INPROC_LOCK = threading.Lock()
-# 测试注入：进程内执行 khc-host 的入口。为 None 时走真实模块。
-# 与 khc_host 的 SLEEP/RUNNER 同类做法 —— 让测试能控制这一层而不必真的起解释器。
-_INPROC_EXECUTOR: Any = None
 
 
 def _khc_host_module():
@@ -1104,7 +1032,7 @@ class HostOps(Adapter):
         comment = f"{MANAGED_KEY_PREFIX}-{hub_id}" if hub_id else MANAGED_KEY_PREFIX
         # 公钥自带 comment（ssh-keygen -C），直接使用，避免出现 "khc-hub khc-hub" 重复。
         authorized = (
-            f'restrict,command="sudo -n /usr/local/sbin/khc-host",from="{hub_wg_ip}" '
+            f'restrict,command="sudo -n /usr/local/sbin/khc-host --peer",from="{hub_wg_ip}" '
             f"{public_key.strip()}"
         )
         digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
@@ -1138,7 +1066,7 @@ class HostOps(Adapter):
             self._wrap_b64(json.dumps(config_payload, ensure_ascii=False, sort_keys=True) + "\n"),
             "KHC_CONFIG",
             "chmod 0600 /etc/khc-host/config.json",
-            f'printf "%s\\n" "Defaults:{user} env_keep += \\"SSH_ORIGINAL_COMMAND\\"" "{user} ALL=(root) NOPASSWD: /usr/local/sbin/khc-host" > /etc/sudoers.d/khc-host',
+            f'printf "%s\\n" "Defaults:{user} env_keep += \\"SSH_ORIGINAL_COMMAND\\"" "{user} ALL=(root) NOPASSWD: /usr/local/sbin/khc-host --peer" > /etc/sudoers.d/khc-host',
             "chmod 0440 /etc/sudoers.d/khc-host",
             "visudo -cf /etc/sudoers.d/khc-host >/dev/null",
             f"install -d -m 0700 -o {user} -g {user} ~{user}/.ssh 2>/dev/null || install -d -m 0700 ~{user}/.ssh",
@@ -1434,20 +1362,7 @@ class HostOps(Adapter):
             except CommandFailed as exc:
                 return self._err("E_SCRIPT_MISSING", exc.message, target=target, verb=verb, write=write, audit=audit)
             # hub self 在 agent systemd 沙箱内运行（/etc 只读），khc-host 的可写
-            # 状态目录指到 agent 数据目录；peer 形态不经此处（脚本走 sudo，无沙箱）。
-            # 进程内执行（U4）：每次起子进程要 83–185ms，而模块已加载时只要 0.035ms。
-            # 失败时回退到子进程，保证「进程内被沙箱限制了」也能工作 —— 代价是那一次慢，
-            # 但正确性优先。
-            try:
-                result = _call_host_script_in_process(
-                    ctx, verb, payload, self.self_state_dir(ctx)
-                )
-                interpreted = self._interpret_call(result, target, verb, write, audit, started)
-                # 进程内执行失败（脚本内部报错）时同样回退，避免两条路径的错误处理不一致。
-                if interpreted.get("ok") or not _should_fallback(interpreted):
-                    return interpreted
-            except Exception:  # noqa: BLE001 - 任何进程内异常都回退
-                pass
+            # 状态目录指到 agent 数据目录；统一走子进程隔离（与 Peer 同协议、无全局可变状态竞争）。
             result = ctx.run(
                 [sys.executable, self.script_path(ctx), verb],
                 input=payload,

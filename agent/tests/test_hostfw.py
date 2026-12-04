@@ -196,7 +196,7 @@ class ReleaseAdapter(Adapter):
 
     def render(self, ctx: Ctx, config) -> list:
         state = "off\n" if config.get("enabled") is False else "on\n"
-        return [File(os.path.join(ctx.etc, "release-app.conf"), state, mode=0o600)]
+        return [File(os.path.join(ctx.paths.app_config_dir(self.name), "release-app.conf"), state, mode=0o600)]
 
     def port_claims(self, config) -> list:
         if config.get("enabled") is False:
@@ -216,7 +216,7 @@ class PlainAdapter(Adapter):
     schema = {"type": "object"}
 
     def render(self, ctx: Ctx, config) -> list:
-        return [File(os.path.join(ctx.etc, "plain-app.conf"), "on\n", mode=0o600)]
+        return [File(os.path.join(ctx.paths.app_config_dir(self.name), "plain-app.conf"), "on\n", mode=0o600)]
 
 
 class KernelPipelineTests(unittest.TestCase):

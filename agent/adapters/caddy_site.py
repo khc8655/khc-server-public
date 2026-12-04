@@ -524,7 +524,7 @@ def count_site_blocks(snippet: Optional[str]) -> int:
 
 
 def normalize_root(value: Any, *, field: str = "root") -> str:
-    """静态站根目录：绝对路径、无注入、无 ``..``。"""
+    """静态站根目录：绝对路径、无注入、无 ``..``，且严格限制在 ``/var/www`` 下（防读任意敏感文件）。"""
 
     text = _single_line(value, field)
     if not text:
@@ -543,7 +543,21 @@ def normalize_root(value: Any, *, field: str = "root") -> str:
         raise ValidationFailed("root 不允许包含 ..", details={"field": field})
     if text == "/":
         raise ValidationFailed("root 不允许是文件系统根目录 /", details={"field": field})
-    return text.rstrip("/") or "/"
+    normalized = text.rstrip("/") or "/"
+    if normalized != "/var/www" and not normalized.startswith("/var/www/"):
+        raise ValidationFailed(
+            "root 必须位于 /var/www/ 目录下（例如 /var/www/blog）",
+            details={"field": field},
+        )
+    if os.path.exists(normalized) or os.path.islink(normalized):
+        base_real = os.path.realpath("/var/www")
+        target_real = os.path.realpath(normalized)
+        if target_real != base_real and not target_real.startswith(base_real + os.sep):
+            raise ValidationFailed(
+                "root 真实路径不能通过符号链接逃逸 /var/www/",
+                details={"field": field},
+            )
+    return normalized
 
 
 def normalize_redirect_target(value: Any, *, field: str = "redirectTo") -> str:
@@ -619,6 +633,13 @@ def normalize_log_path(value: Any, *, field: str = "log.path") -> str:
         raise ValidationFailed("log.path 不允许包含 ..", details={"field": field})
     if text.endswith("/"):
         raise ValidationFailed("log.path 必须是文件路径，不能以 / 结尾", details={"field": field})
+    if not text.startswith("/var/log/caddy/") or text == "/var/log/caddy/":
+        raise ValidationFailed(
+            "log.path 必须位于 /var/log/caddy/ 目录下（例如 /var/log/caddy/blog.log）",
+            details={"field": field},
+        )
+    if os.path.islink(text):
+        raise ValidationFailed("log.path 不允许是符号链接", details={"field": field})
     return text
 
 
@@ -2177,7 +2198,7 @@ class CaddySite(Adapter):
     # ------------------------------------------------------------------
     def validate(self, ctx: Ctx, files: list[File]) -> None:
         for path in list(getattr(self._pending, "log_paths", []) or []):
-            self._ensure_log_directory(path)
+            self._ensure_log_directory(ctx, path)
         snippet = getattr(self._pending, "snippet", None)
         cert_paths = list(getattr(self._pending, "certs", []) or [])
         if snippet is None:
@@ -2188,10 +2209,11 @@ class CaddySite(Adapter):
         snippet = self._substitute_temp_paths(str(snippet), files, cert_paths)
         self._validate_config_tree(ctx, snippet)
 
-    def _ensure_log_directory(self, path: str) -> None:
+    def _ensure_log_directory(self, ctx: Ctx, path: str) -> None:
         """日志目录 0750；已存在则不改权限（避免破坏运维已设置的属主/权限）。"""
 
-        parent = os.path.dirname(os.path.abspath(path))
+        real_path = path if ctx.paths.root == "/" else os.path.join(ctx.paths.root, path.lstrip("/"))
+        parent = os.path.dirname(os.path.abspath(real_path))
         if parent in ("", "/"):
             raise ValidationFailed("日志路径不能直接位于文件系统根目录", details={"field": "log.path"})
         if os.path.isdir(parent):
@@ -2221,7 +2243,7 @@ class CaddySite(Adapter):
                 continue
             path = _text(log.get("path"))
             if path:
-                self._ensure_log_directory(path)
+                self._ensure_log_directory(ctx, path)
 
     def _substitute_temp_paths(self, snippet: str, files: list[File], cert_paths: list[str]) -> str:
         """首次 apply 时证书还在临时文件上：把片段里的最终路径换成 tmp_path 再校验。"""
