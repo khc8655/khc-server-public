@@ -21,7 +21,7 @@ import {
   Stack,
   InlineError,
 } from '../ui';
-import { expiryTone, isExpiringSoon } from '../registry/thresholds';
+import { isExpiringSoon, isNodeExpiringSoon, nodeExpiryTone } from '../registry/thresholds';
 
 interface KpiItem {
   key: string;
@@ -128,11 +128,11 @@ export function OverviewPage() {
   let expiringNodeCount = 0;
   for (const hub of hubs) {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-    if (!isExpiringSoon(expiryDaysLeft)) continue;
+    if (!isNodeExpiringSoon(expiryDaysLeft)) continue;
     expiringNodeCount += 1;
     todos.push({
       id: `node-expiry:${hub.id}`,
-      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
+      tone: nodeExpiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: hub.name,
@@ -407,7 +407,7 @@ export function OverviewPage() {
             {hubs.map((hub) => {
               const expiryDaysLeft =
                 hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-              const expiryWarn = isExpiringSoon(expiryDaysLeft);
+              const expiryWarn = isNodeExpiringSoon(expiryDaysLeft);
               return (
                 <HubCard
                   key={hub.id}

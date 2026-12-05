@@ -2012,4 +2012,29 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
     expect(screen.queryByText('还没有本系统管理的规则')).toBeNull();
     expect(screen.queryByRole('button', { name: '仅开面板应用' })).toBeNull();
   });
+
+  it('深链 ?unit=&user= 自动切到服务段并打开单元日志抽屉', async () => {
+    await renderRoute('/hubs/tyo-1/ops?unit=khc-magpie-default.service&user=khc-app-magpie');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByRole('heading', { name: /khc-magpie-default\.service/ }),
+    ).toBeTruthy();
+    expect(await within(dialog).findByText(/caddy\[881\]: serving/)).toBeTruthy();
+    const svcCalls = requests
+      .filter((req) => req.url.endsWith('/apps/host-ops/call') && req.init?.body)
+      .map(
+        (req) =>
+          JSON.parse(String(req.init!.body)) as {
+            params: { verb: string; params: Record<string, unknown> };
+          },
+      );
+    expect(
+      svcCalls.some(
+        (c) =>
+          c.params.verb === 'svc.logs' &&
+          c.params.params.unit === 'khc-magpie-default.service' &&
+          c.params.params.user === 'khc-app-magpie',
+      ),
+    ).toBe(true);
+  });
 });

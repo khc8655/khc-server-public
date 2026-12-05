@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
+import type { OverviewInstalledService } from '@khc/contracts';
 import { useHubChannelsContext } from '../app/HubChannelsProvider';
 import { isAuthErrorText } from '../data/channels';
 import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agent';
@@ -10,7 +11,6 @@ import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '
 import { fmt, zh } from '../i18n/zh';
 import {
   NodeAccessLine,
-  NodeExpiryChip,
   daysLeftFromDate,
   formatCertMetric,
   formatRatioMetric,
@@ -21,6 +21,7 @@ import {
   Banner,
   Button,
   Card,
+  CopyButton,
   Grid,
   Link,
   PageHeader,
@@ -29,7 +30,12 @@ import {
   Stack,
   StatusDot,
 } from '../ui';
-import { expiryTone, isExpiringSoon, resourceTone } from '../registry/thresholds';
+import {
+  NODE_EXPIRY_WARN_DAYS,
+  isNodeExpiringSoon,
+  nodeExpiryTone,
+  resourceTone,
+} from '../registry/thresholds';
 
 function meterTone(kind: string, pct: number): 'normal' | 'warn' | 'danger' {
   if (kind !== 'cpu' && kind !== 'mem' && kind !== 'disk') return 'normal';
@@ -158,10 +164,10 @@ export default function HubOverviewPage() {
   }
 
   const expiryDaysLeft = overview.expiresDaysLeft ?? daysLeftFromDate(node.expiresAt);
-  if (isExpiringSoon(expiryDaysLeft)) {
+  if (isNodeExpiringSoon(expiryDaysLeft)) {
     todos.push({
       id: `node-expiry:${node.id}`,
-      tone: expiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
+      tone: nodeExpiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
       badge:
         expiryDaysLeft <= 0 ? zh.overview.todoNodeExpiredBadge : zh.overview.todoNodeExpiringBadge,
       name: node.name,
@@ -283,11 +289,88 @@ export default function HubOverviewPage() {
     });
   }
 
-  const hasApps = overview.apps.items.length > 0;
   const hasPeers = overview.peers.enabled && overview.peers.items.length > 0;
-  const hasForwards = overview.forwards.items.length > 0;
-  const hasNetwork = hasPeers || hasForwards;
-  const showLeftCard = hasApps || hasNetwork;
+  const publicIp = snapshot?.host?.publicIp ?? overview.publicIp ?? null;
+
+  const snapshotServicesByUnit = new Map<string, OverviewInstalledService['state']>();
+  for (const s of snapshot?.ops?.services?.services ?? []) {
+    const rawState = String(s.state ?? '').toLowerCase();
+    const mapped: OverviewInstalledService['state'] =
+      rawState === 'active' || rawState === 'running'
+        ? 'running'
+        : rawState === 'failed'
+          ? 'failed'
+          : rawState === 'inactive' || rawState === 'dead' || rawState === 'stopped'
+            ? 'stopped'
+            : 'unknown';
+    const bare = s.name.replace(/\.service$/, '');
+    snapshotServicesByUnit.set(s.name, mapped);
+    snapshotServicesByUnit.set(bare, mapped);
+    snapshotServicesByUnit.set(`${bare}.service`, mapped);
+  }
+
+  const installedServices: OverviewInstalledService[] = (overview.installedServices ?? []).map(
+    (svc) => {
+      if (svc.target.kind === 'systemd') {
+        const liveState = snapshotServicesByUnit.get(svc.target.unit);
+        if (liveState) {
+          return { ...svc, state: liveState };
+        }
+      }
+      return svc;
+    },
+  );
+
+  const serviceStateLabel = (state: OverviewInstalledService['state']): string => {
+    switch (state) {
+      case 'running':
+        return zh.hub.serviceRunning;
+      case 'failed':
+        return zh.hub.serviceFailed;
+      case 'stopped':
+        return zh.hub.serviceStopped;
+      default:
+        return zh.hub.serviceUnknown;
+    }
+  };
+
+  const serviceDotTone = (state: OverviewInstalledService['state']): 'ok' | 'danger' | 'neutral' => {
+    if (state === 'running') return 'ok';
+    if (state === 'failed') return 'danger';
+    return 'neutral';
+  };
+
+  const openServiceTarget = (svc: OverviewInstalledService) => {
+    const { target } = svc;
+    if (target.kind === 'systemd') {
+      void navigate({
+        to: '/hubs/$hubId/ops',
+        params: { hubId },
+        search: { unit: target.unit, ...(target.user ? { user: target.user } : {}) },
+      });
+      return;
+    }
+    if (target.kind === 'manifest') {
+      void navigate({
+        to: '/hubs/$hubId/sites',
+        params: { hubId },
+        search: { installed: `${target.manifestId}::${target.instance}` },
+      });
+      return;
+    }
+    if (target.app === 'caddy-site') {
+      void navigate({ to: '/hubs/$hubId/sites', params: { hubId } });
+      return;
+    }
+    if (target.app === 'wireguard') {
+      void navigate({ to: '/hubs/$hubId/wireguard', params: { hubId } });
+      return;
+    }
+    void navigate({
+      to: '/hubs/$hubId/apps/$app',
+      params: { hubId, app: target.app },
+    });
+  };
 
   // 主机卡实时资源条（仅在读到百分比数值时展示，离线时不造 0% / —）。
   const cpuPct = ops?.cpu?.usagePercent ?? null;
@@ -330,13 +413,37 @@ export default function HubOverviewPage() {
     .join(' · ');
   const uptimeText =
     hostStatic?.uptime && hostStatic.uptime > 0 ? formatDuration(hostStatic.uptime, { precision: 2 }) : null;
-  const services =
-    snapshot?.ops?.services?.services && snapshot.ops.services.services.length > 0
-      ? snapshot.ops.services.services
-      : overview.managedServices;
-  const runningServices = services.filter(
-    (service) => service.state === 'active' || service.state === 'running',
-  ).length;
+
+  const expiryNode = (() => {
+    if (!node.expiresAt) {
+      return <span className="ui-muted">{zh.hub.expiryUnset}</span>;
+    }
+    if (expiryDaysLeft === null || expiryDaysLeft > NODE_EXPIRY_WARN_DAYS) {
+      return <span className="num">{node.expiresAt}</span>;
+    }
+    if (expiryDaysLeft > 0) {
+      return (
+        <span className="ui-host-expiry is-warn num">
+          {fmt(zh.hub.expiresInDays, { date: node.expiresAt, days: expiryDaysLeft })}
+        </span>
+      );
+    }
+    if (expiryDaysLeft === 0) {
+      return (
+        <span className="ui-host-expiry is-danger num">
+          {fmt(zh.hub.expiresTodayWithDate, { date: node.expiresAt })}
+        </span>
+      );
+    }
+    return (
+      <span className="ui-host-expiry is-danger num">
+        {fmt(zh.hub.expiresExpiredDays, {
+          date: node.expiresAt,
+          days: Math.abs(expiryDaysLeft),
+        })}
+      </span>
+    );
+  })();
 
   const hostCard = (
     <Card
@@ -388,37 +495,22 @@ export default function HubOverviewPage() {
           </Row>
         ) : null}
 
-        {services.length > 0 || managedFailedUnits.length > 0 ? (
-          <Stack gap={2}>
-            <Row justify="between" gap={3} wrap>
-              <span className="ui-muted">{zh.hub.managedServicesTitle}</span>
-              <span className="num">
-                {managedFailedUnits.length > 0
-                  ? fmt(zh.hub.servicesFailedCount, { count: managedFailedUnits.length })
-                  : `${runningServices} / ${services.length}`}
-              </span>
+        <Row justify="between" gap={3} wrap>
+          <span className="ui-muted">{zh.hub.ipAddress}</span>
+          {publicIp ? (
+            <Row gap={2} align="center">
+              <span className="mono">{publicIp}</span>
+              <CopyButton value={publicIp} label={zh.secret.copy} />
             </Row>
-            {services.length > 0 ? (
-              <Row gap={3} wrap>
-                {services.slice(0, 8).map((service) => (
-                  <span className="ui-service-chip" key={service.name}>
-                    <StatusDot
-                      tone={
-                        service.state === 'active' || service.state === 'running'
-                          ? 'ok'
-                          : 'neutral'
-                      }
-                    />
-                    {service.name}
-                  </span>
-                ))}
-                {services.length > 8 ? (
-                  <span className="ui-muted">等 {services.length} 个</span>
-                ) : null}
-              </Row>
-            ) : null}
-          </Stack>
-        ) : null}
+          ) : (
+            <span className="ui-muted">{zh.hub.ipUnprobed}</span>
+          )}
+        </Row>
+
+        <Row justify="between" gap={3} wrap>
+          <span className="ui-muted">{zh.hub.expiresAt}</span>
+          {expiryNode}
+        </Row>
 
         {systemFailedUnits.length > 0 ? (
           <button
@@ -440,14 +532,7 @@ export default function HubOverviewPage() {
 
   return (
     <Stack gap={4}>
-      <PageHeader
-        title={node.name}
-        actions={
-          node.expiresAt ? (
-            <NodeExpiryChip expiresAt={node.expiresAt} daysLeft={expiryDaysLeft} />
-          ) : undefined
-        }
-      >
+      <PageHeader title={node.name}>
         <NodeAccessLine
           hub={node}
           accessCert={overview.accessCert}
@@ -515,50 +600,56 @@ export default function HubOverviewPage() {
 
       <TodoChips items={todos} onOpen={goTo} />
 
-      {showLeftCard ? (
-        <Grid cols={2}>
-          <Card
-            title={hasApps ? zh.nav.sites : zh.nav.wireguard}
-            action={
-              <Link
-                to={
-                  hasApps
-                    ? paths.hubSection(hubId, 'sites')
-                    : paths.hubSection(hubId, 'wireguard')
-                }
-                label={hasApps ? zh.hub.enterSites : zh.hub.enterNetwork}
-              />
-            }
-          >
-            <Stack gap={3}>
-              {hasApps ? (
+      <Grid cols={2}>
+        <Card title={zh.hub.servicesAndAppsTitle}>
+          <Stack gap={3}>
+            <div className="ui-overview-group">
+              <div className="ui-overview-subhead">
+                <span>{zh.hub.appsSection}</span>
+                <Link to={paths.hubSection(hubId, 'sites')} label={zh.hub.enterSites} />
+              </div>
+              {overview.apps.items.length > 0 ? (
                 <div className="ui-overview-list">
                   {overview.apps.items.map((item) => {
+                    const label = item.name || item.domain;
                     const dotTone =
                       item.verdict === 'online'
                         ? 'ok'
                         : item.verdict === 'issue'
                           ? 'danger'
                           : 'neutral';
+                    const statusText =
+                      item.verdict === 'online'
+                        ? zh.hub.appNormal
+                        : item.verdict === 'issue'
+                          ? item.status !== null
+                            ? `HTTP ${item.status}`
+                            : zh.overview.todoAppUnreachable
+                          : zh.hub.appUnknown;
                     return (
                       <button
                         type="button"
                         key={item.name}
                         className="ui-overview-row"
-                        onClick={() => goTo(paths.hubSection(hubId, 'sites'))}
+                        onClick={() =>
+                          void navigate({
+                            to: '/hubs/$hubId/sites',
+                            params: { hubId },
+                            search: { drawer: `site:${encodeURIComponent(item.name)}` },
+                          })
+                        }
                       >
                         <StatusDot tone={dotTone} />
-                        <span className="ui-overview-name">{item.name}</span>
-                        <span className="ui-overview-mono ui-muted">
-                          {item.upstream || item.domain}
+                        <span className="ui-overview-name">{label}</span>
+                        <span
+                          className={
+                            item.verdict === 'issue'
+                              ? 'ui-overview-meta is-danger num'
+                              : 'ui-overview-meta ui-muted'
+                          }
+                        >
+                          {statusText}
                         </span>
-                        {item.verdict === 'issue' ? (
-                          <span className="ui-overview-issue num">
-                            {item.status !== null
-                              ? `HTTP ${item.status}`
-                              : zh.overview.todoAppUnreachable}
-                          </span>
-                        ) : null}
                         <span className="ui-overview-chevron" aria-hidden="true">
                           ›
                         </span>
@@ -566,79 +657,87 @@ export default function HubOverviewPage() {
                     );
                   })}
                 </div>
-              ) : null}
+              ) : (
+                <p className="ui-overview-empty">{zh.hub.noPublishedApps}</p>
+              )}
+            </div>
 
-              {hasNetwork ? (
-                <Stack gap={2}>
-                  {hasApps ? (
-                    <div className="ui-overview-subhead">
-                      <span>{zh.hub.networkSection}</span>
-                      <Link
-                        to={paths.hubSection(hubId, 'wireguard')}
-                        label={zh.hub.enterNetwork}
-                      />
-                    </div>
-                  ) : null}
-                  <div className="ui-overview-list">
-                    {hasPeers
-                      ? overview.peers.items.map((peer) => (
-                          <button
-                            type="button"
-                            key={`peer:${peer.name}`}
-                            className="ui-overview-row"
-                            onClick={() => goTo(paths.hubSection(hubId, 'wireguard'))}
-                          >
-                            <StatusDot tone={peer.online === true ? 'ok' : 'neutral'} />
-                            <span className="ui-overview-name">{peer.name}</span>
-                            <span className="ui-overview-meta ui-muted">
-                              {peer.latestHandshake
-                                ? formatRelativeTime(peer.latestHandshake)
-                                : zh.hub.peerUnshaken}
-                            </span>
-                            <span className="ui-overview-chevron" aria-hidden="true">
-                              ›
-                            </span>
-                          </button>
-                        ))
-                      : null}
-                    {overview.forwards.items.map((fw) => (
-                      <button
-                        type="button"
-                        key={`fw:${fw.name}`}
-                        className="ui-overview-row"
-                        onClick={() => goTo(paths.hubSection(hubId, 'wireguard'))}
+            <div className="ui-overview-group">
+              <div className="ui-overview-subhead">
+                <span>{zh.hub.servicesSection}</span>
+                <Link to={paths.hubSection(hubId, 'ops')} label={zh.nav.ops} />
+              </div>
+              {installedServices.length > 0 ? (
+                <div className="ui-overview-list">
+                  {installedServices.map((svc) => (
+                    <button
+                      type="button"
+                      key={svc.key}
+                      className="ui-overview-row"
+                      onClick={() => openServiceTarget(svc)}
+                    >
+                      <StatusDot tone={serviceDotTone(svc.state)} />
+                      <span className="ui-overview-name">{svc.name}</span>
+                      <span
+                        className={
+                          svc.state === 'failed'
+                            ? 'ui-overview-meta is-danger'
+                            : 'ui-overview-meta ui-muted'
+                        }
                       >
-                        <StatusDot
-                          tone={
-                            fw.active === true
-                              ? 'ok'
-                              : fw.active === false
-                                ? 'danger'
-                                : 'neutral'
-                          }
-                        />
-                        <span className="ui-overview-name">{fw.name}</span>
-                        <span className="ui-overview-mono ui-muted">
-                          :{fw.listenPort} → {fw.targetHost}:{fw.targetPort}
-                        </span>
-                        <span className="ui-overview-meta ui-muted">
-                          {fw.protocol.toUpperCase()}
-                        </span>
-                        <span className="ui-overview-chevron" aria-hidden="true">
-                          ›
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </Stack>
-              ) : null}
-            </Stack>
-          </Card>
-          {hostCard}
-        </Grid>
-      ) : (
-        hostCard
-      )}
+                        {serviceStateLabel(svc.state)}
+                      </span>
+                      <span className="ui-overview-chevron" aria-hidden="true">
+                        ›
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="ui-overview-empty">{zh.hub.noInstalledServices}</p>
+              )}
+            </div>
+
+            {hasPeers ? (
+              <div className="ui-overview-group">
+                <div className="ui-overview-subhead">
+                  <span>{zh.hub.tunnelNodesSection}</span>
+                  <Link
+                    to={paths.hubSection(hubId, 'wireguard')}
+                    label={zh.hub.enterNetwork}
+                  />
+                </div>
+                <div className="ui-overview-list">
+                  {overview.peers.items.map((peer) => (
+                    <button
+                      type="button"
+                      key={`peer:${peer.name}`}
+                      className="ui-overview-row"
+                      onClick={() =>
+                        void navigate({
+                          to: '/hubs/$hubId/wireguard',
+                          params: { hubId },
+                          search: { drawer: `peer:${encodeURIComponent(peer.name)}` },
+                        })
+                      }
+                    >
+                      <StatusDot tone={peer.online === true ? 'ok' : 'neutral'} />
+                      <span className="ui-overview-name">{peer.name}</span>
+                      <span className="ui-overview-meta ui-muted">
+                        {peer.online === true ? zh.hub.peerOnline : zh.hub.peerOffline}
+                      </span>
+                      <span className="ui-overview-chevron" aria-hidden="true">
+                        ›
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </Stack>
+        </Card>
+        {hostCard}
+      </Grid>
     </Stack>
   );
 }

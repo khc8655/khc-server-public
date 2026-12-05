@@ -4161,6 +4161,17 @@
   white-space: nowrap;
 }
 
+.ui-node-card-location {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
 .ui-node-card-chevron {
   display: inline-flex;
   flex: none;
@@ -4303,6 +4314,14 @@
   .ui-node-card {
     gap: var(--s-3);
     padding: var(--s3) var(--s4);
+  }
+
+  .ui-node-card-identity {
+    flex-wrap: wrap;
+  }
+
+  .ui-node-card-location {
+    max-width: 100%;
   }
 
   .ui-node-card-app-grid {
@@ -5455,15 +5474,31 @@ button.ui-statusbar-tile:focus-visible {
   background: var(--danger);
 }
 
+.ui-overview-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.ui-overview-group + .ui-overview-group {
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+}
+
 .ui-overview-subhead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  padding-top: var(--s2);
-  border-top: 1px solid var(--border);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
+  color: var(--text-3);
+}
+
+.ui-overview-empty {
+  margin: 0;
+  padding: var(--s1) 0;
+  font-size: var(--fs-sm);
   color: var(--text-3);
 }
 
@@ -5496,7 +5531,11 @@ button.ui-statusbar-tile:focus-visible {
 }
 
 .ui-overview-name {
-  flex-shrink: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--fw-medium);
   color: var(--text);
 }
@@ -5515,6 +5554,30 @@ button.ui-statusbar-tile:focus-visible {
   margin-left: auto;
   flex-shrink: 0;
   font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.ui-overview-meta.is-ok {
+  color: var(--ok);
+}
+
+.ui-overview-meta.is-warn {
+  color: var(--warn);
+}
+
+.ui-overview-meta.is-danger {
+  color: var(--danger);
+  font-weight: var(--fw-medium);
+}
+
+.ui-host-expiry.is-warn {
+  color: var(--warn);
+  font-weight: var(--fw-medium);
+}
+
+.ui-host-expiry.is-danger {
+  color: var(--danger);
+  font-weight: var(--fw-medium);
 }
 
 .ui-overview-issue {
@@ -5549,9 +5612,9 @@ button.ui-statusbar-tile:focus-visible {
 
 @media (max-width: 639px) {
   .ui-overview-row {
-    min-height: 56px;
-    flex-wrap: wrap;
-    padding: var(--s2);
+    min-height: 44px;
+    flex-wrap: nowrap;
+    padding: var(--s15) var(--s2);
     margin: 0 calc(var(--s2) * -1);
   }
 }

@@ -413,6 +413,7 @@ export default function SitesPage() {
     upstream?: string;
     peer?: string;
     tab?: string;
+    installed?: string;
   };
 
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
@@ -857,6 +858,30 @@ export default function SitesPage() {
     // 仅在抽屉参数 / 配置 / 证书加载状态变化时同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search.drawer, caddyQuery.isSuccess, certsQuery.data, hubQuery.data?.tlsCertId]);
+
+  useEffect(() => {
+    const raw = search.installed?.trim();
+    if (!raw) return;
+    const key = raw.includes('::')
+      ? raw
+      : raw.includes(':')
+        ? raw.replace(':', '::')
+        : `${raw}::${raw}`;
+    setForm(null);
+    setSaveError(null);
+    setWizardOpen(false);
+    setServiceOpen(false);
+    setImportView(null);
+    setSelectedInstalledKey(key);
+    void navigate({
+      to: '/hubs/$hubId/sites',
+      params: { hubId },
+      search: {},
+      replace: true,
+    });
+    // 仅在 URL 携带 ?installed= 深链参数时展开对应已安装应用抽屉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search.installed, hubId]);
 
   const invalidateConfig = async () => {
     await Promise.all([
