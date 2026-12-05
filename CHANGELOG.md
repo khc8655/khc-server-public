@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.53.0] - 2026-12-05
+### Added
+- 节点新增主机位置（`0017_node_location.sql`）与 Agent 公网出口 IP 缓存探测（`host.publicIp`，不落 D1），支持添加/编辑节点录入到期日期与「按 IP 识别」位置。
+- `/overview` 聚合投影同源输出公网 IP 与已安装服务清单（`khc-agent`、`caddy`、托管应用与扩展组件），并对缺失位置的节点自动回填一次（不覆盖手填值）。
+
 ## [0.52.0] - 2026-12-05
 ### Added
 - Peer 运维脚本（`khc-host` `1.10.0` / Agent `0.16.0`）新增面板一键签名升级：CI 签发离线 Ed25519 签名束，Peer 经 `self.upgrade` 独立验签、防降级、真机自检并支持 `.bak` 自动回滚。

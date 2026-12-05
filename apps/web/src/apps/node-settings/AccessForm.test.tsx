@@ -28,6 +28,8 @@ function draft(patch: Partial<NodeAccessDraft> = {}): NodeAccessDraft {
     insecureConfirmed: false,
     dnsZoneId: '',
     dnsSubdomain: '',
+    location: '',
+    expiresAt: '',
     ...patch,
   };
 }
@@ -202,5 +204,30 @@ describe('AccessForm 纯函数', () => {
     expect(legacy.accessMode).toBe('tunnel');
     expect(legacy.tunnelId).toBe('');
     expect(accessDraftIssue(legacy)).toBe('请选择一条隧道配置');
+  });
+
+  it('location 与 expiresAt：创建/修改载荷透传并在基线清除时显式传 null', () => {
+    const withMeta = draft({ location: ' 日本 · 东京 ', expiresAt: '2027-06-30' });
+    expect(toCreatePayload(withMeta)).toMatchObject({
+      location: '日本 · 东京',
+      expiresAt: '2027-06-30',
+    });
+    expect(toPatchPayload(withMeta)).toMatchObject({
+      location: '日本 · 东京',
+      expiresAt: '2027-06-30',
+    });
+    expect(
+      toPatchPayload(draft({ location: '', expiresAt: '' }), {
+        location: '日本 · 东京',
+        expiresAt: '2027-06-30',
+      }),
+    ).toMatchObject({
+      location: null,
+      expiresAt: null,
+    });
+    expect(accessDraftIssue(draft({ expiresAt: '2026-02-30' }))).toBe(
+      '到期日期格式不正确（请使用 YYYY-MM-DD）',
+    );
+    expect(accessDraftIssue(draft({ location: 'x'.repeat(65) }))).toBe('主机位置不能超过 64 个字符');
   });
 });

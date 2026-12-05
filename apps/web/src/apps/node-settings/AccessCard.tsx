@@ -39,7 +39,9 @@ function sameDraft(got: NodeAccessDraft, base: NodeAccessDraft): boolean {
     got.tunnelId === base.tunnelId &&
     got.ipHost === base.ipHost &&
     got.ipPort === base.ipPort &&
-    got.insecureConfirmed === base.insecureConfirmed
+    got.insecureConfirmed === base.insecureConfirmed &&
+    got.location.trim() === base.location.trim() &&
+    got.expiresAt.trim() === base.expiresAt.trim()
   );
 }
 
@@ -118,11 +120,14 @@ export function AccessCard({ hub, online = false }: { hub: Node; online?: boolea
     setBusy(true);
     setError(null);
     try {
-      const patch = toPatchPayload(form);
+      const patch = toPatchPayload(form, snapshotBase);
       const name = form.name.trim();
       if (name !== hub.name) patch.name = name;
       const updated = await updateHub(hub.id, patch);
-      await queryClient.invalidateQueries({ queryKey: ['hubs'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['hubs'] }),
+        queryClient.invalidateQueries({ queryKey: ['hubs', hub.id, 'overview'] }),
+      ]);
 
       if (sameEndpointParams && !certChanged) {
         toast.show({ message: zh.nodeSettings.accessSaved });
@@ -205,6 +210,10 @@ export function AccessCard({ hub, online = false }: { hub: Node; online?: boolea
       : []),
     ...(hub.accessMode === 'ip' && hub.allowInsecure
       ? [{ key: zh.access.insecureBadge, value: zh.access.insecureValue }]
+      : []),
+    ...(hub.location ? [{ key: zh.nodeSettings.accessLocation, value: hub.location }] : []),
+    ...(hub.expiresAt
+      ? [{ key: zh.nodeSettings.accessExpiresAt, value: hub.expiresAt, mono: true }]
       : []),
   ];
 

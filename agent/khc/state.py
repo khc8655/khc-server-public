@@ -10,15 +10,170 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import shutil
+import threading
 import time
-from typing import Any, Optional
+import urllib.request
+from typing import Any, Callable, Optional
 
 from .app_manifests import manifest_capabilities
 from .ops import collect_ops, collect_snapshot
 from .util import LOG, Paths
+
+PUBLIC_IP_CACHE_TTL = 3600.0
+PUBLIC_IP_NEGATIVE_TTL = 120.0
+PUBLIC_IP_FORCE_MIN_INTERVAL = 60.0
+PUBLIC_IP_WAIT_TIMEOUT = 0.8
+_PUBLIC_IP_PROBE_TIMEOUT = 1.5
+_PUBLIC_IP_ENDPOINTS = (
+    "https://4.ipw.cn",
+    "https://checkip.amazonaws.com",
+    "https://api64.ipify.org",
+)
+_UNSET = object()
+
+_DISALLOWED_V4_NETS = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+)
+_DISALLOWED_V6_NETS = (
+    ipaddress.IPv6Network("::/128"),
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("ff00::/8"),
+)
+
+
+def is_routable_public_ip(raw: Optional[str]) -> Optional[str]:
+    """校验并返回规范化公网 IPv4/IPv6；拒绝回环、私网、CGNAT、链路本地与保留地址。"""
+
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 64:
+        return None
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+        return None
+    if isinstance(addr, ipaddress.IPv4Address):
+        if any(addr in net for net in _DISALLOWED_V4_NETS):
+            return None
+        return str(addr)
+    if any(addr in net for net in _DISALLOWED_V6_NETS):
+        return None
+    return str(addr)
+
+
+def _default_public_ip_fetcher() -> Optional[str]:
+    """依次尝试外部只读 IP 探测端点；全部失败返回 None。"""
+
+    for url in _PUBLIC_IP_ENDPOINTS:
+        req = urllib.request.Request(url, headers={"User-Agent": "khc-agent"})
+        try:
+            with urllib.request.urlopen(req, timeout=_PUBLIC_IP_PROBE_TIMEOUT) as resp:
+                raw = resp.read(128).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        ip = is_routable_public_ip(raw)
+        if ip is not None:
+            return ip
+    return None
+
+
+def probe_public_ip(
+    kernel: Any,
+    *,
+    force: bool = False,
+    wait_timeout: Optional[float] = None,
+) -> Optional[str]:
+    """带 1 小时进程内缓存的本机公网出站 IP 探测；超时转后台续探，不阻塞 ``/state``。"""
+
+    fetcher_attr = getattr(kernel, "public_ip_fetcher", _UNSET)
+    if fetcher_attr is None:
+        return None
+    fetcher: Callable[[], Optional[str]] = (
+        _default_public_ip_fetcher if fetcher_attr is _UNSET else fetcher_attr
+    )
+    clock: Callable[[], float] = (
+        getattr(kernel, "clock", None) or getattr(kernel, "_clock", None) or time.monotonic
+    )
+    if not callable(clock):
+        clock = time.monotonic
+
+    state = getattr(kernel, "_public_ip_cache", None)
+    if state is None:
+        state = {
+            "lock": threading.Lock(),
+            "value": None,
+            "last_ok": False,
+            "probed_at": None,
+            "in_flight": False,
+            "event": None,
+        }
+        try:
+            setattr(kernel, "_public_ip_cache", state)
+        except Exception:
+            pass
+
+    lock: threading.Lock = state["lock"]
+    now = clock()
+    event: Optional[threading.Event] = None
+    with lock:
+        probed_at = state["probed_at"]
+        ttl = PUBLIC_IP_CACHE_TTL if state["last_ok"] else PUBLIC_IP_NEGATIVE_TTL
+        effective_ttl = min(ttl, PUBLIC_IP_FORCE_MIN_INTERVAL) if force else ttl
+        if probed_at is not None and 0.0 <= (now - probed_at) < effective_ttl:
+            return state["value"]
+        if state["in_flight"]:
+            event = state["event"]
+        else:
+            event = threading.Event()
+            state["in_flight"] = True
+            state["event"] = event
+
+            def _run_probe() -> None:
+                detected: Optional[str] = None
+                try:
+                    raw = fetcher()
+                    detected = is_routable_public_ip(raw) if isinstance(raw, str) else None
+                except Exception:
+                    detected = None
+                finally:
+                    done_at = clock()
+                    with lock:
+                        if detected is not None:
+                            state["value"] = detected
+                            state["last_ok"] = True
+                        else:
+                            state["last_ok"] = False
+                        state["probed_at"] = done_at
+                        state["in_flight"] = False
+                        event.set()
+
+            thread = threading.Thread(target=_run_probe, daemon=True, name="khc-public-ip")
+            thread.start()
+
+    timeout = PUBLIC_IP_WAIT_TIMEOUT if wait_timeout is None else wait_timeout
+    if event is not None:
+        event.wait(timeout=max(0.0, timeout))
+    with lock:
+        return state["value"]
 
 
 def _read_os_release() -> Optional[str]:
@@ -150,9 +305,14 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
     表现为「重启成功了，计数还是旧的」。
     """
 
+    host = host_info(kernel.paths)
+    public_ip = probe_public_ip(kernel, force=force)
+    if public_ip:
+        host["publicIp"] = public_ip
+
     return {
         "ok": True,
-        "host": host_info(kernel.paths),
+        "host": host,
         "adapters": kernel.adapter_state_entries(),
         "ports": kernel.ports.entries(),
         "ops": collect_ops(kernel.paths, force=force),
@@ -178,4 +338,12 @@ def build_snapshot(kernel: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["agent_info", "build_snapshot", "build_state", "host_info", "tasks_summary"]
+__all__ = [
+    "agent_info",
+    "build_snapshot",
+    "build_state",
+    "host_info",
+    "is_routable_public_ip",
+    "probe_public_ip",
+    "tasks_summary",
+]

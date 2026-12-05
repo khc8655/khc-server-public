@@ -51,6 +51,7 @@ function buildRuntime(env: Env, options: WorkerRuntimeOptions): WorkerRuntime {
     appManifests: new BuiltinAppManifestRepo(),
     tunnels: new D1TunnelRepo(db),
     agent,
+    geoFetch: (options.fetchImpl as typeof fetch | undefined) ?? fetch,
   });
   return { agent, app };
 }

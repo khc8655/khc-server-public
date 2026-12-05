@@ -66,6 +66,8 @@ export interface AppDeps {
   acmeSleep?: import('./lib/acme-dns01').AcmeSleep;
   /** 应用清单 v2 控制面步骤的可注入 fetch（测试 mock；缺省用全局 fetch） */
   hookFetch?: typeof fetch;
+  /** GeoIP 查询的可注入 fetch（测试可传入 mock；缺省未传时不发外网请求） */
+  geoFetch?: typeof fetch;
 }
 
 export type AppBindings = {

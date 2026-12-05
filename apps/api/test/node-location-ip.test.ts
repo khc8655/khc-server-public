@@ -1,0 +1,314 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetGeoIpCacheForTests } from '../src/lib/geoip';
+import { resetRateLimitForTests } from '../src/lib/rate-limit';
+import { authHeaders, createNode, loginAsAdmin, makeTestContext } from './helpers/context';
+
+beforeEach(() => {
+  resetRateLimitForTests();
+  resetGeoIpCacheForTests();
+});
+
+describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
+  it('POST / PATCH /nodes 支持设置、更新与清除 location 并校验长度', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const headers = authHeaders(cookie);
+
+    const created = await ctx.app.request(
+      '/api/v1/nodes',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'tokyo-vm',
+          endpoint: 'https://tokyo.example.com:2053',
+          location: ' 日本 · 东京 ',
+        }),
+      },
+      ctx.env,
+    );
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      node: { id: string; location?: string | null };
+    };
+    expect(createdBody.node.location).toBe('日本 · 东京');
+
+    const tooLong = await ctx.app.request(
+      `/api/v1/nodes/${createdBody.node.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ location: 'a'.repeat(65) }),
+      },
+      ctx.env,
+    );
+    expect(tooLong.status).toBe(400);
+
+    const updated = await ctx.app.request(
+      `/api/v1/nodes/${createdBody.node.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ location: '新加坡' }),
+      },
+      ctx.env,
+    );
+    expect(updated.status).toBe(200);
+    expect(((await updated.json()) as { node: { location?: string | null } }).node.location).toBe(
+      '新加坡',
+    );
+
+    const cleared = await ctx.app.request(
+      `/api/v1/nodes/${createdBody.node.id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ location: null }),
+      },
+      ctx.env,
+    );
+    expect(cleared.status).toBe(200);
+    expect(((await cleared.json()) as { node: { location?: string | null } }).node.location).toBeNull();
+  });
+
+  it('GET /nodes/geoip 校验公网 IP、过滤私网与 Cloudflare 边缘 IP，并缓存上游中文位置', async () => {
+    const geoFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('203.0.113.10')) {
+        return new Response(
+          JSON.stringify({ success: true, country: '日本', region: '东京都', city: '东京' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ success: false }), { status: 200 });
+    });
+    const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
+    const cookie = await loginAsAdmin(ctx);
+
+    const bad = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=192.168.1.10',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(bad.status).toBe(400);
+    expect(geoFetch).not.toHaveBeenCalled();
+
+    const cfEdge = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=104.16.132.229',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(cfEdge.status).toBe(200);
+    expect(await cfEdge.json()).toEqual({ ip: '104.16.132.229', location: null });
+    expect(geoFetch).not.toHaveBeenCalled();
+
+    const hit1 = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=203.0.113.10',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(hit1.status).toBe(200);
+    expect(await hit1.json()).toEqual({ ip: '203.0.113.10', location: '日本 · 东京' });
+    expect(geoFetch).toHaveBeenCalledTimes(1);
+
+    const hit2 = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=203.0.113.10',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(hit2.status).toBe(200);
+    expect(geoFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('GET /nodes/:id/overview 正确派生 publicIp、installedServices，并只回填空 location', async () => {
+    const geoFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ success: true, country: '新加坡', city: '新加坡' }), {
+        status: 200,
+      }),
+    );
+    const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
+    const cookie = await loginAsAdmin(ctx);
+
+    const tunnelRes = await ctx.app.request(
+      '/api/v1/tunnels',
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({
+          name: 'aws-sg',
+          hostname: 'aws.example.com',
+          originPort: 8880,
+          token: 'cf-tunnel-secret-token-0123456789',
+        }),
+      },
+      ctx.env,
+    );
+    expect(tunnelRes.status).toBe(201);
+    const { tunnel } = (await tunnelRes.json()) as { tunnel: { id: string } };
+    const nodeRes = await ctx.app.request(
+      '/api/v1/nodes',
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({
+          name: 'arm1-tunnel',
+          accessMode: 'tunnel',
+          tunnelId: tunnel.id,
+        }),
+      },
+      ctx.env,
+    );
+    expect(nodeRes.status).toBe(201);
+    const { node: tunnelNode } = (await nodeRes.json()) as { node: { id: string } };
+
+    ctx.agent.handler = async () => ({
+      status: 200,
+      body: {
+        host: {
+          hostname: 'arm1',
+          os: 'Ubuntu 24.04',
+          kernel: '6.8.0',
+          uptime: 3600,
+          publicIp: '198.51.100.88',
+        },
+        ops: {
+          services: {
+            services: [
+              { name: 'khc-agent', state: 'active' },
+              { name: 'caddy', state: 'inactive' },
+            ],
+            failedUnits: [],
+          },
+        },
+        adapters: [
+          { name: 'caddy-site', version: '1.0.0', status: { installed: false } },
+          {
+            name: 'app-catalog',
+            version: '1.0.0',
+            status: {
+              installedDetail: {
+                'sing-box::default': {
+                  manifestId: 'sing-box',
+                  instance: 'default',
+                  version: '1.14.7',
+                  units: [{ name: 'khc-sing-box-default.service', state: 'active', active: true }],
+                },
+              },
+            },
+          },
+          {
+            name: 'node-exporter',
+            version: '1.0.0',
+            status: { installed: true, running: false },
+          },
+        ],
+        ports: [],
+      },
+    });
+
+    const ov1 = await ctx.app.request(
+      `/api/v1/nodes/${tunnelNode.id}/overview`,
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(ov1.status).toBe(200);
+    const ovBody = (await ov1.json()) as {
+      node: { location?: string | null };
+      overview: {
+        publicIp?: string | null;
+        installedServices?: Array<{ key: string; name: string; state: string; target: { kind: string } }>;
+      };
+    };
+    expect(ovBody.overview.publicIp).toBe('198.51.100.88');
+    expect(ovBody.node.location).toBe('新加坡');
+    // 纯 Tunnel 节点未装 Caddy 时不虚报 caddy 服务
+    expect(ovBody.overview.installedServices).toEqual([
+      {
+        key: 'systemd:khc-agent.service',
+        name: 'khc-agent',
+        state: 'running',
+        target: { kind: 'systemd', unit: 'khc-agent.service' },
+      },
+      {
+        key: 'manifest:sing-box::default',
+        name: 'sing-box',
+        state: 'running',
+        target: { kind: 'manifest', manifestId: 'sing-box', instance: 'default' },
+      },
+      {
+        key: 'adapter:node-exporter',
+        name: 'node-exporter',
+        state: 'stopped',
+        target: { kind: 'adapter', app: 'node-exporter' },
+      },
+    ]);
+
+    // 手动设置的 location 永不被自动识别覆盖
+    await ctx.nodes.update(tunnelNode.id, { location: '手动地域' });
+    const ov2 = await ctx.app.request(
+      `/api/v1/nodes/${tunnelNode.id}/overview`,
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(((await ov2.json()) as { node: { location?: string | null } }).node.location).toBe(
+      '手动地域',
+    );
+    expect(geoFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('POST /nodes/probe 每次最多自动回填 2 台缺位置节点，旧 Agent 仅 IP 直连模式兜底字面 IP', async () => {
+    const geoFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('203.0.113.1')) {
+        return new Response(JSON.stringify({ success: true, country: '美国', city: '圣何塞' }));
+      }
+      if (url.includes('203.0.113.2')) {
+        return new Response(JSON.stringify({ success: true, country: '韩国', city: '首尔' }));
+      }
+      return new Response(JSON.stringify({ success: true, country: '德国', city: '法兰克福' }));
+    });
+    const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
+    const cookie = await loginAsAdmin(ctx);
+
+    const mkIpNode = async (name: string, ip: string) => {
+      const r = await ctx.app.request(
+        '/api/v1/nodes',
+        {
+          method: 'POST',
+          headers: authHeaders(cookie),
+          body: JSON.stringify({
+            name,
+            endpoint: `http://${ip}:8880`,
+            accessMode: 'ip',
+            allowInsecure: true,
+          }),
+        },
+        ctx.env,
+      );
+      expect(r.status).toBe(201);
+      return ((await r.json()) as { node: { id: string } }).node;
+    };
+    const n1 = await mkIpNode('ip-1', '203.0.113.1');
+    const n2 = await mkIpNode('ip-2', '203.0.113.2');
+    const n3 = await mkIpNode('ip-3', '203.0.113.3');
+    const { id: domainId } = await createNode(ctx, cookie);
+
+    ctx.agent.handler = async () => ({
+      status: 200,
+      // 旧 Agent 不上报 host.publicIp
+      body: { host: { hostname: 'legacy' }, adapters: [], ports: [] },
+    });
+
+    const probeRes = await ctx.app.request(
+      '/api/v1/nodes/probe',
+      { method: 'POST', headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(probeRes.status).toBe(200);
+    expect((await ctx.nodes.get(n1.id))?.location).toBe('美国 · 圣何塞');
+    expect((await ctx.nodes.get(n2.id))?.location).toBe('韩国 · 首尔');
+    expect((await ctx.nodes.get(n3.id))?.location).toBeNull();
+    expect((await ctx.nodes.get(domainId))?.location).toBeNull();
+    expect(geoFetch).toHaveBeenCalledTimes(2);
+  });
+});

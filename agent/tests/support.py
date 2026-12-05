@@ -187,6 +187,7 @@ def make_kernel(
     *,
     runner: Optional[FakeRunner] = None,
     downloader: Optional[Callable[..., None]] = None,
+    public_ip_fetcher: Optional[Callable[[], Optional[str]]] = None,
     **kwargs: Any,
 ) -> Kernel:
     if adapters is None:
@@ -200,6 +201,7 @@ def make_kernel(
         downloader=downloader or failing_downloader,
         **kwargs,
     )
+    kernel.public_ip_fetcher = public_ip_fetcher  # type: ignore[attr-defined]
     _KERNELS.append(kernel.tasks)
     return kernel
 

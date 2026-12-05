@@ -195,6 +195,8 @@ export const nodeSchema = z.object({
   status: nodeStatusSchema,
   /** 节点固定到期日期（YYYY-MM-DD，手动维护、不自动顺延；未设置为 null） */
   expiresAt: calendarDateSchema.nullable().optional(),
+  /** 节点主机位置（可选，支持 IP 自动识别与手动覆盖；最长 64 字符） */
+  location: z.string().max(64).nullable().optional(),
   /** 节点绑定的全局证书库 ID（accessMode=domain 时可选；首次安装直拉与续期自动同步） */
   tlsCertId: z.string().nullable().optional(),
   lastSeenAt: z.number().int().nonnegative().nullable(),
@@ -204,6 +206,8 @@ export const nodeSchema = z.object({
   summary: nodeAppSummarySchema.optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
+
+export const nodeLocationSchema = z.string().trim().min(1).max(64);
 
 /** Agent 入口地址：允许域名或裸 IP（IP 由 Worker 走 TCP socket，域名走 fetch），不允许凭据/路径/查询串 */
 const endpointUrlSchema = z
@@ -241,6 +245,8 @@ export const createNodeRequestSchema = z.object({
   allowInsecure: z.boolean().optional(),
   /** 节点固定到期日期（YYYY-MM-DD，可选；不自动顺延） */
   expiresAt: calendarDateSchema.nullable().optional(),
+  /** 节点主机位置（可选；支持 IP 自动识别或手动填入） */
+  location: nodeLocationSchema.nullable().optional(),
   /** 绑定全局证书库记录（仅 accessMode=domain 时有效） */
   tlsCertId: z.string().trim().min(1).max(64).nullish(),
 });
@@ -269,6 +275,8 @@ export const updateNodeRequestSchema = z.object({
   token: z.string().trim().min(16).max(128).optional(),
   /** 节点固定到期日期（YYYY-MM-DD，传 null 表示清除） */
   expiresAt: calendarDateSchema.nullable().optional(),
+  /** 节点主机位置（传 null 表示清除） */
+  location: nodeLocationSchema.nullable().optional(),
   /** 绑定/更换/解绑全局证书库记录（仅 accessMode=domain 时有效；传 null 表示解绑） */
   tlsCertId: z.string().trim().min(1).max(64).nullish(),
 });
@@ -659,6 +667,7 @@ export const agentHostSchema = z
     load: z.array(z.number()).optional(),
     disk: z.record(z.string(), z.unknown()).optional(),
     mem: z.record(z.string(), z.unknown()).optional(),
+    publicIp: z.string().max(64).optional(),
   })
   .passthrough();
 export type AgentHost = z.infer<typeof agentHostSchema>;
@@ -890,6 +899,46 @@ export const overviewManagedServiceSchema = z.object({
 });
 export type OverviewManagedService = z.infer<typeof overviewManagedServiceSchema>;
 
+export const overviewInstalledServiceStateSchema = z.enum([
+  'running',
+  'failed',
+  'stopped',
+  'unknown',
+]);
+export type OverviewInstalledServiceState = z.infer<typeof overviewInstalledServiceStateSchema>;
+
+export const overviewInstalledServiceTargetSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('systemd'),
+    unit: z.string().min(1),
+    user: z.string().min(1).optional(),
+  }),
+  z.object({
+    kind: z.literal('manifest'),
+    manifestId: z.string().min(1),
+    instance: z.string().min(1),
+  }),
+  z.object({
+    kind: z.literal('adapter'),
+    app: z.string().min(1),
+  }),
+]);
+export type OverviewInstalledServiceTarget = z.infer<typeof overviewInstalledServiceTargetSchema>;
+
+export const overviewInstalledServiceSchema = z.object({
+  key: z.string().min(1),
+  name: z.string().min(1),
+  state: overviewInstalledServiceStateSchema,
+  target: overviewInstalledServiceTargetSchema,
+});
+export type OverviewInstalledService = z.infer<typeof overviewInstalledServiceSchema>;
+
+export const nodeGeoIpResponseSchema = z.object({
+  ip: z.string().min(1),
+  location: z.string().max(64).nullable(),
+});
+export type NodeGeoIpResponse = z.infer<typeof nodeGeoIpResponseSchema>;
+
 export const nodeOverviewDataSchema = z.object({
   apps: nodeAppsProjectionSchema.extend({ items: z.array(overviewAppItemSchema) }),
   peers: nodePeersProjectionSchema.extend({ items: z.array(overviewPeerItemSchema) }),
@@ -898,8 +947,10 @@ export const nodeOverviewDataSchema = z.object({
   accessCert: nodeAccessCertSchema,
   expiresAt: calendarDateSchema.nullable().optional(),
   expiresDaysLeft: z.number().int().nullable().optional(),
+  publicIp: z.string().nullable().optional(),
   host: overviewHostInfoSchema.nullable(),
   managedServices: z.array(overviewManagedServiceSchema),
+  installedServices: z.array(overviewInstalledServiceSchema).optional(),
   failedUnits: z.array(z.string()).nullable(),
 });
 export type NodeOverviewData = z.infer<typeof nodeOverviewDataSchema>;
