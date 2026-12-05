@@ -300,6 +300,48 @@ describe('node-client: 路由内 fetch→TCP 回退（T1）', () => {
     expect(tcpUrls).toHaveLength(0);
   });
 
+  it('fetch 返回 Cloudflare 522/525/530 非信封页时重签并回退 TCP；526 不回退', async () => {
+    for (const status of [522, 525, 530] as const) {
+      let fetchHeaders: Record<string, string> = {};
+      let tcpHeaders: Record<string, string> = {};
+      const client = new HttpAgentClient(
+        async (_url, init) => {
+          fetchHeaders = (init?.headers ?? {}) as Record<string, string>;
+          return new Response(`<html>error code: ${status}</html>`, {
+            status,
+            headers: { 'content-type': 'text/html' },
+          });
+        },
+        async (_url, init) => {
+          tcpHeaders = (init?.headers ?? {}) as Record<string, string>;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      );
+      const response = await client.call(node, 'tok', 'GET', '/state');
+      expect(response.via).toBe('tcp');
+      expect(response.status).toBe(200);
+      expect(tcpHeaders['x-khc-nonce']).not.toBe(fetchHeaders['x-khc-nonce']);
+      expect(tcpHeaders['x-khc-sig']).not.toBe(fetchHeaders['x-khc-sig']);
+    }
+
+    const tcpCalls: string[] = [];
+    const client526 = new HttpAgentClient(
+      async () =>
+        new Response('<html>Invalid SSL certificate (526)</html>', {
+          status: 526,
+          headers: { 'content-type': 'text/html' },
+        }),
+      async (url) => {
+        tcpCalls.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    );
+    const err526 = await client526.call(node, 'tok', 'GET', '/state').catch((e: unknown) => e);
+    expect(err526).toBeInstanceOf(HubUnreachableError);
+    expect((err526 as HubUnreachableError).routeErrors.direct).toBe('HTTP 526');
+    expect(tcpCalls).toHaveLength(0);
+  });
+
   it('方案内 fetch 与 TCP 均失败：返回 HubUnreachableError，不切换方案', async () => {
     const calls: string[] = [];
     const client = new HttpAgentClient(
@@ -389,6 +431,32 @@ describe('node-client: 回退的重签与预算（批次 E/N，F-M1）', () => {
     // 剩余预算 = 10000 - 已耗 ~1200，落在 (8000, 10000] 内且不叠加
     expect(tcpTimeout).toBeLessThanOrEqual(10_000);
     expect(tcpTimeout).toBeGreaterThanOrEqual(8_000);
+  });
+
+  it('总预算 8500ms 且 fetch 消耗 4500ms 超时后，TCP 回退获得 >=3500ms 剩余预算', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    let tcpTimeout = Number.NaN;
+    try {
+      const client = new HttpAgentClient(
+        async () => {
+          fakeNow += 4_500;
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+        async (_url, init) => {
+          tcpTimeout = init?.timeoutMs ?? Number.NaN;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      );
+      const response = await client.call(node, 'tok', 'GET', '/snapshot', undefined, {
+        timeoutMs: 8_500,
+      });
+      expect(response.via).toBe('tcp');
+      expect(tcpTimeout).toBeGreaterThanOrEqual(3_500);
+      expect(tcpTimeout).toBeLessThanOrEqual(4_000);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('彻底不可达进入冷却：后续调用快速失败、不再打满预算', async () => {
@@ -512,6 +580,53 @@ describe('node-client: 回退的重签与预算（批次 E/N，F-M1）', () => {
         code: 'hub_unreachable',
       });
       expect(attempts).toBe(afterRefused);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('跨境瞬态断连（Network connection lost / connection reset）仅触发 5s 短冷却', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      let transientDown = true;
+      let attempts = 0;
+      const client = new HttpAgentClient(
+        async () => {
+          attempts += 1;
+          if (transientDown) {
+            throw new TypeError('Network connection lost.');
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+        async () => {
+          attempts += 1;
+          if (transientDown) {
+            throw new Error('TCP 直连失败: connection reset by peer (ECONNRESET)');
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+        30_000,
+      );
+
+      await expect(client.call(node, 'tok', 'GET', '/snapshot')).rejects.toBeInstanceOf(
+        HubUnreachableError,
+      );
+      const afterTransient = attempts;
+
+      // 4s 内处于 5s 短冷却
+      vi.advanceTimersByTime(4_000);
+      await expect(client.call(node, 'tok', 'GET', '/snapshot')).rejects.toMatchObject({
+        code: 'hub_unreachable',
+      });
+      expect(attempts).toBe(afterTransient);
+
+      // 超过 5s（远小于 30s）即自动恢复探测
+      transientDown = false;
+      vi.advanceTimersByTime(1_100);
+      const recovered = await client.call(node, 'tok', 'GET', '/snapshot');
+      expect(recovered.status).toBe(200);
+      expect(attempts).toBeGreaterThan(afterTransient);
     } finally {
       vi.useRealTimers();
     }

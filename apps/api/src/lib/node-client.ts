@@ -232,7 +232,7 @@ export async function signAgentRequest(
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** 单条路由内 fetch 阶段的超时上限：失败后要给 TCP 回退留出剩余预算 */
-const FETCH_TIMEOUT_CAP_MS = 6_000;
+const FETCH_TIMEOUT_CAP_MS = 4_500;
 /** TCP 回退阶段的超时下限：预算耗尽时也保底给一次短探测 */
 const TCP_TIMEOUT_FLOOR_MS = 1_000;
 
@@ -262,14 +262,18 @@ function hasAgentErrorCode(parsed: unknown): boolean {
 }
 
 /**
- * fetch 命中 Cloudflare 边缘拦截（403 error 1003）时值得改走 TCP 重试同一路由。
- * 但 Agent 自身的 403（鉴权失败 / nonce 重放）也是 403：它是合法错误信封，
- * 换 TCP 重发既会掩盖真实原因，又可能对写动作重复执行。故只有"403 且响应体
- * 不是合法 Agent 错误信封"才算边缘拦截。
+ * fetch 命中 Cloudflare 边缘拦截（403 error 1003）或边缘回源失败（520–525/530）时
+ * 值得改走 TCP 重试同一路由。
+ * 但 Agent 自身的 403/5xx 错误信封（如鉴权失败、apply_failed）均携带 error.code，
+ * 换 TCP 重发既会掩盖真实原因，又可能对写动作重复执行；502/503/504 与证书无效
+ * 526 也不在回退范围内。故只有「匹配状态码且响应体不是合法 Agent 错误信封」
+ * 才走 TCP 回退。
  */
 const MAX_AGENT_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_EDGE_PROBE_BYTES = 4096;
 const HEADER_CONTROL_RE = /[\r\n\0]/;
+const TRANSIENT_CHANNEL_RE =
+  /\b(ECONNRESET|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b|network connection lost|connection reset|socket hang up|stream reset|unexpected eof|timed? ?out/i;
 
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) {
@@ -307,21 +311,23 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
 }
 
 async function isEdgeBlock(response: Response): Promise<boolean> {
-  if (response.status !== 403) return false;
+  const status = response.status;
+  if (status !== 403 && !(status >= 520 && status <= 525) && status !== 530) return false;
   try {
     const text = await readBoundedText(response.clone(), MAX_EDGE_PROBE_BYTES);
     return !hasAgentErrorCode(text ? JSON.parse(text) : null);
   } catch {
-    // 非 JSON（CF 错误页 / 空 body）按边缘拦截处理，保留原有回退行为
+    // 非 JSON（CF 错误页 / 空 body）按边缘拦截/回源故障处理，保留原有回退行为
     return true;
   }
 }
 
-/** R-3：单条路由内全部传输尝试都失败（无任何响应）时抛出，携带超时标记 */
+/** R-3：单条路由内全部传输尝试都失败（无任何响应）时抛出，携带超时与瞬态标记 */
 class RouteAttemptError extends Error {
   constructor(
     message: string,
     readonly timedOut: boolean,
+    readonly transient = false,
   ) {
     super(message);
   }
@@ -336,6 +342,13 @@ function isTimeoutError(error: unknown): boolean {
   // fetch 的 AbortSignal.timeout 超时抛 DOMException，name 为 TimeoutError
   const name = error instanceof Error ? error.name : '';
   return name === 'TimeoutError' || name === 'AbortError';
+}
+
+/** 瞬态链路断连/重置（跨境丢包常见）：只做短冷却，不长锁 30 秒。 */
+function isTransientChannelError(error: unknown): boolean {
+  if (isTimeoutError(error)) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return TRANSIENT_CHANNEL_RE.test(message);
 }
 
 /**
@@ -391,10 +404,12 @@ export class HttpAgentClient implements AgentClient {
     const via = chooseTransport(url);
     const routeErrors: string[] = [];
     let routeTimedOut = false;
+    let hasTransientFailure = false;
+    let hasHardFailure = false;
     let response: Response | null = null;
     let usedVia: 'fetch' | 'tcp' = via;
 
-    // 超时预算：单条路由总预算 = timeoutMs（默认 10s），fetch 上限 6s，
+    // 超时预算：单条路由总预算 = timeoutMs（默认 10s），fetch 上限 4.5s，
     // TCP 回退只拿剩余预算（下限 1s）——预算不叠加，整路由耗时可控。
     const budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const startedAt = Date.now();
@@ -413,8 +428,15 @@ export class HttpAgentClient implements AgentClient {
           throw new RouteAttemptError(`Agent 拒绝跟随重定向（HTTP ${fetched.status}）`, false);
         }
         if (await isEdgeBlock(fetched)) {
-          // 403 且非 Agent 信封：多为 Cloudflare 边缘拦截（error 1003 等），
-          // 不代表 Agent 本意；改走 TCP 重试同一路由（T1）。
+          // 403（error 1003）及边缘回源 520–525/530 且非 Agent 信封：
+          // 释放连接槽位后改走 TCP 重试同一路由（T1）。
+          await fetched.body?.cancel().catch(() => {});
+          if (fetched.status === 522 || fetched.status === 524) {
+            routeTimedOut = true;
+          }
+          if (fetched.status >= 520) {
+            hasTransientFailure = true;
+          }
           routeErrors.push(`fetch: HTTP ${fetched.status}`);
         } else {
           response = fetched;
@@ -423,6 +445,11 @@ export class HttpAgentClient implements AgentClient {
         if (error instanceof RouteAttemptError) throw error;
         // 弱网/连接失败：路由内回退 TCP（T1）
         routeTimedOut ||= isTimeoutError(error);
+        if (isTransientChannelError(error)) {
+          hasTransientFailure = true;
+        } else {
+          hasHardFailure = true;
+        }
         routeErrors.push(`fetch: ${describeChannelError(error)}`);
       }
       if (response === null) {
@@ -438,6 +465,11 @@ export class HttpAgentClient implements AgentClient {
           usedVia = 'tcp';
         } catch (error) {
           routeTimedOut ||= isTimeoutError(error);
+          if (isTransientChannelError(error)) {
+            hasTransientFailure = true;
+          } else {
+            hasHardFailure = true;
+          }
           routeErrors.push(`tcp: ${describeChannelError(error)}`);
         }
       }
@@ -451,11 +483,17 @@ export class HttpAgentClient implements AgentClient {
         });
       } catch (error) {
         routeTimedOut ||= isTimeoutError(error);
+        if (isTransientChannelError(error)) {
+          hasTransientFailure = true;
+        } else {
+          hasHardFailure = true;
+        }
         routeErrors.push(`tcp: ${describeChannelError(error)}`);
       }
     }
     if (response === null) {
-      throw new RouteAttemptError(routeErrors.join('；') || '路由失败', routeTimedOut);
+      const transient = routeTimedOut || (hasTransientFailure && !hasHardFailure);
+      throw new RouteAttemptError(routeErrors.join('；') || '路由失败', routeTimedOut, transient);
     }
     return { response, via: usedVia, errors: routeErrors, timedOut: routeTimedOut };
   }
@@ -504,7 +542,11 @@ export class HttpAgentClient implements AgentClient {
     } catch (error) {
       errors[target.route] = error instanceof Error ? error.message : String(error);
       const timedOut = error instanceof RouteAttemptError ? error.timedOut : false;
-      const penaltyMs = timedOut ? Math.min(this.cooldownMs, this.timeoutCooldownMs) : this.cooldownMs;
+      const shortCooldown =
+        error instanceof RouteAttemptError ? error.timedOut || error.transient : false;
+      const penaltyMs = shortCooldown
+        ? Math.min(this.cooldownMs, this.timeoutCooldownMs)
+        : this.cooldownMs;
       this.cooldown.set(node.id, Date.now() + penaltyMs);
       throw new HubUnreachableError('Hub 不可达（按选定方案接入失败）', errors, timedOut);
     }
@@ -542,7 +584,11 @@ export class HttpAgentClient implements AgentClient {
     // 交由上层（routes/apps.ts 的 5xx 分支）转成用户可读的失败原因。
     if (response.status >= 500 && !agentEnvelope) {
       errors[target.route] = `HTTP ${response.status}`;
-      this.cooldown.set(node.id, Date.now() + this.cooldownMs);
+      const penaltyMs =
+        response.status === 504
+          ? Math.min(this.cooldownMs, this.timeoutCooldownMs)
+          : this.cooldownMs;
+      this.cooldown.set(node.id, Date.now() + penaltyMs);
       throw new HubUnreachableError('Hub 不可达（按选定方案接入失败）', errors);
     }
     // 版本协商失败（Agent 要求更高的面板版本）：把信封 message 改写成可操作提示，

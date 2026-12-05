@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetRateLimitForTests } from '../src/lib/rate-limit';
-import { HubUnreachableError } from '../src/lib/node-client';
+import { HttpAgentClient, HubUnreachableError } from '../src/lib/node-client';
 import { authHeaders, createNode, loginAsAdmin, makeTestContext } from './helpers/context';
 
 beforeEach(() => resetRateLimitForTests());
@@ -295,5 +295,74 @@ describe('GET /api/v1/nodes/:id/overview', () => {
     };
     expect(bLegacy.overview.apps.total).toBe(1);
     expect(bLegacy.overview.apps.online).toBe(1);
+  });
+
+  it('节点冷却期间：GET /overview（不带 force）跳过旧冷却并清除冷却，后续 /snapshot 立即恢复', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      let shouldFail = true;
+      const client = new HttpAgentClient(
+        async (url) => {
+          if (shouldFail) throw new Error('ECONNREFUSED');
+          const path = new URL(String(url)).pathname;
+          if (path === '/snapshot') {
+            return new Response(
+              JSON.stringify({ ok: true, ts: 100, host: { hostname: 'ali', uptime: 120, load: [0.1, 0.1, 0.1] } }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ ok: true, host: { hostname: 'ali' }, adapters: [], ports: [] }),
+            { status: 200 },
+          );
+        },
+        async () => {
+          throw new Error('ECONNREFUSED');
+        },
+      );
+      const ctx = makeTestContext(undefined, client);
+      const cookie = await loginAsAdmin(ctx);
+      const { id } = await createNode(ctx, cookie);
+
+      // 1. 首次 /state 失败使节点进入 30s 冷却
+      const failedState = await ctx.app.request(
+        `/api/v1/nodes/${id}/state`,
+        { headers: authHeaders(cookie) },
+        ctx.env,
+      );
+      expect(((await failedState.json()) as { reachable: boolean }).reachable).toBe(false);
+
+      // 2. 冷却期内普通 /snapshot 被拦截
+      shouldFail = false;
+      const cooledSnap = await ctx.app.request(
+        `/api/v1/nodes/${id}/snapshot`,
+        { headers: authHeaders(cookie) },
+        ctx.env,
+      );
+      const cooledBody = (await cooledSnap.json()) as { reachable: boolean; error: string | null };
+      expect(cooledBody.reachable).toBe(false);
+      expect(cooledBody.error).toContain('冷却');
+
+      // 3. 普通 GET /overview 跳过冷却直探成功，并清除冷却
+      const overviewRes = await ctx.app.request(
+        `/api/v1/nodes/${id}/overview`,
+        { headers: authHeaders(cookie) },
+        ctx.env,
+      );
+      expect(overviewRes.status).toBe(200);
+      expect(((await overviewRes.json()) as { reachable: boolean }).reachable).toBe(true);
+
+      // 4. 越过 /snapshot 的 2s 内存去重窗口（仍在 30s 冷却窗口内）：后续不带 force 的 /snapshot 立即成功
+      fakeNow += 2_500;
+      const recoveredSnap = await ctx.app.request(
+        `/api/v1/nodes/${id}/snapshot`,
+        { headers: authHeaders(cookie) },
+        ctx.env,
+      );
+      expect(((await recoveredSnap.json()) as { reachable: boolean }).reachable).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
