@@ -474,15 +474,26 @@ export interface DerivedPublicEndpoint {
 const IPV4_LITERAL_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 const ENDPOINT_HOST_PORT_RE = /^(\[[^\]]+\]|[^:\s]+):(\d+)$/;
 
+function normalizeProbedPublicIp(probedPublicIp: string | null | undefined): string {
+  const raw = (probedPublicIp ?? '').trim().replace(/^\[|\]$/g, '');
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') return '';
+  if (!isIpv4Address(raw) && !isIpv6Address(raw)) return '';
+  return raw;
+}
+
 /**
  * 推导默认的 WireGuard 公网地址（`<host>:<listenPort>`）：
- * - 隧道接入（accessMode === 'tunnel'）不暴露公网 UDP，返回空由用户手填。
- * - 从节点接入 `endpoint` 解析主机名（仅 `accessMode === 'domain'` 且 URL 解析失败时回退 `node.domain`）。
+ * - `ip` 模式优先取 `node.endpoint` 解析出的字面量 IP，缺失时回落 `probedPublicIp`；
+ * - 其他模式（`domain` / `tunnel`）优先取实测公网 IP `probedPublicIp`（避开 Cloudflare 橙云/隧道不转发 UDP）；
+ * - 无实测公网 IP 时，`domain` 模式回退域名、`tunnel` 模式返回空由用户手填；
  * - 过滤环回地址（localhost / 127.0.0.1 / ::1）；IPv6 自动加方括号。
  */
 export function deriveDefaultPublicEndpoint(
   node: Pick<Node, 'accessMode' | 'endpoint' | 'domain'> | null | undefined,
   listenPort: number | null,
+  probedPublicIp?: string | null,
 ): DerivedPublicEndpoint {
   const empty: DerivedPublicEndpoint = { value: '', host: '', source: null };
   if (
@@ -490,8 +501,7 @@ export function deriveDefaultPublicEndpoint(
     listenPort === null ||
     !Number.isInteger(listenPort) ||
     listenPort < 1 ||
-    listenPort > 65535 ||
-    node.accessMode === 'tunnel'
+    listenPort > 65535
   ) {
     return empty;
   }
@@ -504,20 +514,50 @@ export function deriveDefaultPublicEndpoint(
       parsedHost = (node.domain ?? '').trim();
     }
   }
-  const rawHost = parsedHost.replace(/^\[|\]$/g, '');
-  if (!rawHost) return empty;
-  const lower = rawHost.toLowerCase();
+  const cleanParsedHost = parsedHost.replace(/^\[|\]$/g, '');
+  const probedIp = normalizeProbedPublicIp(probedPublicIp);
+
+  if (node.accessMode === 'ip') {
+    const rawHost = cleanParsedHost || probedIp;
+    if (!rawHost) return empty;
+    const lower = rawHost.toLowerCase();
+    if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') {
+      return empty;
+    }
+    const host = rawHost.includes(':') ? `[${rawHost}]` : rawHost;
+    const isLiteralIp = rawHost.includes(':') || IPV4_LITERAL_RE.test(rawHost);
+    return {
+      value: `${host}:${listenPort}`,
+      host,
+      source: isLiteralIp ? 'ip' : 'domain',
+    };
+  }
+
+  if (probedIp) {
+    const host = probedIp.includes(':') ? `[${probedIp}]` : probedIp;
+    return {
+      value: `${host}:${listenPort}`,
+      host,
+      source: 'ip',
+    };
+  }
+
+  if (node.accessMode === 'tunnel') {
+    return empty;
+  }
+
+  if (!cleanParsedHost) return empty;
+  const lower = cleanParsedHost.toLowerCase();
   if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1') {
     return empty;
   }
 
-  const host = rawHost.includes(':') ? `[${rawHost}]` : rawHost;
-  const isLiteralIp = rawHost.includes(':') || IPV4_LITERAL_RE.test(rawHost);
-  const source: 'ip' | 'domain' = node.accessMode === 'ip' || isLiteralIp ? 'ip' : 'domain';
+  const host = cleanParsedHost.includes(':') ? `[${cleanParsedHost}]` : cleanParsedHost;
+  const isLiteralIp = cleanParsedHost.includes(':') || IPV4_LITERAL_RE.test(cleanParsedHost);
   return {
     value: `${host}:${listenPort}`,
     host,
-    source,
+    source: isLiteralIp ? 'ip' : 'domain',
   };
 }
 

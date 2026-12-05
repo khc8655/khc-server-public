@@ -7,6 +7,7 @@ import { D1SettingsRepo } from './db/d1/settings';
 import { D1SshKeyRepo } from './db/d1/sshKeys';
 import { BuiltinAppManifestRepo } from './lib/builtin-app-manifests';
 import { D1TunnelRepo } from './db/d1/tunnels';
+import { D1BootstrapTicketRepo } from './db/d1/bootstrap';
 import { HttpAgentClient } from './lib/node-client';
 import type { FetchLike, TcpFetchLike } from './lib/node-client';
 import type { Env } from './types';
@@ -50,6 +51,7 @@ function buildRuntime(env: Env, options: WorkerRuntimeOptions): WorkerRuntime {
     sshKeys: new D1SshKeyRepo(db, env.MASTER_ENC_KEY, encOptions),
     appManifests: new BuiltinAppManifestRepo(),
     tunnels: new D1TunnelRepo(db),
+    bootstrap: new D1BootstrapTicketRepo(db, env.MASTER_ENC_KEY, encOptions),
     agent,
     geoFetch: (options.fetchImpl as typeof fetch | undefined) ?? fetch,
   });

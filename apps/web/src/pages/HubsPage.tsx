@@ -15,7 +15,7 @@ import {
 } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { action, type ActionRef } from '../registry/actions';
-import { ConfirmAction } from '../patterns';
+import { AdvancedSection, ConfirmAction } from '../patterns';
 import { paths } from '../registry/routes';
 import {
   AccessForm,
@@ -71,7 +71,6 @@ export default function HubsPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState<NodeAccessDraft>(() => initialAccessDraft());
   const [formError, setFormError] = useState<string | null>(null);
-  const [token, setToken] = useState<string | null>(null);
   const [createdName, setCreatedName] = useState('');
   const [createdEndpoint, setCreatedEndpoint] = useState('');
   const [createdNodeId, setCreatedNodeId] = useState<string | null>(null);
@@ -114,7 +113,6 @@ export default function HubsPage() {
     mutationFn: createHub,
     onSuccess: async (data) => {
       await queryClient.invalidateQueries({ queryKey: ['hubs'] });
-      setToken(data.token);
       setCreatedName(data.node.name);
       setCreatedEndpoint(data.node.endpoint);
       setCreatedNodeId(data.node.id);
@@ -167,7 +165,6 @@ export default function HubsPage() {
   const openCreate = () => {
     setDraft(initialAccessDraft());
     setFormError(null);
-    setToken(null);
     setCreatedNodeId(null);
     setCreatedEndpoint('');
     setCreatedDomain(null);
@@ -178,7 +175,6 @@ export default function HubsPage() {
 
   const closeDrawer = () => {
     setDrawerOpen(false);
-    setToken(null);
     setCreatedNodeId(null);
     setCreatedEndpoint('');
     setCreatedDomain(null);
@@ -339,12 +335,12 @@ export default function HubsPage() {
 
       <Drawer
         open={drawerOpen}
-        title={token ? zh.hubs.tokenTitle : zh.hubs.createTitle}
-        context={token ? zh.hubs.tokenContext : zh.hubs.createContext}
-        dirty={!token && accessDraftDirty(draft)}
+        title={createdNodeId ? zh.hubs.tokenTitle : zh.hubs.createTitle}
+        context={createdNodeId ? zh.hubs.tokenContext : zh.hubs.createContext}
+        dirty={!createdNodeId && accessDraftDirty(draft)}
         onClose={closeDrawer}
         footer={
-          token ? (
+          createdNodeId ? (
             <Row gap={2}>
               <Button
                 label={zh.common.finish}
@@ -372,7 +368,7 @@ export default function HubsPage() {
           )
         }
       >
-        {token && createdNodeId ? (
+        {createdNodeId ? (
           <NodeInstallPanel
             hubId={createdNodeId}
             hubName={createdName}
@@ -380,7 +376,6 @@ export default function HubsPage() {
             endpoint={createdEndpoint}
             domain={createdDomain}
             tlsCertId={createdTlsCertId}
-            token={token}
             showCreatedSummary
             showNavActions
             onGoToNode={() => {
@@ -451,7 +446,7 @@ export default function HubsPage() {
               onClick={() => {
                 if (!uninstallScript?.command) return;
                 downloadTextFile(
-                  uninstallScript.command.command,
+                  uninstallScript.command.script || uninstallScript.command.command,
                   `khc-agent-uninstall-${uninstallScript.name}.sh`,
                 );
               }}
@@ -469,11 +464,16 @@ export default function HubsPage() {
                 description={`${uninstallScript.error}。${zh.agent.uninstallScriptFailedHint}`}
               />
             ) : null}
-            {uninstallScript.command?.token ? (
-              <CodeBlock code={uninstallScript.command.token} label={zh.agent.tokenLabel} />
-            ) : null}
             {uninstallScript.command ? (
-              <CodeBlock code={uninstallScript.command.command} label={zh.agent.commandUninstall} />
+              <>
+                <CodeBlock code={uninstallScript.command.command} label={zh.agent.commandUninstall} />
+                <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                {uninstallScript.command.script ? (
+                  <AdvancedSection title={zh.agent.viewFullScript}>
+                    <CodeBlock code={uninstallScript.command.script} label={zh.agent.commandUninstall} />
+                  </AdvancedSection>
+                ) : null}
+              </>
             ) : null}
           </Stack>
         ) : null}

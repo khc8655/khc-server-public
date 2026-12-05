@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）
 
-> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：`AGENTS.md` §5
+> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：`AGENTS.md` §5
 
 影响架构、契约、数据模型、UI 规范或发版流程的决策，写一篇 ADR。ADR 不归档，被取代时只改状态并写明取代者。
 
@@ -48,3 +48,4 @@
 | 0022 | [接入 D1 Read Replication 与读己之写书签](./ADR-0022-d1-read-replication.md) | 已接受 |
 | 0023 | [应用分发 v2：声明式应用包与免发版适配](./ADR-0023-app-manifest-v2.md) | 已接受 |
 | 0024 | [SSH 密钥对托管与主机 SSH 访问策略](./ADR-0024-ssh-keypair-and-access-policy.md) | 已接受 |
+| 0025 | [短期一行引导命令票据与无明文令牌安装流程](./ADR-0025-bootstrap-script-tickets.md) | 已接受 |

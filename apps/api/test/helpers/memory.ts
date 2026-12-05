@@ -1,7 +1,10 @@
-import type { AppConfigRecord, AppConfigSummaryRow, AppSummaryRow, AuditEntry, AuditRepo, NodeRepo, NewNode, NodePatch, StoredNode, AppConfigRepo, PutAppConfigInput, RevisionRecord, NewSshKey, SshKeyRepo, NewTunnel, TunnelPatch, TunnelRecord, TunnelRepo, AppManifestRepo } from '../../src/domain/repos';
+import type { AppConfigRecord, AppConfigSummaryRow, AppSummaryRow, AuditEntry, AuditRepo, BootstrapTicketRepo, NodeRepo, NewNode, NodePatch, StoredNode, AppConfigRepo, PutAppConfigInput, RevisionRecord, NewSshKey, SshKeyRepo, NewTunnel, TunnelPatch, TunnelRecord, TunnelRepo, AppManifestRepo } from '../../src/domain/repos';
 import type { AppManifest, SshKey } from '@khc/contracts';
 import { newEpoch } from '../../src/lib/ids';
 import { summarizeAppConfig } from '../../src/lib/node-summary';
+import { MemoryBootstrapTicketRepo } from '../../src/lib/bootstrap';
+
+export { MemoryBootstrapTicketRepo };
 
 let seq = 0;
 const nextId = (prefix: string) => `${prefix}_t${(seq += 1)}`;

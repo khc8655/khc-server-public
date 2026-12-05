@@ -1457,9 +1457,11 @@ export const agentSha256Schema = z
   .transform((value) => value.toLowerCase());
 
 /** POST /api/v1/nodes/:id/agent/{install,upgrade}-command */
-/** 安装命令的可选组件（P0-1）：与 install.sh 的 --with-caddy/--tls/--tls-cn 对齐。 */
+/** 安装命令的可选组件（P0-1）：与 install.sh 的 --with-caddy/--with-wireguard/--with-socat/--tls/--tls-cn 对齐。 */
 export const agentInstallOptionsSchema = z.object({
   withCaddy: z.boolean().optional(),
+  withWireguard: z.boolean().optional(),
+  withSocat: z.boolean().optional(),
   tls: z.boolean().optional(),
   /** 自签证书 CN：域名形态，禁止空白/引号/控制字符（会拼进 shell 命令） */
   tlsCn: z
@@ -1472,13 +1474,22 @@ export const agentInstallOptionsSchema = z.object({
 });
 export type AgentInstallOptions = z.output<typeof agentInstallOptionsSchema>;
 
-export const agentCommandRequestSchema = z.object({
-  mode: agentCommandModeSchema,
-  packageUrl: agentPackageUrlSchema,
-  sha256: agentSha256Schema,
-  /** 仅安装命令使用：附加 --with-caddy/--tls/--tls-cn（默认不带，避免装进不需要的组件） */
-  installOptions: agentInstallOptionsSchema.optional(),
-});
+export const agentCommandRequestSchema = z
+  .object({
+    mode: agentCommandModeSchema,
+    packageUrl: agentPackageUrlSchema.optional(),
+    sha256: agentSha256Schema.optional(),
+    /** 仅安装命令使用：附加 --with-caddy/--with-wireguard/--with-socat/--tls/--tls-cn */
+    installOptions: agentInstallOptionsSchema.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.packageUrl && !val.sha256) {
+      ctx.addIssue({ code: 'custom', path: ['sha256'], message: '提供 packageUrl 时必须同时提供 sha256' });
+    }
+    if (val.sha256 && !val.packageUrl) {
+      ctx.addIssue({ code: 'custom', path: ['packageUrl'], message: '提供 sha256 时必须同时提供 packageUrl' });
+    }
+  });
 export type AgentCommandRequest = z.input<typeof agentCommandRequestSchema>;
 export type AgentCommandPayload = z.output<typeof agentCommandRequestSchema>;
 
@@ -1498,16 +1509,41 @@ export type AgentUninstallCommandPayload = z.output<typeof agentUninstallCommand
 /** 命名别名（同一 schema，便于调用方按 uninstall 语义导入）。 */
 export const agentCommandUninstallRequestSchema = agentUninstallCommandRequestSchema;
 
-/** 响应：{command, mode, packageUrl, sha256}；token 只在 command 里。 */
+/** 响应：{command, script?, expiresAt?, mode, packageUrl, sha256}；token 不再返回给前端。 */
 export const agentCommandResponseSchema = z.object({
   command: z.string().min(1).max(20_000),
+  /** 完整可独立执行的 bash 脚本（供下载 .sh 或高级折叠区审查）。 */
+  script: z.string().min(1).max(262_144).optional(),
+  /** 一行引导命令过期时间戳（Unix 秒）。 */
+  expiresAt: z.number().int().optional(),
   mode: agentCommandModeSchema,
   packageUrl: z.string().min(1).max(2048),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  /** 仅 install-command 返回：长期节点 token，由 UI 单独展示/复制，不写入 shell 命令。 */
+  /** 已废弃：安装脚本已直接内嵌 token，install-command 不再返回明文 token。 */
   token: z.string().min(1).max(512).optional(),
 });
 export type AgentCommandResponse = z.infer<typeof agentCommandResponseSchema>;
+
+/** POST /api/v1/bootstrap：把完整运维/组网脚本存为短期一次性/有限次引导命令。 */
+export const bootstrapCreateRequestSchema = z.object({
+  script: z.string().min(1).max(262_144),
+  kind: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9_-]{1,32}$/, '引导类型格式不合法')
+    .default('script'),
+  nodeId: z.string().min(1).max(64).optional(),
+  sudo: z.boolean().default(true),
+});
+export type BootstrapCreateRequest = z.input<typeof bootstrapCreateRequestSchema>;
+export type BootstrapCreatePayload = z.output<typeof bootstrapCreateRequestSchema>;
+
+export const bootstrapCreateResponseSchema = z.object({
+  url: z.string().url(),
+  command: z.string().min(1).max(1024),
+  expiresAt: z.number().int(),
+});
+export type BootstrapCreateResponse = z.infer<typeof bootstrapCreateResponseSchema>;
 
 /** 节点安装引导拉取控制通道 TLS 证书响应（HMAC 鉴权，no-store） */
 export const nodeBootstrapTlsResponseSchema = z.object({

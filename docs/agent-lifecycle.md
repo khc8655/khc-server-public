@@ -1,59 +1,69 @@
 # C5 Agent 生命周期（命令生成，阶段一）
 
-> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：`docs/engineering/release.md` §4、`docs/install.md`
-> 范围：Agent 安装/升级/卸载命令生命周期
+> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：`docs/engineering/release.md` §4、`docs/install.md`、`docs/engineering/adr/ADR-0025-bootstrap-script-tickets.md`
+> 范围：Agent 安装/升级/卸载一行引导生命周期
 
 ## 1. 原则
 
 - Worker **只生成命令**，不远程执行；命令由主人在目标 VM 上粘贴执行。
-- 命令包含长期节点 token；**不写日志/审计明文**。UI 只在抽屉内显示并提供复制，并提示风险。
-- 包来源由主人提供：`packageUrl`（https）+ `sha256`（64 hex）。Worker 校验格式，不下载。
-- 命令使用 `curl` 下载、`sha256sum -c` 校验、解包后执行包内 `install.sh/uninstall.sh`；不执行调用方拼接的 shell。
-- 阶段二再评估 Agent 自升级（拉取+校验+重启），不在本期。
+- 自 `0.56.0` / Agent `0.19.0` 起（ADR-0025）：所有安装/升级/卸载入口统一下发**短期一行命令**（`curl -fsSL '<panel>/api/v1/bootstrap/bt_...' | sudo bash`，`user` 模式无 `sudo`）；安装脚本直接以 `umask 077` 内嵌写入节点 token，**UI 不再回显或存放明文 token**，也不再写入历史/审计日志。
+- `install-command` 在 `system` 模式下会读取节点已有 `app_configs` 自动补全 `--with-caddy`、`--with-wireguard`、`--with-socat`，配合节点卡「重置令牌」（`POST /api/v1/nodes/:id/agent/rotate-token`）与重开抽屉即可闭环完成系统重装恢复。
+- 包来源默认读取随 Worker assets 发布的 Ed25519 签名清单（`apps/web/public/agent/release-manifest.json`），高级展开区仍支持传入受信任的 `https` `packageUrl` + `sha256`（64 hex）。
+- 下载后校验 `sha256sum -c` 并执行包内 `install.sh` / `uninstall.sh`；脚本以 `main() { ... }; main "$@"` 包裹，确保 `curl | bash` 管道先完整解析再执行，避免子进程误吞 stdin。
 
 ## 2. API
 
 ### `POST /api/v1/nodes/:id/agent/install-command`
 
 ```json
-{ "mode": "system|user", "packageUrl": "https://.../khc-agent-0.1.0.tar.gz", "sha256": "<64hex>" }
+{ "mode": "system|user", "packageUrl"?: "https://.../khc-agent-0.19.0.tar.gz", "sha256"?: "<64hex>" }
 ```
 
-返回 `{ command, mode, packageUrl, sha256 }`。
+返回 `{ command, script, expiresAt, mode, packageUrl, sha256 }`（不再返回明文 `token`）。`command` 为短期一行引导命令（TTL 2 小时，最多拉取 10 次）；`script` 供「下载 `.sh`」与高级展开查看。
 
 ### `POST /api/v1/nodes/:id/agent/upgrade-command`
-同上；命令执行 `install.sh --no-start` 后重启服务。
+同上；生成执行 `install.sh --no-start` 后重启服务的一行命令。
 
 ### `POST /api/v1/nodes/:id/agent/uninstall-command`
-`{ "packageUrl", "sha256", "purge"?: boolean }`；下载包后执行 `uninstall.sh [--purge]`。
+`{ "mode": "system|user", "packageUrl"?: "...", "sha256"?: "...", "purge"?: boolean }`；生成执行 `uninstall.sh [--purge]` 的一行命令，即使节点记录随后被删除，已有 `agent-uninstall` 票据在过期前仍可拉取。
 
-- 三个接口都要 `requireAuth`；节点不存在 404；`MASTER_ENC_KEY` 缺失 503；审计 `agent.command`（mode/type，不记 token）。
+### `POST /api/v1/nodes/:id/agent/rotate-token`
+L2 确认后轮换节点加密令牌、清理客户端缓存并吊销未消费的 `agent-install` 引导票据（保留 `agent-uninstall` 票据），随后 UI 自动重新生成安装命令。
+
+### `POST /api/v1/bootstrap` 与 `GET /api/v1/bootstrap/:ticket`
+- `POST`（需登录）将前端组装的一键脚本（如 WireGuard Peer 安装/卸载/迁移或 Peer 运维一键接入）AES-256-GCM 加密写入 D1（超 48 KB 自动分片）并返回一行 `curl | (sudo )bash`；
+- `GET`（无需 Cookie，按 IP 限流、`Cache-Control: no-store`）核对有效期与剩余次数后返回 `text/x-shellscript`，审计仅记录 `ticketId`/`kind`/`usedCount`。
+
+- `install/upgrade/uninstall/rotate-token` 都要 `requireAuth`；节点不存在 404；`MASTER_ENC_KEY` 缺失 503；审计不记 token 与脚本正文。
 - `packageUrl` 必须 https、无空白/控制字符、≤2048；`sha256` 必须 64 hex；`mode` 枚举。
 
-## 3. 命令模板（系统模式示例）
+## 3. 命令模板（系统模式内联脚本示例）
 
 ```bash
+#!/usr/bin/env bash
+main() {
 set -euo pipefail
+unset HISTFILE
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 curl -fsSL '<packageUrl>' -o "$tmp/agent.tgz"
 printf '%s  %s\n' '<sha256>' "$tmp/agent.tgz" | sha256sum -c -
 tar -xzf "$tmp/agent.tgz" -C "$tmp"
-install -d -m 0750 /etc/khc-agent
-printf '%s\n' '<nodeToken>' | install -m 0600 /dev/stdin /etc/khc-agent/token
+sudo install -d -m 0750 /etc/khc-agent
+(umask 077 && printf '%s\n' '<nodeToken>' > "$tmp/token" && sudo install -m 0600 "$tmp/token" /etc/khc-agent/token && rm -f "$tmp/token")
 cd "$tmp"/khc-agent-*
-sudo ./install.sh --system --host 0.0.0.0 --port 8880
+sudo ./install.sh --system --check --host 0.0.0.0 --port 8880 --node-id '<nodeId>'
+}
+main "$@"
 ```
 
 - user 模式 token 路径 `~/.config/khc-agent/token`，不 sudo。
 - upgrade：`sudo ./install.sh --system --no-start ...` 后 `sudo systemctl restart khc-agent`（user 模式 `systemctl --user`）。
 - uninstall：解包后 `sudo ./uninstall.sh [--purge]`。
 
-## 4. UI（变更单 #013）
+## 4. UI
 
-节点设置新增「Agent」卡片：版本/运行模式/最后在线（来自 `/state.agent` + node），按钮「安装/升级/卸载」→ 抽屉：
-- 选择 system/user、粘贴 packageUrl + sha256、可选 purge；
-- 生成命令 → CodeBlock + 复制；提示 token 是长期密钥、不要发群或截图；
-- 错误（URL/sha/模式）InlineError；手机全屏。
+- 添加节点成功页、接入方式重装面板与「设置 → Agent」卡均直接展示短期一行引导命令，附 2 小时有效期说明、`下载脚本` 按钮与可折叠「查看完整脚本内容」（高级展开区），**不再显示任何明文令牌输入框或「仅显示一次」警告**。
+- 「Agent」卡提供 L2 确认动作 **重置令牌**：轮换节点密钥并立即打开安装抽屉刷新命令。
 
 ## 5. 验收
 

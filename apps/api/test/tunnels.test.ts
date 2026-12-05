@@ -168,11 +168,14 @@ describe('全局隧道配置', () => {
       ctx.env,
     );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { command: string };
-    expect(body.command).toContain('cloudflared service install');
-    expect(body.command).toContain(TOKEN);
-    expect(body.command).toContain('--host 127.0.0.1 --port 8880');
-    expect(body.command).toContain('--insecure-http');
+    const body = (await res.json()) as { command: string; script?: string };
+    expect(body.command).toMatch(/^curl -fsSL 'http:\/\/localhost\/api\/v1\/bootstrap\/bt_[^']+' \| sudo bash$/);
+    expect(body.command).not.toContain(TOKEN);
+    const script = body.script ?? '';
+    expect(script).toContain('cloudflared service install');
+    expect(script).toContain(TOKEN);
+    expect(script).toContain('--host 127.0.0.1 --port 8880');
+    expect(script).toContain('--insecure-http');
   });
 
   it('隧道引用不存在时创建节点返回 400', async () => {

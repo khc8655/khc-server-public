@@ -1734,7 +1734,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.5.0")
+        self.assertEqual(self.adapter.version, "1.6.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -2298,6 +2298,65 @@ class AdapterOnboardTests(AdapterTestBase):
     def test_onboard_invalid_user(self) -> None:
         result = self.onboard(self.config("a"), {"peerId": "a", "user": "Root User"})
         self.assertEqual(result["error"]["code"], "E_BAD_REQUEST")
+
+    def test_onboard_with_static_script_url_is_compact_and_valid_bash(self) -> None:
+        script_bytes = self.adapter.build_script().encode("utf-8")
+        digest = hashlib.sha256(script_bytes).hexdigest()
+        url = "https://panel.example.com/agent/khc-host-1.11.0"
+        result = self.onboard(
+            self.config("a"),
+            {"peerId": "a", "scriptUrl": url, "scriptSha256": digest},
+        )
+        self.assertTrue(result["ok"], result)
+        cmd = result["installCommand"]
+        self.assertLess(len(cmd.encode("utf-8")), 3072)
+        self.assertIn(f'curl -fsSL "{url}" -o "$tmp_script"', cmd)
+        self.assertIn("sha256sum -c -", cmd)
+        self.assertIn(digest, cmd)
+        self.assertNotIn("KHC_SCRIPT", cmd)
+        body = self._inner_script(cmd)
+        self.assertNotIn("'", body)
+        for field in ("installScript", "uninstallScript"):
+            raw = result[field]
+            self.assertTrue(raw.startswith("#!/usr/bin/env bash\n"), field)
+            proc = subprocess.run(["bash", "-n"], input=raw, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_onboard_fallback_also_returns_bash_valid_scripts(self) -> None:
+        result = self.onboard(self.config("a"), {"peerId": "a"})
+        self.assertTrue(result["ok"], result)
+        for field in ("installScript", "uninstallScript"):
+            raw = result[field]
+            self.assertTrue(raw.startswith("#!/usr/bin/env bash\n"), field)
+            proc = subprocess.run(["bash", "-n"], input=raw, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_onboard_rejects_invalid_script_url_or_sha_mismatch(self) -> None:
+        digest = hashlib.sha256(self.adapter.build_script().encode("utf-8")).hexdigest()
+        bad_url = self.onboard(
+            self.config("a"),
+            {"peerId": "a", "scriptUrl": "http://evil.example.com/khc-host", "scriptSha256": digest},
+        )
+        self.assertFalse(bad_url["ok"])
+        self.assertEqual(bad_url["error"]["code"], "E_BAD_REQUEST")
+
+        bad_sha = self.onboard(
+            self.config("a"),
+            {
+                "peerId": "a",
+                "scriptUrl": "https://panel.example.com/agent/khc-host-1.11.0",
+                "scriptSha256": "0" * 64,
+            },
+        )
+        self.assertFalse(bad_sha["ok"])
+        self.assertEqual(bad_sha["error"]["code"], "E_BAD_REQUEST")
+
+        partial = self.onboard(
+            self.config("a"),
+            {"peerId": "a", "scriptUrl": "https://panel.example.com/agent/khc-host-1.11.0"},
+        )
+        self.assertFalse(partial["ok"])
+        self.assertEqual(partial["error"]["code"], "E_BAD_REQUEST")
 
     # -- 批次 S（缺陷 2）：shell 记录 / 恢复 / userdel 分支 ---------------------
 

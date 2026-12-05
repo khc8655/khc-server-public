@@ -19,6 +19,8 @@ import { diagnosticsRoutes } from './routes/diagnostics';
 import { modeRoutes } from './routes/mode';
 import { backupRoutes } from './routes/backup';
 import { agentLifecycleRoutes, nodeBootstrapRoutes } from './routes/agent_lifecycle';
+import { bootstrapAuthRoutes, bootstrapPublicRoutes } from './routes/bootstrap';
+import { bootstrapRepoFor } from './lib/bootstrap';
 import { cfDnsRoutes } from './routes/cfDns';
 import { sshKeyRoutes } from './routes/sshKeys';
 import { appManifestRoutes } from './routes/appManifests';
@@ -67,6 +69,8 @@ const PUBLIC_API_PATHS = new Set([
 
 /** 节点安装引导拉取控制通道证书：自带节点 HMAC-SHA256 鉴权，不走管理员会话 cookie */
 const BOOTSTRAP_TLS_PATH_RE = /^\/api\/v1\/nodes\/[^/]+\/bootstrap\/tls$/;
+/** 短期一键引导脚本拉取：256-bit 随机票据鉴权，自带 IP 限流与次数/TTL 上限 */
+const BOOTSTRAP_SCRIPT_PATH_RE = /^\/api\/v1\/bootstrap\/bt_[A-Za-z0-9_-]{20,80}$/;
 
 /** 面板对外入口白名单（跨第三方边缘回源 CSRF Origin 校验，仅 Worker 使用）：LIVE_ORIGINS 逗号分隔；未配置时为空。 */
 function allowedOriginSet(raw: string | undefined): Set<string> {
@@ -84,6 +88,7 @@ function allowedOriginSet(raw: string | undefined): Set<string> {
 }
 
 export function createApp(deps: AppDeps): Hono<AppBindings> {
+  const sharedDeps: AppDeps = deps.bootstrap ? deps : { ...deps, bootstrap: bootstrapRepoFor(deps) };
   const app = new Hono<AppBindings>();
 
   // ---- 所有 /api/* 响应默认禁止缓存与 MIME 嗅探 ----
@@ -124,9 +129,10 @@ export function createApp(deps: AppDeps): Hono<AppBindings> {
   // 各路由内部既有的 requireAuth 保留（纵深防御）；新增路由天然受保护。
   app.use('/api/v1/*', async (c, next) => {
     // 注入 settings 仓库：会话版本校验与 TOTP 读写复用同一仓库（登录白名单路径也需可用）
-    c.set('settings', deps.settings);
+    c.set('settings', sharedDeps.settings);
     if (PUBLIC_API_PATHS.has(c.req.path)) return next();
     if (c.req.method === 'GET' && BOOTSTRAP_TLS_PATH_RE.test(c.req.path)) return next();
+    if (c.req.method === 'GET' && BOOTSTRAP_SCRIPT_PATH_RE.test(c.req.path)) return next();
     return requireAuth(c, next);
   });
 
@@ -171,20 +177,22 @@ export function createApp(deps: AppDeps): Hono<AppBindings> {
 
   // ---- 业务路由 ----
   app.route('/api/v1', authRoutes());
-  app.route('/api/v1', nodeBootstrapRoutes(deps));
-  app.route('/api/v1', nodeRoutes(deps));
-  app.route('/api/v1', appRoutes(deps));
-  app.route('/api/v1', certificateRoutes(deps));
-  app.route('/api/v1', settingsRoutes(deps));
-  app.route('/api/v1', sshKeyRoutes(deps));
-  app.route('/api/v1', appManifestRoutes(deps));
-  app.route('/api/v1', tunnelRoutes(deps));
-  app.route('/api/v1', snapshotRoutes(deps));
-  app.route('/api/v1', cfDnsRoutes(deps));
-  app.route('/api/v1', backupRoutes(deps));
-  app.route('/api/v1', diagnosticsRoutes(deps));
-  app.route('/api/v1', modeRoutes(deps));
-  app.route('/api/v1', agentLifecycleRoutes(deps));
+  app.route('/api/v1', bootstrapPublicRoutes(sharedDeps));
+  app.route('/api/v1', nodeBootstrapRoutes(sharedDeps));
+  app.route('/api/v1', bootstrapAuthRoutes(sharedDeps));
+  app.route('/api/v1', nodeRoutes(sharedDeps));
+  app.route('/api/v1', appRoutes(sharedDeps));
+  app.route('/api/v1', certificateRoutes(sharedDeps));
+  app.route('/api/v1', settingsRoutes(sharedDeps));
+  app.route('/api/v1', sshKeyRoutes(sharedDeps));
+  app.route('/api/v1', appManifestRoutes(sharedDeps));
+  app.route('/api/v1', tunnelRoutes(sharedDeps));
+  app.route('/api/v1', snapshotRoutes(sharedDeps));
+  app.route('/api/v1', cfDnsRoutes(sharedDeps));
+  app.route('/api/v1', backupRoutes(sharedDeps));
+  app.route('/api/v1', diagnosticsRoutes(sharedDeps));
+  app.route('/api/v1', modeRoutes(sharedDeps));
+  app.route('/api/v1', agentLifecycleRoutes(sharedDeps));
 
   // ---- 未实现的 API 统一 404（避免落到 SPA fallback）----
   app.all('/api/*', (c) =>

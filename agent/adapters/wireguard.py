@@ -36,7 +36,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from khc import Adapter, Ctx, File, Unit, action_params
-from khc.adapters import validate_config
+from khc.adapters import unit_journal_tail, validate_config
 from khc.pkg import ensure_packages
 from khc.util import (
     CommandFailed,
@@ -1077,9 +1077,32 @@ def _tools_installed(ctx: Ctx) -> bool:
     return ctx.run(["wg", "--version"], check=False).rc == 0
 
 
+def _iptables_present(ctx: Ctx) -> bool:
+    """检查 iptables 是否可用（wg-quick PostUp/PostDown 默认规则链依赖它）。"""
+
+    if shutil.which("iptables") is not None:
+        return True
+    return ctx.run(["iptables", "--version"], check=False).rc == 0
+
+
+def _config_needs_iptables(config: Mapping[str, Any]) -> bool:
+    """有效 PostUp/PostDown 若使用默认/策略规则或显式包含 iptables，则需要系统装有 iptables。"""
+
+    if not bool(config.get("enabled", True)):
+        return False
+    interface = config.get("interface")
+    if not isinstance(interface, Mapping):
+        return True
+    provided_up = _text(interface.get("postUp"))
+    provided_down = _text(interface.get("postDown"))
+    if not provided_up:
+        return True
+    return "iptables" in provided_up or "iptables" in provided_down
+
+
 class WireGuard(Adapter):
     name = APP_NAME
-    version = "1.0.0"
+    version = "1.1.0"
     api = 1
     requires_root = True
     description = "WireGuard 组网（接口 + peers + 无损换钥，支持 enabled 双模式）"
@@ -1633,6 +1656,24 @@ class WireGuard(Adapter):
             return []
         return [{"proto": "udp", "port": int(port), "release": True}]
 
+    def before_apply(
+        self,
+        ctx: Ctx,
+        config: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        """apply 前自愈缺失的运行时依赖（仅 system 模式：wireguard-tools 与 PostUp 所需 iptables）。"""
+
+        merged, errors = validate_config(self.schema, dict(config or {}) if isinstance(config, Mapping) else {})
+        if errors or not bool(merged.get("enabled", True)) or not ctx.paths.is_system:
+            return
+        needed: list[str] = []
+        if not _tools_installed(ctx):
+            needed.append("wireguard-tools")
+        if _config_needs_iptables(merged) and not _iptables_present(ctx):
+            needed.append("iptables")
+        if needed:
+            ensure_packages(ctx, needed)
+
     def render(self, ctx: Ctx, config: Mapping[str, Any]) -> list[File | Unit]:
         merged, errors = validate_config(self.schema, dict(config or {}) if isinstance(config, Mapping) else {})
         if errors:
@@ -1808,15 +1849,20 @@ class WireGuard(Adapter):
         self._verify_running(ctx, name, unit, interface, peers)
 
     def _start_unit_with_hint(self, ctx: Ctx, unit: str) -> None:
-        """尝试启动 wg unit；失败转为带"下一步做什么"提示的 wg_verify_failed。"""
+        """尝试启动 wg unit；失败转为带"下一步做什么"与 journalctl 摘要的 wg_verify_failed。"""
         try:
             ctx.unit_start(unit)
         except CommandFailed as exc:
+            journal_tail = unit_journal_tail(ctx, unit)
+            suffix = f"（{journal_tail}）" if journal_tail else ""
+            details = {"unit": unit, "stage": "unit_start"}
+            if journal_tail:
+                details["journal"] = journal_tail
             raise CommandFailed(
-                f"WireGuard 配置已写入，但 {unit} 启动失败：{exc.message}。"
+                f"WireGuard 配置已写入，但 {unit} 启动失败：{exc.message}{suffix}。"
                 f"请在主机查看 journalctl -u {unit} -n 50 定位原因后重试。",
                 code="wg_verify_failed",
-                details={"unit": unit, "stage": "unit_start"},
+                details=details,
             ) from exc
 
     def _verify_running(
@@ -2523,22 +2569,33 @@ class WireGuard(Adapter):
     def install(self, ctx: Ctx, config: Mapping[str, Any]) -> dict[str, Any]:
         wg = ctx.run(["wg", "--version"], check=False)
         wg_quick_path = which_wg_quick()
-        if (wg.rc != 0 or wg_quick_path is None) and ctx.paths.is_system:
-            # P1：受控装包（白名单 wireguard-tools；自动识别包管理器）。
-            ensure_packages(ctx, ["wireguard-tools"])
+        merged, _ = validate_config(self.schema, dict(config or {}) if isinstance(config, Mapping) else {})
+        need_iptables = _config_needs_iptables(merged)
+        iptables_ok = (not need_iptables) or _iptables_present(ctx)
+        need_pkgs: list[str] = []
+        if wg.rc != 0 or wg_quick_path is None:
+            need_pkgs.append("wireguard-tools")
+        if need_iptables and not iptables_ok:
+            need_pkgs.append("iptables")
+        if need_pkgs and ctx.paths.is_system:
+            # P1：受控装包（白名单 wireguard-tools / iptables；自动识别包管理器）。
+            ensure_packages(ctx, need_pkgs)
             wg = ctx.run(["wg", "--version"], check=False)
             wg_quick_path = which_wg_quick()
+            iptables_ok = (not need_iptables) or _iptables_present(ctx)
         missing = []
         if wg.rc != 0:
             missing.append("wg")
         if wg_quick_path is None:
             missing.append("wg-quick")
+        if need_iptables and not iptables_ok:
+            missing.append("iptables")
         if missing:
             raise CommandFailed(
-                "未检测到 WireGuard 工具链（缺："
+                "未检测到 WireGuard 运行依赖（缺："
                 + "、".join(missing)
-                + "）。请先安装 wireguard-tools"
-                "（Debian/Ubuntu：apt-get install -y wireguard-tools）后重试",
+                + "）。请先安装 wireguard-tools / iptables"
+                "（Debian/Ubuntu：apt-get install -y wireguard-tools iptables）后重试",
                 details={
                     "missing": missing,
                     "wgRc": wg.rc,

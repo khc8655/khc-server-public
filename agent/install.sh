@@ -82,10 +82,10 @@ usage() {
 EOF
 }
 
-# 系统包白名单（用户拍板：仅这三个，不接受任意包名）
+# 系统包白名单（用户拍板：仅这四类，不接受任意包名）
 pkg_allowed() {
   case "$1" in
-    wireguard-tools|caddy|socat) return 0 ;;
+    wireguard-tools|caddy|socat|iptables) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -101,13 +101,13 @@ while [ $# -gt 0 ]; do
     --port) PORT="${2:?--port 需要一个参数}"; shift ;;
     --port=*) PORT="${1#*=}" ;;
     --with-caddy) WITH_PKGS="$WITH_PKGS caddy" ;;
-    --with-wireguard) WITH_PKGS="$WITH_PKGS wireguard-tools" ;;
+    --with-wireguard) WITH_PKGS="$WITH_PKGS wireguard-tools iptables" ;;
     --with-socat) WITH_PKGS="$WITH_PKGS socat" ;;
     --with) pkg="${2:?--with 需要一个包名参数}"
-      pkg_allowed "$pkg" || fail "--with 仅接受白名单包（wireguard-tools/caddy/socat），收到: $pkg"
+      pkg_allowed "$pkg" || fail "--with 仅接受白名单包（wireguard-tools/caddy/socat/iptables），收到: $pkg"
       WITH_PKGS="$WITH_PKGS $pkg"; shift ;;
     --with=*) pkg="${1#*=}"
-      pkg_allowed "$pkg" || fail "--with 仅接受白名单包（wireguard-tools/caddy/socat），收到: $pkg"
+      pkg_allowed "$pkg" || fail "--with 仅接受白名单包（wireguard-tools/caddy/socat/iptables），收到: $pkg"
       WITH_PKGS="$WITH_PKGS $pkg" ;;
     --tls-self-signed) TLS=1 ;;
     --tls) TLS=1; log "WARN: --tls 已弃用，请改用 --tls-self-signed（自签证书控制面不接受，生产请用 --tls-cert/--tls-key）" ;;
@@ -283,6 +283,7 @@ run_preflight() {
         wireguard-tools) with_bin="wg" ;;
         caddy) with_bin="caddy" ;;
         socat) with_bin="socat" ;;
+        iptables) with_bin="iptables" ;;
       esac
       if command -v "$with_bin" >/dev/null 2>&1; then
         ck_pass "代装包已安装，将跳过: ${item}（$with_bin 可用）"
@@ -813,6 +814,7 @@ install_system_packages() {
       wireguard-tools) bin="wg" ;;
       caddy) bin="caddy" ;;
       socat) bin="socat" ;;
+      iptables) bin="iptables" ;;
     esac
     if command -v "$bin" >/dev/null 2>&1; then
       log "系统包 $pkg 已安装（$bin 可用），跳过（幂等）"

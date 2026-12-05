@@ -119,7 +119,7 @@ class PkgTests(unittest.TestCase):
         self.assertEqual(runner.systemd_calls(), [])
 
     def test_allowed_packages_are_fixed(self):
-        self.assertEqual(ALLOWED_PACKAGES, ("caddy", "wireguard-tools", "socat", "nftables"))
+        self.assertEqual(ALLOWED_PACKAGES, ("caddy", "wireguard-tools", "socat", "nftables", "iptables"))
 
     def test_installs_with_detected_manager(self):
         runner = PkgRunner(manager="dnf")
@@ -240,7 +240,7 @@ class PkgTests(unittest.TestCase):
         self.assertEqual(installs[0][-1], "socat")
 
     def test_already_installed_skips_systemd_run_and_network(self):
-        runner = PkgRunner(present={"caddy", "wg", "wg-quick", "socat", "nft"})
+        runner = PkgRunner(present={"caddy", "wg", "wg-quick", "socat", "nft", "iptables"})
         with mock.patch("khc.pkg.shutil.which", return_value=None):
             ctx = ctx_with(runner)
             result = ensure_packages(ctx, list(ALLOWED_PACKAGES))
@@ -259,6 +259,17 @@ class PkgTests(unittest.TestCase):
         installs = [call for call in runner.systemd_calls() if unwrap(call)[:2] == ["apt-get", "install"]]
         self.assertEqual(len(installs), 1)
         self.assertEqual(installs[0][-1], "nftables")
+
+    def test_iptables_installs_outside_sandbox_and_checks_binary(self):
+        runner = PkgRunner(present=set())
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            result = ensure_packages(ctx, ["iptables"])
+        self.assertEqual(result, {"iptables": "apt-get"})
+        self.assertEqual(runner.installs, ["iptables"])
+        installs = [call for call in runner.systemd_calls() if unwrap(call)[:2] == ["apt-get", "install"]]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(installs[0][-1], "iptables")
 
     def test_failed_install_raises_pkg_install_failed_and_rolls_back(self):
         runner = PkgRunner(fail_install=True, install_stderr="boom")

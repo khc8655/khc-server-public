@@ -6,6 +6,7 @@ import {
   MemoryAppConfigRepo,
   MemoryAppManifestRepo,
   MemoryAuditRepo,
+  MemoryBootstrapTicketRepo,
   MemoryCertificateRepo,
   MemoryNodeRepo,
   MemorySettingsRepo,
@@ -63,6 +64,7 @@ export interface TestContext {
   sshKeys: MemorySshKeyRepo;
   appManifests: MemoryAppManifestRepo;
   tunnels: MemoryTunnelRepo;
+  bootstrap: MemoryBootstrapTicketRepo;
   /** 默认的可编程假 Agent（现有测试通过 .handler / .requests 驱动） */
   agent: FakeAgentClient;
   /** 实际注入 createApp 的客户端；注入真实 HttpAgentClient 时与 agent 不同 */
@@ -82,6 +84,7 @@ export function makeTestContext(
   const sshKeys = new MemorySshKeyRepo();
   const appManifests = new MemoryAppManifestRepo();
   const tunnels = new MemoryTunnelRepo();
+  const bootstrap = new MemoryBootstrapTicketRepo();
   const agent = new FakeAgentClient();
   const agentClient = agentOverride ?? agent;
   const app = createApp({
@@ -93,6 +96,7 @@ export function makeTestContext(
     sshKeys,
     appManifests,
     tunnels,
+    bootstrap,
     agent: agentClient,
     cfFetch,
     geoFetch,
@@ -105,7 +109,7 @@ export function makeTestContext(
     // 默认没有随部署发布的签名清单（404），走 secret 兜底；测试可按需替换。
     ASSETS: { fetch: async () => new Response('not found', { status: 404 }) },
   } as unknown as Env;
-  return { app, env, nodes, apps, audit, certs, settings, sshKeys, appManifests, tunnels, agent, agentClient };
+  return { app, env, nodes, apps, audit, certs, settings, sshKeys, appManifests, tunnels, bootstrap, agent, agentClient };
 }
 
 /** 登录并返回 Cookie 头（含 name=value） */

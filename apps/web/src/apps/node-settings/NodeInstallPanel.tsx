@@ -28,11 +28,11 @@ import {
   InlineError,
   KeyValue,
   Row,
-  SecretField,
   Segmented,
   Skeleton,
   Stack,
   TextInput,
+  downloadTextFile,
 } from '../../ui';
 import { zh } from '../../i18n/zh';
 
@@ -48,8 +48,6 @@ export interface NodeInstallPanelProps {
   endpoint?: string | null;
   domain?: string | null;
   tlsCertId?: string | null;
-  /** 仅创建节点成功抽屉传入一次性 token */
-  token?: string | null;
   /** 抽屉顶部的上下文说明横幅 */
   notice?: { tone: 'info' | 'warn'; title: string; description?: string } | null;
   /** 节点离线提示（例如从 AgentCard 打开且节点离线） */
@@ -70,7 +68,6 @@ export function NodeInstallPanel({
   endpoint,
   domain,
   tlsCertId,
-  token,
   notice,
   offline = false,
   showCreatedSummary = false,
@@ -238,8 +235,6 @@ export function NodeInstallPanel({
     }
   };
 
-  const displayToken = token || command?.token || null;
-
   return (
     <Stack gap={4}>
       {notice ? (
@@ -256,14 +251,7 @@ export function NodeInstallPanel({
         <Banner tone="info" title={zh.agent.installationHint} />
       ) : null}
 
-      {displayToken ? (
-        <>
-          <Banner tone="warn" title={zh.hubs.tokenWarning} />
-          <SecretField kind="once" text={displayToken} />
-        </>
-      ) : (
-        <Banner tone="warn" title={zh.agent.tokenWarning} />
-      )}
+      <Banner tone="warn" title={zh.agent.tokenWarning} />
 
       {showCreatedSummary ? (
         <KeyValue
@@ -335,11 +323,32 @@ export function NodeInstallPanel({
         />
 
         {generating ? <Skeleton height={80} /> : null}
-        {!generating && command ? <CodeBlock code={command.command} label={zh.agent.command} /> : null}
+        {!generating && command ? (
+          <Stack gap={2}>
+            <CodeBlock code={command.command} label={zh.agent.command} />
+            <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+            <Row gap={2}>
+              <Button
+                label={zh.agent.downloadScript}
+                icon="download"
+                size="sm"
+                onClick={() =>
+                  downloadTextFile(
+                    command.script || command.command,
+                    `khc-agent-install-${hubName}.sh`,
+                  )
+                }
+              />
+            </Row>
+          </Stack>
+        ) : null}
         {!generating && !command && installError ? <InlineError message={installError} /> : null}
 
         <AdvancedSection title="高级">
           <Stack gap={3}>
+            {command?.script ? (
+              <CodeBlock code={command.script} label={zh.agent.viewFullScript} />
+            ) : null}
             <Field
               id="agent-package-url"
               label={zh.agent.packageUrl}

@@ -221,6 +221,8 @@ export interface HostOpsKeysList {
 export interface HostOpsOnboard {
   installCommand: string;
   uninstallCommand: string;
+  installScript?: string;
+  uninstallScript?: string;
   publicKey: string;
   fingerprint?: string;
   hubWgIp: string;
@@ -673,7 +675,14 @@ export async function installHostOpsNftables(
 
 export async function onboardHostOps(
   hubId: string,
-  params: { peerId?: string; host: string; port?: number; user?: string },
+  params: {
+    peerId?: string;
+    host: string;
+    port?: number;
+    user?: string;
+    scriptUrl?: string;
+    scriptSha256?: string;
+  },
 ): Promise<HostOpsResult<HostOpsOnboard>> {
   return hostOpsAction<HostOpsOnboard>(hubId, 'onboard', params);
 }
@@ -1301,10 +1310,14 @@ export function normalizeOnboard(data: unknown): HostOpsOnboard | null {
   const installCommand =
     asString(record.installCommand) || asString(record.install);
   if (!installCommand) return null;
+  const installScript = asString(record.installScript);
+  const uninstallScript = asString(record.uninstallScript);
   return {
     installCommand,
     uninstallCommand:
       asString(record.uninstallCommand) || asString(record.uninstall),
+    ...(installScript ? { installScript } : {}),
+    ...(uninstallScript ? { uninstallScript } : {}),
     publicKey: asString(record.publicKey),
     fingerprint: asString(record.fingerprint),
     hubWgIp: asString(record.hubWgIp),
@@ -1425,6 +1438,67 @@ export async function fetchKhcHostSignature(
       version: asString(payload.version),
     },
     signature,
+  };
+}
+
+/**
+ * 解析并核对面板托管的静态 `/agent/khc-host-<ver>` 脚本地址与 sha256：
+ * 本地 dev 未生成静态资产或遇到 SPA fallback（text/html）时返回 null（fail-open 回退内联脚本）。
+ */
+export async function resolvePublishedKhcHostAsset(
+  expectedVersion?: string | null,
+): Promise<{ scriptUrl: string; scriptSha256: string } | null> {
+  if (typeof window === 'undefined' || !window.location?.origin) return null;
+  let sigRes: Response;
+  try {
+    sigRes = await fetch('/agent/khc-host-signatures.json', {
+      cache: 'no-store',
+      headers: { accept: 'application/json' },
+    });
+  } catch {
+    return null;
+  }
+  if (!sigRes.ok) return null;
+  const sigType = sigRes.headers.get('content-type') ?? '';
+  if (sigType.includes('text/html')) return null;
+
+  let bundleParsed: unknown;
+  try {
+    bundleParsed = await sigRes.json();
+  } catch {
+    return null;
+  }
+  const signatures = asRecord(asRecord(bundleParsed).signatures);
+  const versions = Object.keys(signatures);
+  if (versions.length === 0) return null;
+  const preferred = expectedVersion?.trim();
+  const targetVer =
+    preferred && preferred in signatures
+      ? preferred
+      : versions.sort((a, b) => compareVersions(b, a))[0]!;
+  const entry = asRecord(signatures[targetVer]);
+  const payload = asRecord(entry.payload);
+  const sha = asString(payload.sha256).trim().toLowerCase();
+  if (
+    asString(payload.kind) !== 'khc-host-script-v1' ||
+    asString(payload.version) !== targetVer ||
+    !/^[0-9a-f]{64}$/.test(sha)
+  ) {
+    return null;
+  }
+
+  const assetPath = `/agent/khc-host-${encodeURIComponent(targetVer)}`;
+  try {
+    const headRes = await fetch(assetPath, { method: 'HEAD', cache: 'no-store' });
+    const headType = headRes.headers.get('content-type') ?? '';
+    if (!headRes.ok || headType.includes('text/html')) return null;
+  } catch {
+    return null;
+  }
+
+  return {
+    scriptUrl: `${window.location.origin}${assetPath}`,
+    scriptSha256: sha,
   };
 }
 

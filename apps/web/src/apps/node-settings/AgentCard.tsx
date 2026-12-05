@@ -9,12 +9,13 @@ import {
   writeAgentDispatch,
   type AgentDispatch,
 } from './agentDispatch';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import {
   agentReleasesQueryOptions,
   latestNewerAgentRelease,
   rollbackTarget,
+  rotateNodeToken,
   upgradeAgentRemote,
 } from '../../data/agent';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
@@ -56,6 +57,7 @@ export function AgentCard({
   initialDrawerKind?: 'install' | 'uninstall' | null;
 }) {
   const { stateQuery, runtimePending, runtimeError, refreshRuntime } = useHubChannelsContext();
+  const queryClient = useQueryClient();
   const releasesQuery = useQuery(agentReleasesQueryOptions());
   const toast = useToast();
   const [drawerKind, setDrawerKind] = useState<'install' | 'uninstall' | null>(initialDrawerKind);
@@ -65,6 +67,7 @@ export function AgentCard({
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeConfirm, setUpgradeConfirm] = useState(false);
   const [rollbackConfirm, setRollbackConfirm] = useState(false);
+  const [rotateConfirm, setRotateConfirm] = useState(false);
   // 已下发的升级/回滚（#10）：按 hubId 存 sessionStorage，切页回来仍保持节流与提示。
   const [dispatched, setDispatchedState] = useState<AgentDispatch | null>(() => readAgentDispatch(hubId));
   const [now, setNow] = useState(() => Date.now());
@@ -150,6 +153,28 @@ export function AgentCard({
     setNow(Date.now());
     setDispatched({ kind: 'rollback', target: previous.version, at: Date.now() });
     toast.show({ message: zh.agent.rollbackDispatched });
+  };
+
+  const confirmRotateToken = async () => {
+    try {
+      await rotateNodeToken(hubId);
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : zh.agent.rotateTokenFailed;
+      setUpgradeError(message);
+      throw error;
+    }
+    setUpgradeError(null);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['hubs'] }),
+      refreshRuntime({ force: true }),
+    ]);
+    toast.show({ message: zh.agent.rotateTokenSuccess });
+    setDrawerKind('install');
   };
 
   const commandButtons: { kind: 'install' | 'uninstall'; ref: ActionRef }[] = [
@@ -298,6 +323,15 @@ export function AgentCard({
                 }}
               />
             ) : null}
+            <Button
+              label={actionLabel(action('agent.rotateToken'))}
+              icon="refresh"
+              size="sm"
+              onClick={() => {
+                setUpgradeError(null);
+                setRotateConfirm(true);
+              }}
+            />
           </Row>
         </Stack>
       </Card>
@@ -404,6 +438,25 @@ export function AgentCard({
               // 失败信息由页面级 Banner（upgradeError）展示，确认框直接关闭。
             } finally {
               setRollbackConfirm(false);
+            }
+          }}
+        />
+      ) : null}
+      {rotateConfirm ? (
+        <ConfirmAction
+          open
+          action={action('agent.rotateToken')}
+          title={zh.agent.rotateTokenTitle}
+          body={zh.agent.rotateTokenBody}
+          confirmLabel={zh.agent.rotateTokenConfirm}
+          onCancel={() => setRotateConfirm(false)}
+          onConfirm={async () => {
+            try {
+              await confirmRotateToken();
+            } catch {
+              // 失败信息由页面级 Banner（upgradeError）展示，确认框直接关闭。
+            } finally {
+              setRotateConfirm(false);
             }
           }}
         />

@@ -9,7 +9,8 @@
  *   node scripts/sign-khc-host.mjs \
  *     --key <ed25519-private.pem> \
  *     [--previous apps/web/public/agent/khc-host-signatures.prev.json] \
- *     [--out apps/web/public/agent/khc-host-signatures.json]
+ *     [--out apps/web/public/agent/khc-host-signatures.json] \
+ *     [--script-dir apps/web/public/agent]
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -83,17 +84,18 @@ function isMain() {
 if (isMain()) {
   const keyPath = arg('key');
   const previousPath = arg('previous');
+  const scriptDir = arg('script-dir');
   const outPath = path.resolve(
     ROOT,
     arg('out', 'apps/web/public/agent/khc-host-signatures.json'),
   );
   if (!keyPath) {
     console.error(
-      '用法: node scripts/sign-khc-host.mjs --key <pem> [--previous <json>] [--out apps/web/public/agent/khc-host-signatures.json]',
+      '用法: node scripts/sign-khc-host.mjs --key <pem> [--previous <json>] [--out apps/web/public/agent/khc-host-signatures.json] [--script-dir <dir>]',
     );
     process.exit(2);
   }
-  const { version, sha256: scriptSha256 } = readRepoKhcHostScript();
+  const { version, script, sha256: scriptSha256 } = readRepoKhcHostScript();
   const privateKeyPem = fs.readFileSync(keyPath, 'utf8');
   let previousBundle = null;
   if (previousPath && fs.existsSync(previousPath)) {
@@ -111,6 +113,14 @@ if (isMain()) {
   });
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${JSON.stringify(bundle, null, 2)}\n`, { mode: 0o644 });
+  if (scriptDir) {
+    const absScriptDir = path.resolve(ROOT, scriptDir);
+    fs.mkdirSync(absScriptDir, { recursive: true });
+    fs.writeFileSync(path.join(absScriptDir, `khc-host-${version}`), script, {
+      encoding: 'utf8',
+      mode: 0o644,
+    });
+  }
   console.log(
     `khc-host-signatures: ${outPath}（${Object.keys(bundle.signatures).length} 个版本：${Object.keys(bundle.signatures).join(', ')}）`,
   );

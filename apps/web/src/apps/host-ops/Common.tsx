@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Banner, Button, CodeBlock, Stack, type TableEmpty } from '../../ui';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Banner, Button, CodeBlock, Row, Stack, type TableEmpty } from '../../ui';
 import { ConfirmAction, InlineConfirm } from '../../patterns';
 import { actionMeta, type ActionRef } from '../../registry/actions';
 import { zh, fmt } from '../../i18n/zh';
@@ -34,12 +34,14 @@ export function HostOpsErrorBanner({
   error,
   onRetry,
   retryLabel,
+  extraAction,
   title,
   description,
 }: {
   error: HostOpsError;
   onRetry?: () => void;
   retryLabel?: string;
+  extraAction?: ReactNode;
   /** 场景化标题（例如 fw.confirm 的 E_CONFLICT = 确认已超时）；不传则按错误码映射。 */
   title?: string;
   description?: string;
@@ -70,8 +72,13 @@ export function HostOpsErrorBanner({
         }
       />
       {open ? <CodeBlock code={details} label={zh.hostOps.detailsShow} /> : null}
-      {onRetry ? (
-        <Button label={retryLabel ?? zh.common.retry} size="sm" onClick={onRetry} />
+      {onRetry || extraAction ? (
+        <Row gap={2} wrap>
+          {onRetry ? (
+            <Button label={retryLabel ?? zh.common.retry} size="sm" onClick={onRetry} />
+          ) : null}
+          {extraAction}
+        </Row>
       ) : null}
     </Stack>
   );

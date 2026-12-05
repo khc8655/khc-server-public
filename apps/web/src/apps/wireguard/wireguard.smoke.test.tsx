@@ -131,6 +131,7 @@ function mockApi(options: {
     accessMode?: 'domain' | 'tunnel' | 'ip';
     domain?: string | null;
   };
+  publicIp?: string | null;
 }) {
   const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
   // 有状态配置：PUT 保存后，后续 GET 返回最新 rev/peers（模拟 D1 写后读）
@@ -138,6 +139,7 @@ function mockApi(options: {
     peers: [...options.peers],
     rev: options.rev,
     appliedRev: options.appliedRev,
+    publicEndpoint: options.publicEndpoint,
   };
   const tyoNode = {
     id: 'tyo-1',
@@ -160,11 +162,16 @@ function mockApi(options: {
       calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       if (url.endsWith('/apps/wireguard') && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as { config?: { peers?: unknown[] } };
+        const body = JSON.parse(String(init.body)) as {
+          config?: { peers?: unknown[]; interface?: { publicEndpoint?: string } };
+        };
         if (body.config?.peers) store.peers = body.config.peers;
+        if (typeof body.config?.interface?.publicEndpoint === 'string') {
+          store.publicEndpoint = body.config.interface.publicEndpoint;
+        }
         store.rev += 1;
         return json({
-          app: configRecord(store.rev, store.appliedRev, store.peers, options.publicEndpoint),
+          app: configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint),
         });
       }
       if (url.endsWith('/apps/wireguard/apply')) {
@@ -234,7 +241,37 @@ function mockApi(options: {
       if (url === '/api/v1/nodes/tyo-1/apps/wireguard') {
         if (options.configExists === false) return json({ app: null });
         return json({
-          app: configRecord(store.rev, store.appliedRev, store.peers, options.publicEndpoint),
+          app: configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint),
+        });
+      }
+      if (url.endsWith('/apps/wireguard/peer_install_script')) {
+        return json({
+          ok: true,
+          peer: 'pixel-8',
+          result: {
+            cards: [
+              { title: '安装脚本', value: '#!/usr/bin/env bash\necho wg-install-script\n', copy: true },
+            ],
+          },
+        });
+      }
+      if (url.endsWith('/apps/wireguard/peer_uninstall_script')) {
+        return json({
+          ok: true,
+          peer: 'pixel-8',
+          result: {
+            cards: [
+              { title: '卸载脚本', value: '#!/usr/bin/env bash\necho wg-uninstall-script\n', copy: true },
+            ],
+          },
+        });
+      }
+      if (url === '/api/v1/bootstrap') {
+        return json({
+          url: 'https://panel.example.com/api/v1/bootstrap/bt_wg_1234567890abcdef',
+          command:
+            "curl -fsSL 'https://panel.example.com/api/v1/bootstrap/bt_wg_1234567890abcdef' | sudo bash",
+          expiresAt: NOW + 7200,
         });
       }
       if (url === '/api/v1/nodes/tyo-1/apps/port-forward') {
@@ -293,6 +330,7 @@ function mockApi(options: {
             certs: { count: 0, soonestDaysLeft: null, expiring: [] },
             accessCert: { daysLeft: null, tlsState: 'none' },
             host: null,
+            publicIp: options.publicIp ?? null,
             managedServices: [],
             failedUnits: null,
           },
@@ -714,5 +752,53 @@ describe('WireGuard 页', () => {
     const reopened = (await screen.findAllByRole('dialog')).at(-1);
     if (!reopened) throw new Error('missing reopened peer drawer');
     expect((within(reopened).getByLabelText('可达范围') as HTMLSelectElement).value).toBe('hub');
+  });
+
+  it('0168-hk 回归：域名节点公网地址留空时首添 Peer 自动带入公网 IP:51820 且无报错', async () => {
+    const calls = mockApi({
+      peers: [],
+      rev: 1,
+      appliedRev: 1,
+      publicEndpoint: '',
+      publicIp: '116.204.132.175',
+      nodeOverrides: {
+        accessMode: 'domain',
+        domain: 'hk.16666.cyou',
+        endpoint: 'https://hk.16666.cyou:2053',
+      },
+    });
+    await renderWireGuard();
+
+    await userEvent.click(await screen.findByRole('button', { name: '添加 Peer' }));
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing peer drawer');
+    await userEvent.type(within(drawer).getByLabelText('名称'), 'light');
+    await userEvent.click(within(drawer).getByRole('button', { name: '保存并生效' }));
+
+    await waitFor(() => {
+      const put = calls.find((call) => call.url.endsWith('/apps/wireguard') && call.method === 'PUT');
+      expect(put).toBeTruthy();
+      const body = put?.body as { config?: { interface?: { publicEndpoint?: string } } };
+      expect(body.config?.interface?.publicEndpoint).toBe('116.204.132.175:51820');
+    });
+    expect(screen.queryByText(/还没有填公网地址/)).toBeNull();
+  });
+
+  it('ExportDrawer 安装与卸载脚本标签默认展示一行引导命令并支持展开完整脚本', async () => {
+    mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
+    await renderWireGuard();
+    await screen.findAllByText('pixel-8');
+
+    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
+    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('tab', { name: '一键安装脚本' }));
+    expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '查看完整脚本内容' }));
+    expect(await screen.findByText(/echo wg-install-script/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('tab', { name: '一键卸载脚本' }));
+    expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
   });
 });
