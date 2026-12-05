@@ -574,6 +574,12 @@ export const actions = {
     label: 'hostOps.probe',
     icon: 'refresh',
   },
+  'hostOps.peerUpgradeScript': {
+    kind: 'update',
+    label: 'hostOps.peerUpgradeScript',
+    level: 'L2',
+    icon: 'refresh',
+  },
   'hostOps.tuneSwap': {
     kind: 'update',
     label: 'hostOps.tuneSwap',

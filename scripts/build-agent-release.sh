@@ -105,7 +105,18 @@ PY
     --out "$APP_SIGS"
   stage_if_tracked "$APP_SIGS"
 
-  echo "==> 签名清单 ${MANIFEST} 与内置应用签名 ${APP_SIGS} 已生成（随 assets 部署生效）"
+  HOST_SIGS="$DEST_DIR/khc-host-signatures.json"
+  HOST_PREV="$DEST_DIR/khc-host-signatures.prev.json"
+  HOST_PREV_ARGS=()
+  [ -f "$HOST_PREV" ] && HOST_PREV_ARGS=(--previous "$HOST_PREV")
+  node "$SCRIPT_DIR/scripts/sign-khc-host.mjs" \
+    --key "$SIGN_KEY_FILE" \
+    "${HOST_PREV_ARGS[@]+"${HOST_PREV_ARGS[@]}"}" \
+    --out "$HOST_SIGS"
+  rm -f "$HOST_PREV"
+  stage_if_tracked "$HOST_SIGS"
+
+  echo "==> 签名清单 ${MANIFEST}、内置应用签名 ${APP_SIGS} 与 Peer 脚本签名 ${HOST_SIGS} 已生成（随 assets 部署生效）"
   echo "==> 清单内公钥须与 AGENT_RELEASE_PUBKEY secret 一致（换钥时同步）"
   echo "==> 部署后在面板 GET /api/v1/agent/releases 核对版本与 sha 前缀"
   PUBKEY="$(node --input-type=module -e \

@@ -6,6 +6,7 @@ import { refreshHubRuntime } from '../../data/queries';
 import type { WgPeer } from '../../data/wireguard';
 import {
   HostOpsQueryError,
+  MIN_PEER_SELF_UPGRADE_VERSION,
   applyHostOpsConfig,
   cachedHostOpsStatus,
   callHostOps,
@@ -22,6 +23,7 @@ import {
   peerHostAddress,
   probeHostOps,
   saveHostOpsConfig,
+  upgradePeerScript,
   type HostOpsError,
   type HostOpsHubKey,
   type HostOpsOnboard,
@@ -29,6 +31,7 @@ import {
   type HostOpsProcess,
   type HostOpsResult,
 } from '../../data/hostOps';
+import { action } from '../../registry/actions';
 import {
   Banner,
   Button,
@@ -58,7 +61,7 @@ import {
   processStartTime,
 } from './OpsSegments';
 import { SwapTuneDrawerBody, TuneSegment } from './TuneSegment';
-import { HostOpsErrorBanner } from './Common';
+import { HostOpsErrorBanner, OpsConfirm, hostOpsErrorTitle } from './Common';
 import { lookupProcessGuide } from './serviceGuide';
 
 /** Peer 进程段只看内存占用前 N 个（主人 2026-11-30 定的 Peer 范围：只读、不提供结束进程）。 */
@@ -172,6 +175,8 @@ export function PeerOpsPanel({
   const [onboardError, setOnboardError] = useState<HostOpsError | null>(null);
   const [showUninstall, setShowUninstall] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
+  const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
+  const [upgradeError, setUpgradeError] = useState<HostOpsError | null>(null);
 
   const [probe, setProbe] = useState<HostOpsProbe | null>(null);
   const [probeLoading, setProbeLoading] = useState(false);
@@ -180,7 +185,13 @@ export function PeerOpsPanel({
   const [applyError, setApplyError] = useState<HostOpsError | null>(null);
 
   const readOnly = version?.root === false;
-  const versionValue = version?.version ?? status?.version ?? cached?.version ?? null;
+  const versionValue =
+    version?.version ??
+    latestResult?.scriptVersion ??
+    latestResult?.v ??
+    status?.version ??
+    cached?.version ??
+    null;
   const expectedVersion =
     onboard?.scriptVersion ?? latestResult?.expectedVersion ?? stateExpectedVersion;
   const scriptOld =
@@ -191,6 +202,12 @@ export function PeerOpsPanel({
         expectedVersion &&
         compareVersions(versionValue, expectedVersion) < 0,
     );
+  const supportsSelfUpgrade = Boolean(
+    versionValue && compareVersions(versionValue, MIN_PEER_SELF_UPGRADE_VERSION) >= 0,
+  );
+  const canOneClickUpgrade = Boolean(
+    scriptOld && supportsSelfUpgrade && expectedVersion && !offline && !readOnly,
+  );
 
   /** 顶部唯一刷新：重拉状态，并失效该 Peer 名下所有 host-ops 查询（当前分段会立即重读）。 */
   const refreshAll = () => {
@@ -329,6 +346,34 @@ export function PeerOpsPanel({
     }
     setShowUpdate(true);
     if (!onboard) await generate();
+  };
+
+  const runOneClickUpgrade = async () => {
+    if (!expectedVersion) {
+      const missing: HostOpsError = {
+        code: 'E_SIGNATURE_MISSING',
+        message: fmt(zh.hostOps.upgradeSignatureMissing, { version: '' }),
+        details: null,
+      };
+      setUpgradeError(missing);
+      throw new Error(hostOpsErrorTitle(missing));
+    }
+    setUpgradeError(null);
+    const result = await upgradePeerScript(hubId, peer.name, expectedVersion);
+    if (!result.ok) {
+      const err = result.error ?? {
+        code: 'E_UNKNOWN',
+        message: zh.common.actionFailed,
+        details: null,
+      };
+      setUpgradeError(err);
+      throw new Error(hostOpsErrorTitle(err));
+    }
+    const targetVersion = result.data?.toVersion || result.v || expectedVersion;
+    setShowUpgradeConfirm(false);
+    setShowUpdate(false);
+    toast.show({ message: fmt(zh.hostOps.upgradeSuccess, { version: targetVersion }) });
+    refreshAll();
   };
 
   if (configQuery.isLoading) {
@@ -584,7 +629,27 @@ export function PeerOpsPanel({
               ]}
             />
             <Row gap={2} wrap>
-              <Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />
+              {canOneClickUpgrade ? (
+                <>
+                  <Button
+                    label={zh.hostOps.upgradeScript}
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      setUpgradeError(null);
+                      setShowUpgradeConfirm(true);
+                    }}
+                  />
+                  <Button
+                    label={zh.hostOps.manualUpdateCommand}
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void toggleUpdate()}
+                  />
+                </>
+              ) : (
+                <Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />
+              )}
               <Button
                 label={zh.hostOps.uninstallCommand}
                 size="sm"
@@ -603,11 +668,87 @@ export function PeerOpsPanel({
           tone="warn"
           title={zh.hostOps.scriptOld}
           description={
-            expectedVersion
-              ? fmt(zh.hostOps.expectedVersion, { version: expectedVersion })
+            supportsSelfUpgrade
+              ? expectedVersion && versionValue
+                ? fmt(zh.hostOps.scriptOldUpgradeDesc, {
+                    current: versionValue,
+                    expected: expectedVersion,
+                  })
+                : expectedVersion
+                  ? fmt(zh.hostOps.expectedVersion, { version: expectedVersion })
+                  : undefined
+              : versionValue && expectedVersion
+                ? fmt(zh.hostOps.scriptOldLegacyDesc, {
+                    current: versionValue,
+                    expected: expectedVersion,
+                  })
+                : expectedVersion
+                  ? fmt(zh.hostOps.expectedVersion, { version: expectedVersion })
+                  : undefined
+          }
+          action={
+            supportsSelfUpgrade ? (
+              <Row gap={2} wrap>
+                <Button
+                  label={zh.hostOps.upgradeScript}
+                  size="sm"
+                  variant="primary"
+                  disabled={!canOneClickUpgrade}
+                  disabledReason={
+                    offlineReason ??
+                    (channelReadOnly ? zh.channels.controlFailed : undefined) ??
+                    (readOnly ? zh.hostOps.noPriv : undefined) ??
+                    (!expectedVersion
+                      ? fmt(zh.hostOps.upgradeSignatureMissing, { version: '' })
+                      : undefined)
+                  }
+                  onClick={() => {
+                    setUpgradeError(null);
+                    setShowUpgradeConfirm(true);
+                  }}
+                />
+                <Button
+                  label={zh.hostOps.manualUpdateCommand}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void toggleUpdate()}
+                />
+              </Row>
+            ) : (
+              <Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />
+            )
+          }
+        />
+      ) : null}
+      {showUpgradeConfirm && scriptOld && supportsSelfUpgrade && expectedVersion ? (
+        <OpsConfirm
+          inline
+          action={action('hostOps.peerUpgradeScript')}
+          title={fmt(zh.hostOps.upgradeConfirmTitle, {
+            peer: peer.name,
+            version: expectedVersion,
+          })}
+          body={fmt(zh.hostOps.upgradeConfirmBody, {
+            current: versionValue ?? '—',
+            version: expectedVersion,
+          })}
+          confirmLabel={zh.hostOps.upgradeConfirmLabel}
+          onCancel={() => setShowUpgradeConfirm(false)}
+          onConfirm={runOneClickUpgrade}
+        />
+      ) : null}
+      {upgradeError && !showUpgradeConfirm ? (
+        <HostOpsErrorBanner
+          error={upgradeError}
+          onRetry={
+            canOneClickUpgrade
+              ? () => {
+                  setUpgradeError(null);
+                  setShowUpgradeConfirm(true);
+                }
               : undefined
           }
-          action={<Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />}
+          retryLabel={zh.hostOps.upgradeScript}
         />
       ) : null}
       {showUpdate && onboard ? (

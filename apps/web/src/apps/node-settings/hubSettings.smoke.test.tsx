@@ -96,6 +96,9 @@ function mockApi() {
       const url = String(input);
       requests.push({ url, init });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
+      if (url.startsWith('/api/v1/nodes/geoip')) {
+        return json({ ip: '203.0.113.10', location: '日本 · 东京' });
+      }
       if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
       if (url === '/api/v1/nodes/tyo-1' && init?.method === 'PATCH') {
         const patch = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
@@ -609,5 +612,43 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(document.querySelectorAll('.ui-skeleton').length).toBeGreaterThan(0);
     holdOverviewPromise = null;
     resolveOverview(json({ node: currentNode, reachable: false, error: 'offline', state: null, overview: emptyOverview }));
+  });
+
+  it('AccessCard：修改主机位置与到期日期直接落库并回显，不触发重装 Agent', async () => {
+    mockApi();
+    currentNode = {
+      ...node,
+      accessMode: 'ip',
+      endpoint: 'http://203.0.113.10:8880',
+      allowInsecure: true,
+    };
+    await renderRoute('/hubs/tyo-1/settings');
+    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    const dialog = await screen.findByRole('dialog');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '按 IP 识别' }));
+    await waitFor(() => {
+      expect((within(dialog).getByLabelText('主机位置') as HTMLInputElement).value).toBe('日本 · 东京');
+    });
+
+    const expiryInput = within(dialog).getByLabelText('到期日期');
+    fireEvent.change(expiryInput, { target: { value: '2027-06-30' } });
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      const patchReq = requests.find(
+        (item) => item.url === '/api/v1/nodes/tyo-1' && item.init?.method === 'PATCH',
+      );
+      expect(patchReq).toBeTruthy();
+      expect(JSON.parse(String(patchReq?.init?.body))).toMatchObject({
+        location: '日本 · 东京',
+        expiresAt: '2027-06-30',
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('日本 · 东京')).toBeTruthy();
+    expect(screen.getByText('2027-06-30')).toBeTruthy();
   });
 });

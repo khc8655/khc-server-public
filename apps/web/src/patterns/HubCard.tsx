@@ -149,6 +149,11 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
             <span className="ui-node-card-name">
               <Truncate text={hub.name} />
             </span>
+            {hub.location?.trim() ? (
+              <span className="ui-node-card-location" title={hub.location.trim()}>
+                {hub.location.trim()}
+              </span>
+            ) : null}
             {expirySlot}
             <span className={`ui-node-card-status is-${status.tone}`}>
               <StatusDot tone={status.tone} />

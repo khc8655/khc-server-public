@@ -3,6 +3,7 @@ import {
   DEFAULT_DOMAIN_PORT,
   agentStateSchema,
   createNodeRequestSchema,
+  nodeGeoIpResponseSchema,
   nodeListResponseSchema,
   nodeOverviewResponseSchema,
   nodeProbeResponseSchema,
@@ -26,9 +27,11 @@ import { nowSec } from '../lib/ids';
 import {
   collectExpiringCerts,
   certCoversDomain,
+  deriveNodePublicIp,
   projectNodeOverview,
   projectNodeProbe,
 } from '../lib/node-overview';
+import { isRoutablePublicIp, lookupIpLocation } from '../lib/geoip';
 import { summarizeAppSummaries, summarizeNodeApps } from '../lib/node-summary';
 import { buildNodeMode } from '../lib/mode';
 import { recordNodeAppManifestCapabilities } from '../lib/manifest-lifecycle';
@@ -502,6 +505,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       preferredRoute:
         body.preferredRoute ?? (accessMode === 'tunnel' ? 'tunnel' : 'direct'),
       expiresAt: body.expiresAt ?? null,
+      location: body.location?.trim() || null,
       tlsCertId,
       tokenEnc,
     });
@@ -515,6 +519,17 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       nodeWithTokenResponseSchema.parse({ node: toPublicNode(node), token }),
       201,
     );
+  });
+
+  /** 按公网 IP 查询主机位置（仅控制面外网查询，不连节点，不写库）。 */
+  router.get('/nodes/geoip', async (c) => {
+    const rawIp = c.req.query('ip') ?? '';
+    const cleanIp = isRoutablePublicIp(rawIp);
+    if (!cleanIp) {
+      throw badRequest('无效的公网 IP 地址', { ip: '必须是公网 IPv4 或 IPv6 地址' });
+    }
+    const location = await lookupIpLocation(cleanIp, deps.geoFetch);
+    return c.json(nodeGeoIpResponseSchema.parse({ ip: cleanIp, location }));
   });
 
   router.get('/nodes/:id/audit', async (c) => {
@@ -635,6 +650,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
         : undefined);
     const node = await deps.nodes.update(c.req.param('id'), {
       ...safePatch,
+      ...(safePatch.location !== undefined ? { location: safePatch.location?.trim() || null } : {}),
       ...(access.endpoint !== current.endpoint || safePatch.endpoint !== undefined
         ? { endpoint: access.endpoint }
         : {}),
@@ -712,6 +728,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     const concurrency = Math.min(6, nodes.length);
     const results = new Array<NodeProbeItem>(nodes.length);
     const touchedNodeIds: string[] = [];
+    const probedPublicIpByNode = new Map<string, string>();
     let nextIndex = 0;
     const worker = async (): Promise<void> => {
       while (nextIndex < nodes.length) {
@@ -724,10 +741,28 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
           certs,
           probedAt,
           touchedNodeIds,
+          probedPublicIpByNode,
         });
       }
     };
     await Promise.all(Array.from({ length: concurrency }, worker));
+
+    // 存量与 Tunnel 节点首次自动回填位置（仅在 location 为空时最多补 2 台，永不覆盖手填值）
+    if (deps.geoFetch && probedPublicIpByNode.size > 0) {
+      let geoLookups = 0;
+      for (const node of nodes) {
+        if (geoLookups >= 2) break;
+        if (node.location) continue;
+        const ip = probedPublicIpByNode.get(node.id);
+        if (!ip) continue;
+        geoLookups += 1;
+        const detected = await lookupIpLocation(ip, deps.geoFetch);
+        if (detected) {
+          await deps.nodes.update(node.id, { location: detected });
+          forgetNode(deps, node.id);
+        }
+      }
+    }
 
     if (touchedNodeIds.length > 0) {
       if (deps.nodes.touchLastSeenBatch) {
@@ -793,13 +828,21 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     };
     const now = nowSec();
     const overview = projectNodeOverview({
-      node,
+      node: nodeForPublic,
       configs,
       certs,
       state: stateResult.state,
       tls: stateResult.tls,
       now,
     });
+    if (!node.location && overview.publicIp && deps.geoFetch) {
+      const detected = await lookupIpLocation(overview.publicIp, deps.geoFetch);
+      if (detected) {
+        const saved = await deps.nodes.update(node.id, { location: detected });
+        forgetNode(deps, node.id);
+        publicNode.location = saved?.location ?? detected;
+      }
+    }
     const mode = buildNodeMode({
       nodeId: node.id,
       configs,
@@ -836,9 +879,10 @@ async function probeSingleNode(
     certs: Awaited<ReturnType<AppDeps['certs']['list']>>;
     probedAt: number;
     touchedNodeIds: string[];
+    probedPublicIpByNode?: Map<string, string>;
   },
 ): Promise<NodeProbeItem> {
-  const { configs: nodeConfigs, certs, probedAt, touchedNodeIds } = opts;
+  const { configs: nodeConfigs, certs, probedAt, touchedNodeIds, probedPublicIpByNode } = opts;
   const probeEndpoint = node.preferredRoute === 'tunnel' ? node.tunnelEndpoint : node.endpoint;
   try {
     const token = await nodeToken(env, node);
@@ -887,6 +931,10 @@ async function probeSingleNode(
     const effectiveLastSeenAt = shouldUpdateSeen ? probedAt : node.lastSeenAt;
     const parsed = agentStateSchema.safeParse(response.body);
     const parsedState = parsed.success ? parsed.data : null;
+    const probedIp = deriveNodePublicIp(node, parsedState);
+    if (probedIp && !node.location) {
+      probedPublicIpByNode?.set(node.id, probedIp);
+    }
     const tls = classifyTlsProbe({
       endpoint: probeEndpoint,
       reachable: true,

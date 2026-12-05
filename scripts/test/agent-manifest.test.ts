@@ -4,14 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildKhcHostSignPayload,
   buildReleasePayload,
   canonical,
+  mergeKhcHostSignatureBundle,
   rawPublicKeyFrom,
   selectPreviousRelease,
   sha256,
+  verifyKhcHostSignature,
   verifyManifestSignature,
 } from '../lib/agent-manifest.mjs';
-import { carryOverPrevious } from '../carry-over-agent-release.mjs';
+import {
+  carryOverKhcHostSignatures,
+  carryOverPrevious,
+} from '../carry-over-agent-release.mjs';
+import {
+  buildSignedKhcHostBundle,
+  readRepoKhcHostScript,
+} from '../sign-khc-host.mjs';
 
 const NEW = '0.1.41';
 const OLD = '0.1.40';
@@ -224,5 +234,122 @@ describe('carryOverPrevious（fail-open）', () => {
     expect(
       fs.readFileSync(path.join(dest, `khc-agent-${OLD}.tar.gz.sha256`), 'utf8'),
     ).toContain(archiveSha);
+  });
+});
+
+describe('khc-host 静态脚本离线签名与 carry-over', () => {
+  it('buildKhcHostSignPayload / verifyKhcHostSignature 与篡改拦截', () => {
+    const { pem, pubkeyB64 } = keypair();
+    const other = keypair();
+    const scriptSha = 'd'.repeat(64);
+    const bundle = buildSignedKhcHostBundle({
+      version: '1.10.0',
+      scriptSha256: scriptSha,
+      privateKeyPem: pem,
+    });
+    const env = bundle.signatures['1.10.0'];
+    expect(
+      verifyKhcHostSignature(env, pubkeyB64, { version: '1.10.0', sha256: scriptSha }),
+    ).toBe(true);
+    expect(
+      verifyKhcHostSignature(env, pubkeyB64, { version: '1.10.0', sha256: 'e'.repeat(64) }),
+    ).toBe(false);
+    expect(verifyKhcHostSignature(env, other.pubkeyB64)).toBe(false);
+    expect(
+      verifyKhcHostSignature(
+        { ...env, payload: { ...env.payload, extra: 'x' } },
+        pubkeyB64,
+      ),
+    ).toBe(false);
+    expect(() => buildKhcHostSignPayload({ version: '1.10', sha256: scriptSha })).toThrow();
+  });
+
+  it('mergeKhcHostSignatureBundle 保留最近 5 版并剔除被篡改的历史条目', () => {
+    const { pem, pubkeyB64 } = keypair();
+    let bundle = buildSignedKhcHostBundle({
+      version: '1.10.0',
+      scriptSha256: sha256(Buffer.from('v10')),
+      privateKeyPem: pem,
+    });
+    for (let minor = 11; minor <= 16; minor += 1) {
+      bundle = buildSignedKhcHostBundle({
+        version: `1.${minor}.0`,
+        scriptSha256: sha256(Buffer.from(`v${minor}`)),
+        privateKeyPem: pem,
+        previousBundle: {
+          ...bundle,
+          signatures: {
+            ...bundle.signatures,
+            '1.2.0': {
+              payload: { kind: 'khc-host-script-v1', sha256: 'f'.repeat(64), version: '1.2.0' },
+              signature: 'bad-sig',
+            },
+          },
+        },
+      });
+    }
+    expect(Object.keys(bundle.signatures)).toEqual([
+      '1.16.0',
+      '1.15.0',
+      '1.14.0',
+      '1.13.0',
+      '1.12.0',
+    ]);
+    expect(bundle.signatures['1.2.0']).toBeUndefined();
+    expect(verifyKhcHostSignature(bundle.signatures['1.12.0'], pubkeyB64)).toBe(true);
+  });
+
+  it('readRepoKhcHostScript 能构造真实单文件并生成可通过验签的签名', () => {
+    const { pem, pubkeyB64 } = keypair();
+    const repo = readRepoKhcHostScript();
+    expect(repo.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(repo.script).toContain('def collect_ops(');
+    expect(repo.script).toContain('def self_upgrade_verb(');
+    const bundle = buildSignedKhcHostBundle({
+      version: repo.version,
+      scriptSha256: repo.sha256,
+      privateKeyPem: pem,
+    });
+    expect(
+      verifyKhcHostSignature(bundle.signatures[repo.version], pubkeyB64, {
+        version: repo.version,
+        sha256: repo.sha256,
+      }),
+    ).toBe(true);
+  });
+
+  it('carryOverKhcHostSignatures 仅落盘通过验签的条目，404 时 fail-open', async () => {
+    const { pem, pubkeyB64 } = keypair();
+    const dest = tmpDir();
+    const miss = await carryOverKhcHostSignatures({
+      origin: 'https://panel.example.com',
+      destDir: dest,
+      pubkeyB64,
+      fetchImpl: async () => fakeResponse('not found', { status: 404 }),
+    });
+    expect(miss.ok).toBe(false);
+    expect(fs.readdirSync(dest)).toEqual([]);
+
+    const validBundle = buildSignedKhcHostBundle({
+      version: '1.10.0',
+      scriptSha256: 'a'.repeat(64),
+      privateKeyPem: pem,
+    });
+    validBundle.signatures['1.99.0'] = {
+      payload: { kind: 'khc-host-script-v1', sha256: 'b'.repeat(64), version: '1.99.0' },
+      signature: 'tampered',
+    };
+    const hit = await carryOverKhcHostSignatures({
+      origin: 'https://panel.example.com',
+      destDir: dest,
+      pubkeyB64,
+      fetchImpl: async () => fakeResponse(JSON.stringify(validBundle)),
+    });
+    expect(hit.ok).toBe(true);
+    expect(hit.count).toBe(1);
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(dest, 'khc-host-signatures.prev.json'), 'utf8'),
+    );
+    expect(Object.keys(saved.signatures)).toEqual(['1.10.0']);
   });
 });

@@ -4,9 +4,9 @@
 
 ## 分支与提交
 
-- 分支：`feat/<scope>`、`fix/<scope>`、`docs/<scope>`、`chore/<scope>`；提案用 `plan/<scope>`。一个 PR 只做一个批次或一件事。
-- 提交信息：`<type>(<scope>): <summary>`，type 取 `feat` / `fix` / `docs` / `test` / `chore` / `refactor` / `plan`。正文写原因和验证命令。
-- 提交前 `./scripts/verify.sh` 全绿。PR 按 `.github/pull_request_template.md` 填写。
+- 分支：`feat/<scope>`、`fix/<scope>`、`docs/<scope>`、`chore/<scope>`；一个完整需求原则上一个 PR。
+- 提交信息：`<type>(<scope>): <summary>`，type 取 `feat` / `fix` / `docs` / `test` / `chore` / `refactor`。正文写原因和验证命令。
+- 提交前 `./scripts/verify.sh` 通过（默认按改动范围增量执行，`--full` 跑全量）。PR 按 `.github/pull_request_template.md` 填写。
 
 ## CHANGELOG 格式
 

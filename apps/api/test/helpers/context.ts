@@ -69,7 +69,11 @@ export interface TestContext {
   agentClient: AgentClient;
 }
 
-export function makeTestContext(cfFetch?: CfFetch, agentOverride?: AgentClient): TestContext {
+export function makeTestContext(
+  cfFetch?: CfFetch,
+  agentOverride?: AgentClient,
+  geoFetch?: typeof fetch,
+): TestContext {
   const nodes = new MemoryNodeRepo();
   const apps = new MemoryAppConfigRepo();
   const audit = new MemoryAuditRepo();
@@ -91,6 +95,7 @@ export function makeTestContext(cfFetch?: CfFetch, agentOverride?: AgentClient):
     tunnels,
     agent: agentClient,
     cfFetch,
+    geoFetch,
   });
   const env = {
     ENVIRONMENT: 'development',

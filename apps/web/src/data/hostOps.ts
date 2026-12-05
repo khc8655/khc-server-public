@@ -15,6 +15,7 @@ import { fetchAppConfig, pollNodeTask, runAppAction, saveAppConfig } from './app
 
 export const HOST_OPS_APP = 'host-ops';
 export const HOST_OPS_TARGET_SELF = 'self';
+export const MIN_PEER_SELF_UPGRADE_VERSION = '1.10.0';
 export const HOST_OPS_TASK_POLL_MS = 1_000;
 /** 任务进度轮询的退避上限（请求预算）：1→2→4→8s，120s 内约 17 次而不是 120 次。 */
 export const HOST_OPS_TASK_POLL_MAX_MS = 8_000;
@@ -46,7 +47,8 @@ export type HostOpsVerb =
   | 'tune.swap'
   | 'tune.bbr'
   | 'tune.journal-vacuum'
-  | 'tune.apt-clean';
+  | 'tune.apt-clean'
+  | 'self.upgrade';
 
 export interface HostOpsPeerConfig {
   enabled: boolean;
@@ -1274,6 +1276,88 @@ export interface HostOpsCleanupResult {
   cleaned: string[];
   remaining: HostOpsCleanupRemaining[];
   note: string | null;
+}
+
+export interface KhcHostScriptSignatureEnvelope {
+  payload: {
+    kind: string;
+    sha256: string;
+    version: string;
+  };
+  signature: string;
+}
+
+export interface HostOpsScriptUpgradeResult {
+  fromVersion: string | null;
+  toVersion: string | null;
+  sha256: string | null;
+  alreadyLatest: boolean;
+}
+
+/**
+ * 读取随面板静态资产发布的 Peer 运维脚本离线 Ed25519 签名。
+ * 缺省（本地开发未注入或版本未入包）返回 null，由前端回退手动更新命令引导。
+ */
+export async function fetchKhcHostSignature(
+  expectedVersion: string,
+): Promise<KhcHostScriptSignatureEnvelope | null> {
+  const version = expectedVersion.trim();
+  if (!version) return null;
+  let response: Response;
+  try {
+    response = await fetch(
+      `/agent/khc-host-signatures.json?v=${encodeURIComponent(version)}`,
+      { cache: 'no-store', headers: { accept: 'application/json' } },
+    );
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch {
+    return null;
+  }
+  const bundle = asRecord(parsed);
+  const signatures = asRecord(bundle.signatures);
+  const entry = asRecord(signatures[version]);
+  const payload = asRecord(entry.payload);
+  const signature = asString(entry.signature);
+  if (
+    asString(payload.kind) !== 'khc-host-script-v1' ||
+    !asString(payload.sha256) ||
+    asString(payload.version) !== version ||
+    !signature
+  ) {
+    return null;
+  }
+  return {
+    payload: {
+      kind: asString(payload.kind),
+      sha256: asString(payload.sha256),
+      version: asString(payload.version),
+    },
+    signature,
+  };
+}
+
+/** 经 Hub 发起 Peer 运维脚本签名自升级（Peer 本机独立验签并七重护栏自检替换）。 */
+export async function upgradePeerScript(
+  hubId: string,
+  peerId: string,
+  expectedVersion: string,
+): Promise<HostOpsResult<HostOpsScriptUpgradeResult>> {
+  const signatureEnvelope = await fetchKhcHostSignature(expectedVersion);
+  if (!signatureEnvelope) {
+    return taskErrorResult<HostOpsScriptUpgradeResult>(
+      'E_SIGNATURE_MISSING',
+      `未找到脚本 ${expectedVersion} 的发布签名，请刷新页面或改用手动更新命令`,
+    );
+  }
+  return callHostOps<HostOpsScriptUpgradeResult>(hubId, peerId, 'self.upgrade', {
+    signatureEnvelope,
+  });
 }
 
 /** cleanup 动词结果规范化：缺失字段按空清单处理（保持可展示）。 */

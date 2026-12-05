@@ -919,4 +919,35 @@ describe('应用页分段与本机监听端口（U3）', () => {
     await userEvent.click(compressionSwitch);
     expect(compressionSwitch.getAttribute('aria-checked')).toBe('false');
   });
+
+  it('深链 ?installed= 直接打开已安装应用详情抽屉（支持 :: 与单冒号格式）', async () => {
+    mockApi({
+      withCerts: false,
+      sites: [],
+      installedDetail: {
+        magpie: {
+          manifestId: 'magpie',
+          instance: 'magpie',
+          version: 'latest',
+          schema: 2,
+          source: 'manifest',
+          mode: 'create',
+          user: 'khc-app-magpie',
+          units: [{ name: 'khc-magpie-default.service', scope: 'user', active: true, state: 'active' }],
+          endpoints: [
+            { id: 'web', label: 'Web 管理页', protocol: 'http', port: 3430, bind: 'loopback', publish: 'caddy' },
+          ],
+        },
+      },
+    });
+
+    await renderRoute('/hubs/tyo-1/sites?installed=magpie::magpie');
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByRole('button', { name: '查看访问凭据' })).toBeTruthy();
+    cleanup();
+
+    await renderRoute('/hubs/tyo-1/sites?installed=magpie:magpie');
+    const drawerSingleColon = await screen.findByRole('dialog');
+    expect(within(drawerSingleColon).getByRole('button', { name: '查看访问凭据' })).toBeTruthy();
+  });
 });

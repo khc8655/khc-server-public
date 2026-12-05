@@ -1,6 +1,6 @@
 # khc-server v3：冻结核心 + 应用适配器 + 无损密钥轮换
 
-> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
 > 范围：架构与冻结契约（核心/适配器/连接/数据模型）
 > **取代**：`design-v1.md`（现 `docs/archive/2026-11/design-v1.md`）的连接层、插件包、transports 抽象；`design-v2-simple.md`（现 `docs/archive/2026-11/design-v2-simple.md`）的接口清单。v2 的原则（按需连接、无心跳、失败要快）继续有效。
 > **定位**：面板**不是监控面板**，是"替我安装 / 卸载 / 配置常用软件"的遥控器 + 配置仓库。一个月大约打开 10 次。
@@ -89,7 +89,7 @@
 
 | 路由 | 说明 |
 |---|---|
-| `GET/POST /nodes`，`GET/PATCH/DELETE /nodes/:id` | 节点（名称、endpoint、绑定域名 `domain`、`accessMode`（domain/tunnel/ip）、`tunnelId`、`tlsCertId`（控制通道面板证书，0016）、`allowInsecure`、固定到期日期 `expiresAt`（YYYY-MM-DD）、token 轮换）；tunnel 模式的 endpoint 由隧道域名推导，IP 直连必须显式 `allowInsecure`。`GET /nodes` 与 `GET /nodes/:id` 额外携带 `summary`（D1 期望配置派生的模式/Peer/站点/转发计数，零节点连接；有配置行但条数为 0 时返回 0，未配置为 null；派生逻辑在 `lib/node-summary.ts`，读取走 `AppConfigRepo.listSummaries` 的明文 `summary_json`，旧行 NULL 才回退 `listForSummary` 解密） |
+| `GET/POST /nodes`，`GET/PATCH/DELETE /nodes/:id` | 节点（名称、endpoint、绑定域名 `domain`、`accessMode`（domain/tunnel/ip）、`tunnelId`、`tlsCertId`（控制通道面板证书，0016）、`allowInsecure`、固定到期日期 `expiresAt`（YYYY-MM-DD）、主机位置 `location`（0017）、token 轮换）；tunnel 模式的 endpoint 由隧道域名推导，IP 直连必须显式 `allowInsecure`。`GET /nodes/geoip?ip=` 提供公网 IP 中文位置查询（跳过 Cloudflare 边缘段）。`GET /nodes` 与 `GET /nodes/:id` 额外携带 `summary`（D1 期望配置派生的模式/Peer/站点/转发计数，零节点连接；有配置行但条数为 0 时返回 0，未配置为 null；派生逻辑在 `lib/node-summary.ts`，读取走 `AppConfigRepo.listSummaries` 的明文 `summary_json`，旧行 NULL 才回退 `listForSummary` 解密） |
 | `POST /nodes/probe` | 一次请求探测全部节点（Agent `GET /state`，单片 4 并发、10s 超时；成功才写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200）。响应可选 `apps: [{name,installed,running}]`（只含名称与布尔值、不含 secrets），另附 `projection`（含 `expiresAt` / `expiresDaysLeft`）与顶层 `expiringCerts`（`lib/node-overview.ts` 同源派生，含 5xx（500–599）与 down 应用判定）；`/state` 超时或结构不合法时对应运行态缺失，不影响 `reachable` |
 | `GET /nodes/:id/state` | 转发 Agent `/state`（3s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/probe` 口径一致） |
 | `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本） |
@@ -102,7 +102,7 @@
 
 | 路由 | 说明 | 文件 |
 |---|---|---|
-| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影 + `mode` 派生；Agent 离线仍返回 D1 部分） | `nodes.ts` |
+| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次自动回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
 | `GET /nodes/:id/mode` | 节点模式（wg/caddy/unknown，见 `docs/dual-mode.md`） | `mode.ts` |
 | `GET /nodes/:id/audit` | 节点操作审计查询 | `nodes.ts` |
 | `GET /diagnostics/hints`，`GET /nodes/:id/diagnostics` | 诊断（7 核心码，见 `docs/diagnostics.md`） | `diagnostics.ts` |
@@ -147,7 +147,7 @@
 
 **返回结构（冻结）**
 
-- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem }, adapters: [{ name, version, appliedRev, status }], ports: [{ proto, port, app }] }`
+- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem, publicIp? }, adapters: [{ name, version, appliedRev, status }], ports: [{ proto, port, app }] }`
 - `tasks`（可选，ADR-0018）→ `{ items: [{ id, app, action, state, progress, createdAt, updatedAt, logs[], errorCode?, errorMessage? }], total, truncated }`：进行中优先、最多 5 条、日志末 4 行（每行 ≤160 字符）、整段 ≤6 KiB、已脱敏；旧 Agent 不返回该字段
 - `GET /adapters` → `[{ name, version, api, schema, actions, requires_root }]`
 - 任务状态机：`pending → running → done | error | canceled`；任务状态落盘（`<data>/tasks/<id>.json`，0600），Agent 重启后 `/tasks/:id` 仍可查历史任务，未完成任务一律改写为 `error(agent_restarted)`；记录按数量上限与保留期（7 天）清理
@@ -216,6 +216,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0014_node_expires_at.sql` | `nodes` 加可空 `expires_at`（固定公历到期日期 `YYYY-MM-DD`，不自动顺延） |
 | `0015_cert_auto_sync.sql` | `certificates` 加 `auto_sync` 列（默认开启续期自动同步关联节点与 Caddy） |
 | `0016_node_tls_cert.sql` | `nodes` 加可空 `tls_cert_id`（控制通道绑定的面板证书 ID，用于安装引导拉取与续期同步） |
+| `0017_node_location.sql` | `nodes` 加可空 `location`（主机位置，支持 IP 自动识别回填与手动覆盖） |
 
 **rev 语义（冻结）**：`PUT` 配置时 Worker 将 `rev = max+1`；`apply` 必须带 `expectRev`，Agent 成功返回 `appliedRev`，不匹配返回 `409 conflict`；`rollback` = 用旧 config 生成**新 rev** 再 apply，不直接改 `applied_rev`。节点重建/恢复后 rev 从低重新计数时，由 `rev_epoch` 纪元判定旧纪元并自动重置 Agent 的 `appliedRev` 基线（§2.2），`409 conflict` 不再永久卡死恢复流程。
 

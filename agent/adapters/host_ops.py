@@ -35,6 +35,8 @@ fixture ``/proc``、临时 ``/etc``），不需要 root、不联网。
 
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
 import importlib.util
 import ipaddress
@@ -59,7 +61,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -71,9 +73,9 @@ DEFAULT_PORT = 22
 DEFAULT_USER = "khcops"
 SSH_TIMEOUT = 6.0
 TASK_TIMEOUT = 180.0
-_LONG_TASK_VERBS = frozenset({"fw.apply", "tune.swap", "tune.journal-vacuum", "tune.apt-clean"})
+_LONG_TASK_VERBS = frozenset({"fw.apply", "tune.swap", "tune.journal-vacuum", "tune.apt-clean", "self.upgrade"})
 #: 单独放宽的长任务：tune.swap 在慢盘上 dd 4G 可能需要数分钟，步骤超时之和需落在此上限内。
-_VERB_TASK_TIMEOUTS = {"tune.swap": 900.0}
+_VERB_TASK_TIMEOUTS = {"tune.swap": 900.0, "self.upgrade": 30.0}
 PROBE_TIMEOUT = 8.0
 
 
@@ -86,6 +88,7 @@ def _verb_timeout(verb: str) -> float:
 
 SECURITY_CACHE_TTL = 120.0
 MAX_SSH_STDIN = 64 * 1024
+MAX_UPGRADE_SSH_STDIN = 512 * 1024
 MAX_SSH_STDOUT = 1024 * 1024
 MANAGED_KEY_PREFIX = "khc-hub"
 # 接入命令是单条 shell 命令 = 一个 argv 元素；Linux MAX_ARG_STRLEN 为 128 KiB
@@ -125,6 +128,7 @@ PEER_SAFE_WRITE_VERBS = frozenset(
         "tune.bbr",
         "keys.add",
         "keys.remove",
+        "self.upgrade",
     }
 )
 
@@ -1340,20 +1344,75 @@ class HostOps(Adapter):
             )
         if not isinstance(verb_params, Mapping):
             return self._err("E_BAD_REQUEST", "参数 params 必须是 JSON object", target=target, verb=verb)
-        try:
-            payload = json.dumps(dict(verb_params), ensure_ascii=False, separators=(",", ":"))
-        except (TypeError, ValueError):
-            return self._err("E_BAD_REQUEST", "params 不能序列化为 JSON", target=target, verb=verb)
-        if len(payload.encode("utf-8")) > MAX_SSH_STDIN:
-            return self._err("E_BAD_REQUEST", f"参数超过 {MAX_SSH_STDIN} 字节上限", target=target, verb=verb)
         write = verb in module.WRITE_VERBS
-        audit = {
-            "target": target,
-            "verb": verb,
-            "write": write,
-            "paramKeys": sorted(str(key) for key in verb_params.keys())[:20],
-            "paramsBytes": len(payload.encode("utf-8")),
-        }
+
+        if verb == "self.upgrade":
+            if target == "self":
+                return self._err(
+                    "E_BAD_REQUEST",
+                    "self.upgrade 仅限 Peer 目标，Hub 本机脚本随 Agent 自动同步",
+                    target=target,
+                    verb=verb,
+                    write=write,
+                )
+            sig_env = verb_params.get("signatureEnvelope")
+            try:
+                signed_ver, signed_sha = module.verify_script_signature(sig_env)
+            except module.HostError as exc:
+                return self._err(exc.code, exc.message, target=target, verb=verb, write=write)
+            try:
+                script_text = self.build_script()
+            except CommandFailed as exc:
+                return self._err("E_SCRIPT_MISSING", exc.message, target=target, verb=verb, write=write)
+            script_bytes = script_text.encode("utf-8")
+            script_sha = hashlib.sha256(script_bytes).hexdigest()
+            expected_ver = str(module.SCRIPT_VERSION)
+            if signed_ver != expected_ver or signed_sha != script_sha:
+                return self._err(
+                    "E_SIGNATURE_INVALID",
+                    f"脚本签名与 Hub 本地版本不一致（签名 {signed_ver}，Hub 本地 {expected_ver}）",
+                    target=target,
+                    verb=verb,
+                    write=write,
+                )
+            script_gz = gzip.compress(script_bytes, 9, mtime=0)
+            script_gz_b64 = base64.b64encode(script_gz).decode("ascii")
+            forwarded_params = {"signatureEnvelope": sig_env, "scriptGzB64": script_gz_b64}
+            try:
+                payload = json.dumps(forwarded_params, ensure_ascii=False, separators=(",", ":"))
+            except (TypeError, ValueError):
+                return self._err("E_BAD_REQUEST", "params 不能序列化为 JSON", target=target, verb=verb, write=write)
+            if len(payload.encode("utf-8")) > MAX_UPGRADE_SSH_STDIN:
+                return self._err(
+                    "E_BAD_REQUEST",
+                    f"升级参数超过 {MAX_UPGRADE_SSH_STDIN} 字节上限",
+                    target=target,
+                    verb=verb,
+                    write=write,
+                )
+            audit = {
+                "target": target,
+                "verb": verb,
+                "write": write,
+                "paramKeys": sorted(str(key) for key in verb_params.keys())[:20],
+                "paramsBytes": len(payload.encode("utf-8")),
+                "toVersion": signed_ver,
+                "sha256Prefix": signed_sha[:12],
+            }
+        else:
+            try:
+                payload = json.dumps(dict(verb_params), ensure_ascii=False, separators=(",", ":"))
+            except (TypeError, ValueError):
+                return self._err("E_BAD_REQUEST", "params 不能序列化为 JSON", target=target, verb=verb)
+            if len(payload.encode("utf-8")) > MAX_SSH_STDIN:
+                return self._err("E_BAD_REQUEST", f"参数超过 {MAX_SSH_STDIN} 字节上限", target=target, verb=verb)
+            audit = {
+                "target": target,
+                "verb": verb,
+                "write": write,
+                "paramKeys": sorted(str(key) for key in verb_params.keys())[:20],
+                "paramsBytes": len(payload.encode("utf-8")),
+            }
         started = _monotonic()
 
         if target == "self":
@@ -1445,6 +1504,25 @@ class HostOps(Adapter):
         base["v"] = version
         base["scriptVersion"] = version
         base["updateRequired"] = update_required
+        if verb == "self.upgrade":
+            if envelope.get("ok") is True:
+                return self._ok(data=envelope.get("data"), **base)
+            error = envelope.get("error")
+            if not isinstance(error, Mapping):
+                return self._err("E_BAD_REQUEST", "khc-host 返回错误缺少 error 字段", **base)
+            err_code = _text(error.get("code")) or "E_BAD_REQUEST"
+            err_msg = _text(error.get("message")) or "khc-host 执行失败"
+            if (
+                version is not None
+                and self._version_older(version, module.MIN_SELF_UPGRADE_VERSION)
+                and err_code in ("E_UNKNOWN_VERB", "E_BAD_REQUEST", "E_PEER_FORBIDDEN")
+            ):
+                return self._err(
+                    "E_UPGRADE_UNSUPPORTED",
+                    f"Peer 脚本版本 {version} 早于 {module.MIN_SELF_UPGRADE_VERSION}，不支持面板一键升级，请先按更新命令手动升级一次",
+                    **base,
+                )
+            return self._err(err_code, err_msg, **base)
         if update_required:
             # 设计 §3.4/§8：脚本过旧 -> 提示主人在 Peer 上重跑接入命令（不自动覆盖脚本）。
             return self._err(

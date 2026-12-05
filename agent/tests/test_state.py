@@ -9,7 +9,15 @@ import unittest
 from unittest import mock
 
 from khc import Adapter, File
-from khc.state import agent_info, build_snapshot, build_state, host_info, tasks_summary
+from khc.state import (
+    agent_info,
+    build_snapshot,
+    build_state,
+    host_info,
+    is_routable_public_ip,
+    probe_public_ip,
+    tasks_summary,
+)
 
 from .support import FakeRunner, make_kernel, make_paths
 
@@ -193,6 +201,90 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["adapters"][0]["status"], {"app": "a1"})
         self.assertIn("boom", state["adapters"][1]["status"]["error"])
         self.assertEqual(state["adapters"][2]["status"], {"app": "a3"})
+
+    def test_public_ip_cached_and_force_reprobed(self) -> None:
+        clock = [1000.0]
+        calls: list[str] = []
+
+        def fake_fetcher() -> str:
+            calls.append("hit")
+            return "203.0.113.10\n" if len(calls) == 1 else "2001:db8::10"
+
+        kernel = make_kernel(
+            self.paths,
+            [ModeAdapter()],
+            runner=self.runner,
+            clock=lambda: clock[0],
+            public_ip_fetcher=fake_fetcher,
+        )
+        first = build_state(kernel)
+        self.assertEqual(first["host"].get("publicIp"), "203.0.113.10")
+        self.assertEqual(len(calls), 1)
+
+        # 缓存有效期内不重复触发外部探测（包括未满 60 秒的 force）
+        clock[0] += 30.0
+        second = build_state(kernel, force=True)
+        self.assertEqual(second["host"].get("publicIp"), "203.0.113.10")
+        self.assertEqual(len(calls), 1)
+
+        # force 且超过 60 秒允许刷新公网 IP
+        clock[0] += 65.0
+        third = build_state(kernel, force=True)
+        self.assertEqual(third["host"].get("publicIp"), "2001:db8::10")
+        self.assertEqual(len(calls), 2)
+
+        # /snapshot 10 秒轮询绝不触发公网 IP 探测
+        clock[0] += 4000.0
+        snap = build_snapshot(kernel)
+        self.assertNotIn("publicIp", snap["host"])
+        self.assertEqual(len(calls), 2)
+
+    def test_public_ip_rejects_private_and_invalid_addresses(self) -> None:
+        self.assertEqual(is_routable_public_ip(" 198.51.100.7 \n"), "198.51.100.7")
+        for bad in (
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.2",
+            "100.64.1.1",
+            "169.254.169.254",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            "not-an-ip",
+            "",
+        ):
+            self.assertIsNone(is_routable_public_ip(bad))
+        kernel = make_kernel(
+            self.paths,
+            [ModeAdapter()],
+            runner=self.runner,
+            public_ip_fetcher=lambda: "10.10.0.2",
+        )
+        state = build_state(kernel)
+        self.assertNotIn("publicIp", state["host"])
+
+    def test_public_ip_slow_fetcher_does_not_block_state(self) -> None:
+        def slow_fetcher() -> str:
+            time.sleep(0.18)
+            return "198.51.100.42"
+
+        kernel = make_kernel(
+            self.paths,
+            [ModeAdapter()],
+            runner=self.runner,
+            public_ip_fetcher=slow_fetcher,
+        )
+        with mock.patch("khc.state.PUBLIC_IP_WAIT_TIMEOUT", 0.02):
+            t0 = time.monotonic()
+            first = build_state(kernel)
+            elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.15)
+        self.assertNotIn("publicIp", first["host"])
+        time.sleep(0.22)
+        second = build_state(kernel)
+        self.assertEqual(second["host"].get("publicIp"), "198.51.100.42")
+        self.assertEqual(probe_public_ip(kernel), "198.51.100.42")
 
 
 if __name__ == "__main__":

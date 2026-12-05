@@ -152,6 +152,10 @@ const hubOpsRoute = createRoute({
   path: '/hubs/$hubId/ops',
   component: lazyRouteComponent(() => import('../pages/HubOpsPage')),
   beforeLoad: requireSession,
+  validateSearch: (search: Record<string, unknown>): { unit?: string; user?: string } => ({
+    unit: typeof search.unit === 'string' ? search.unit : undefined,
+    user: typeof search.user === 'string' ? search.user : undefined,
+  }),
 });
 
 const hubSitesRoute = createRoute({
@@ -164,11 +168,13 @@ const hubSitesRoute = createRoute({
     upstream?: string;
     peer?: string;
     tab?: string;
+    installed?: string;
   } => ({
     drawer: typeof search.drawer === 'string' ? search.drawer : undefined,
     upstream: typeof search.upstream === 'string' ? search.upstream : undefined,
     peer: typeof search.peer === 'string' ? search.peer : undefined,
     tab: typeof search.tab === 'string' ? search.tab : undefined,
+    installed: typeof search.installed === 'string' ? search.installed : undefined,
   }),
 });
 

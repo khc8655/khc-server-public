@@ -7,7 +7,7 @@
  * - 未装 WireGuard 时零 Peer/WireGuard 文案；四态完整
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
@@ -107,8 +107,31 @@ function buildOverviewResponse() {
       : null,
     managedServices: reachable
       ? [
-          { name: 'caddy', state: 'active' },
-          { name: 'khc-agent', state: 'active' },
+          { name: 'caddy', state: failedUnits.includes('caddy.service') ? 'failed' : 'active' },
+          { name: 'khc-agent', state: failedUnits.includes('khc-agent.service') ? 'failed' : 'active' },
+        ]
+      : [],
+    publicIp: reachable ? '198.51.100.10' : null,
+    installedServices: reachable
+      ? [
+          {
+            key: 'systemd:caddy.service',
+            name: 'caddy',
+            state: failedUnits.includes('caddy.service') ? 'failed' : 'running',
+            target: { kind: 'systemd', unit: 'caddy.service' },
+          },
+          {
+            key: 'systemd:khc-agent.service',
+            name: 'khc-agent',
+            state: failedUnits.includes('khc-agent.service') ? 'failed' : 'running',
+            target: { kind: 'systemd', unit: 'khc-agent.service' },
+          },
+          {
+            key: 'manifest:uptime-kuma:uptime-kuma',
+            name: 'uptime-kuma',
+            state: 'running',
+            target: { kind: 'manifest', manifestId: 'uptime-kuma', instance: 'uptime-kuma' },
+          },
         ]
       : [],
     failedUnits: reachable ? failedUnits : null,
@@ -219,10 +242,28 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(screen.getByText('证书库（不含自动签发）')).toBeTruthy();
     expect(screen.getByText(/HTTPS · 接入证书剩 45 天/)).toBeTruthy();
     expect(screen.getByText('Agent v0.6.3')).toBeTruthy();
-    expect(screen.getByText('blog')).toBeTruthy();
-    expect(screen.getByText('10.99.0.2:8080')).toBeTruthy();
-    expect(screen.getByText('phone')).toBeTruthy();
-    expect(screen.getByText('ssh')).toBeTruthy();
+    const appsCard = screen.getByText('服务与应用').closest('.ui-card') as HTMLElement;
+    expect(within(within(appsCard).getByText('blog').closest('button')!).getByText('正常')).toBeTruthy();
+    expect(within(within(appsCard).getByText('caddy').closest('button')!).getByText('运行中')).toBeTruthy();
+    expect(within(within(appsCard).getByText('khc-agent').closest('button')!).getByText('运行中')).toBeTruthy();
+    expect(within(within(appsCard).getByText('uptime-kuma').closest('button')!).getByText('运行中')).toBeTruthy();
+    expect(within(appsCard).getByText('隧道节点')).toBeTruthy();
+    expect(within(within(appsCard).getByText('phone').closest('button')!).getByText('在线')).toBeTruthy();
+    expect(within(within(appsCard).getByText('pad').closest('button')!).getByText('离线')).toBeTruthy();
+    // 统一行展示只呈现「名称 + 状态」，不堆叠上游地址，端口转发也不进入左侧服务与应用卡
+    expect(screen.queryByText('10.99.0.2:8080')).toBeNull();
+    expect(within(appsCard).queryByText('ssh')).toBeNull();
+    // 右侧主机卡展示 IP 地址（带复制按钮）与到期时间，并移除旧受管服务块
+    const hostCardEl = screen
+      .getAllByText('主机')
+      .find((el) => el.classList.contains('ui-card-title'))!
+      .closest('.ui-card') as HTMLElement;
+    expect(within(hostCardEl).getByText('IP 地址')).toBeTruthy();
+    expect(within(hostCardEl).getByText('198.51.100.10')).toBeTruthy();
+    expect(within(hostCardEl).getByRole('button', { name: '复制' })).toBeTruthy();
+    expect(within(hostCardEl).getByText('到期时间')).toBeTruthy();
+    expect(within(hostCardEl).getByText('未设置')).toBeTruthy();
+    expect(screen.queryByText('受管服务')).toBeNull();
     expect(screen.getByText('12.4%')).toBeTruthy();
     expect(screen.getByText('25%')).toBeTruthy();
     expect(screen.getByText('41%')).toBeTruthy();
@@ -287,6 +328,7 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     const main = container.querySelector('.ui-hub-content')?.textContent ?? '';
     expect(main).not.toMatch(/peer/i);
     expect(main).not.toMatch(/wireguard/i);
+    expect(screen.queryByText('隧道节点')).toBeNull();
     expect(screen.queryByText('暂无')).toBeNull();
     expect(screen.queryByText('0 / 0')).toBeNull();
   });
@@ -345,10 +387,12 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(triage).not.toContain('fwupd');
   });
 
-  it('面板受管单元失败：进「需要处理」且在主机卡片显示失败计数', async () => {
+  it('面板受管单元失败：进「需要处理」且在服务与应用列表显示失败状态', async () => {
     failedUnits = ['khc-agent.service', 'caddy.service'];
     const { container } = await renderOverview();
-    await screen.findByText('2 个失败');
+    expect((await screen.findAllByText('服务失败')).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('失败').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('受管服务')).toBeNull();
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(triage).toContain('khc-agent.service');
     expect(triage).toContain('caddy.service');
@@ -362,29 +406,94 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
   });
 
-  it('U4 节点到期：标题栏渲染徽标，≤14 天与到期当天进入「需要处理」并链到设置页', async () => {
-    nodeExpiresAt = '2026-11-26';
-    overviewPatch = { expiresAt: '2026-11-26', expiresDaysLeft: 5 };
+  it('U4 节点到期（30 天阈值）：主机卡片展示到期日与临期高亮，标题栏不再重复徽标', async () => {
+    nodeExpiresAt = '2026-12-31';
+    overviewPatch = { expiresAt: '2026-12-31', expiresDaysLeft: 40 };
+    const neutralRender = await renderOverview();
+    expect(await screen.findByText('2026-12-31')).toBeTruthy();
+    expect(neutralRender.container.querySelector('.ui-expiry-chip')).toBeNull();
+    expect(neutralRender.container.querySelector('.ui-triage-strip')?.textContent ?? '').not.toContain(
+      '即将到期',
+    );
+    cleanup();
+
+    nodeExpiresAt = '2026-12-10';
+    overviewPatch = { expiresAt: '2026-12-10', expiresDaysLeft: 20 };
     const warnRender = await renderOverview();
-    expect(await screen.findByText('到期剩 5 天')).toBeTruthy();
-    expect(warnRender.container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe(
-      '到期剩 5 天',
+    expect(await screen.findByText('2026-12-10 · 剩 20 天')).toBeTruthy();
+    expect(warnRender.container.querySelector('.ui-expiry-chip')).toBeNull();
+    expect(warnRender.container.querySelector('.ui-host-expiry.is-warn')?.textContent).toBe(
+      '2026-12-10 · 剩 20 天',
     );
     const warnTriage = warnRender.container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(warnTriage).toContain('即将到期');
-    expect(warnTriage).toContain('节点到期剩 5 天');
+    expect(warnTriage).toContain('节点到期剩 20 天');
     cleanup();
 
     nodeExpiresAt = '2026-11-21';
     overviewPatch = { expiresAt: '2026-11-21', expiresDaysLeft: 0 };
     const dueRender = await renderOverview();
-    expect(await screen.findByText('今日到期')).toBeTruthy();
-    expect(dueRender.container.querySelector('.ui-expiry-chip--danger')?.textContent).toBe(
-      '今日到期',
+    expect(await screen.findByText('2026-11-21 · 今日到期')).toBeTruthy();
+    expect(dueRender.container.querySelector('.ui-expiry-chip')).toBeNull();
+    expect(dueRender.container.querySelector('.ui-host-expiry.is-danger')?.textContent).toBe(
+      '2026-11-21 · 今日到期',
     );
     const dueTriage = dueRender.container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(dueTriage).toContain('节点已过期');
     expect(dueTriage).toContain('节点今日到期');
+  });
+
+  it('publicIp 为空与无已发布应用/服务时展示空态占位；点击各行跳转到对应详情抽屉', async () => {
+    overviewPatch = {
+      publicIp: null,
+      apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
+      installedServices: [],
+    };
+    await renderOverview();
+    expect(await screen.findByText('未探测')).toBeTruthy();
+    expect(screen.getByText('暂无已发布应用')).toBeTruthy();
+    expect(screen.getByText('尚未安装服务')).toBeTruthy();
+    cleanup();
+
+    overviewPatch = {};
+    const appClick = await renderOverview();
+    await userEvent.click(await screen.findByText('blog'));
+    await waitFor(() => {
+      expect(appClick.router.state.location.pathname).toBe('/hubs/x86-2/sites');
+      expect((appClick.router.state.location.search as Record<string, unknown>).drawer).toBe(
+        'site:blog',
+      );
+    });
+    cleanup();
+
+    const systemdClick = await renderOverview();
+    await userEvent.click(await screen.findByText('caddy'));
+    await waitFor(() => {
+      expect(systemdClick.router.state.location.pathname).toBe('/hubs/x86-2/ops');
+      expect((systemdClick.router.state.location.search as Record<string, unknown>).unit).toBe(
+        'caddy.service',
+      );
+    });
+    cleanup();
+
+    const manifestClick = await renderOverview();
+    await userEvent.click(await screen.findByText('uptime-kuma'));
+    await waitFor(() => {
+      expect(manifestClick.router.state.location.pathname).toBe('/hubs/x86-2/sites');
+      expect((manifestClick.router.state.location.search as Record<string, unknown>).installed).toBe(
+        'uptime-kuma::uptime-kuma',
+      );
+    });
+    cleanup();
+
+    const peerClick = await renderOverview();
+    await userEvent.click(await screen.findByText('phone'));
+    await waitFor(() => {
+      expect(peerClick.router.state.location.pathname).toBe('/hubs/x86-2/wireguard');
+      expect((peerClick.router.state.location.search as Record<string, unknown>).drawer).toBe(
+        'peer:phone',
+      );
+    });
   });
 
   it('Agent 落后发布清单时在「需要处理」提示可升级并直达节点设置，已是最新版时不提示', async () => {

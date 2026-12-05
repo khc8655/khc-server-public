@@ -7,6 +7,7 @@
  */
 
 export const EXPIRY_WARN_DAYS = 14;
+export const NODE_EXPIRY_WARN_DAYS = 30;
 export const EXPIRY_DANGER_DAYS = 0;
 
 export const RESOURCE_THRESHOLDS = {
@@ -33,6 +34,22 @@ export function expiryTone(
   if (days === null || days === undefined) return 'neutral';
   if (days <= EXPIRY_DANGER_DAYS) return 'danger';
   if (days <= EXPIRY_WARN_DAYS) return 'warn';
+  return healthy;
+}
+
+/** 节点剩余天数是否进入提醒区（到期前 1 个月 = ≤30 天，含已过期）。null/undefined 视为未设置。 */
+export function isNodeExpiringSoon(days: number | null | undefined): days is number {
+  return days !== null && days !== undefined && days <= NODE_EXPIRY_WARN_DAYS;
+}
+
+/** 节点到期天数 → 色调（≤0 天危险红，1–30 天提醒琥珀，>30 天中性）。 */
+export function nodeExpiryTone(
+  days: number | null | undefined,
+  healthy: 'ok' | 'neutral' = 'neutral',
+): ThresholdTone {
+  if (days === null || days === undefined) return 'neutral';
+  if (days <= EXPIRY_DANGER_DAYS) return 'danger';
+  if (days <= NODE_EXPIRY_WARN_DAYS) return 'warn';
   return healthy;
 }
 

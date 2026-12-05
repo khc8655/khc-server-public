@@ -2,7 +2,12 @@ import type { ReactNode } from 'react';
 import type { Node, NodeAccessCert, NodeAccessMode } from '@khc/contracts';
 import { fmt, zh } from '../i18n/zh';
 import { Truncate, type Tone } from '../ui';
-import { expiryTone, isExpiringSoon } from '../registry/thresholds';
+import {
+  NODE_EXPIRY_WARN_DAYS,
+  expiryTone,
+  isExpiringSoon,
+  nodeExpiryTone,
+} from '../registry/thresholds';
 
 /** 提取接入地址的主机与非默认端口（去掉 http(s):// 与末尾斜杠）。 */
 export function endpointHost(endpoint: string | null | undefined): string {
@@ -223,7 +228,7 @@ export function daysLeftFromDate(
   return Object.is(raw, -0) ? 0 : raw;
 }
 
-/** 节点到期徽标（U4）：>14 天中性灰，1–14 天提醒黄，≤0 天警告红；未设置不渲染。 */
+/** 节点到期徽标（U4 + B2）：>30 天中性灰 `到期 YYYY-MM-DD`，1–30 天提醒黄 `到期剩 N 天`，≤0 天警告红；未设置不渲染。 */
 export function NodeExpiryChip({
   expiresAt,
   daysLeft,
@@ -234,13 +239,15 @@ export function NodeExpiryChip({
   if (!expiresAt) return null;
   const left = daysLeft ?? daysLeftFromDate(expiresAt);
   if (left === null) return null;
-  const tone = expiryTone(left, 'neutral') as 'neutral' | 'warn' | 'danger';
+  const tone = nodeExpiryTone(left, 'neutral') as 'neutral' | 'warn' | 'danger';
   const text =
     left < 0
       ? fmt(zh.overview.expiryExpiredDays, { days: Math.abs(left) })
       : left === 0
         ? zh.overview.expiryToday
-        : fmt(zh.overview.expiryDaysLeft, { days: left });
+        : left <= NODE_EXPIRY_WARN_DAYS
+          ? fmt(zh.overview.expiryDaysLeft, { days: left })
+          : fmt(zh.overview.expiryOnDate, { date: expiresAt });
   return (
     <span
       className={`ui-expiry-chip ui-expiry-chip--${tone} num`}

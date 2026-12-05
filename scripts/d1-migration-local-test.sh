@@ -42,6 +42,19 @@ apply_file() {
   wrangler d1 execute "$DB" --local --persist-to "$persist" --file="$file" >/dev/null 2>&1
 }
 
+apply_batch() {
+  local persist="$1"
+  shift
+  local batch="$TMP/_batch_$$_$RANDOM.sql"
+  : > "$batch"
+  local f
+  for f in "$@"; do
+    cat "$f" >> "$batch"
+    printf '\n' >> "$batch"
+  done
+  apply_file "$persist" "$batch"
+}
+
 query() {
   local persist="$1" sql="$2"
   wrangler d1 execute "$DB" --local --persist-to "$persist" --command "$sql" --json 2>/dev/null
@@ -93,7 +106,7 @@ for table in nodes app_configs revisions audit certificates settings rate_limit 
   contains "$TABLES" "\"name\": \"$table\"" && ok "表存在 $table" || bad "缺少表 $table"
 done
 NODE_COLS="$(query "$FULL" "PRAGMA table_info(nodes)")"
-for col in live_endpoint rev_epoch domain access_mode tunnel_id allow_insecure expires_at tls_cert_id; do
+for col in live_endpoint rev_epoch domain access_mode tunnel_id allow_insecure expires_at tls_cert_id location; do
   contains "$NODE_COLS" "\"name\": \"$col\"" && ok "nodes.$col 存在" || bad "缺少 nodes.$col"
 done
 APP_COLS="$(query "$FULL" "PRAGMA table_info(app_configs)")"
@@ -103,18 +116,25 @@ for col in acme_provider acme_credential_key acme_ca acme_key_type auto_sync; do
   contains "$CERT_COLS" "\"name\": \"$col\"" && ok "certificates.$col 存在" || bad "缺少 certificates.$col"
 done
 
-section "3) 存量数据前向兼容（0001–0004 → 0005–0015）"
+section "3) 存量数据前向兼容（0001–0004 → 0005+）"
 LEGACY="$TMP/legacy"
-for f in 0001_init.sql 0002_c3.sql 0003_live_endpoint.sql 0004_last_apply_error.sql; do
-  apply_file "$LEGACY" "migrations/$f" || bad "应用 $f 失败"
-done
+apply_batch "$LEGACY" \
+  migrations/0001_init.sql \
+  migrations/0002_c3.sql \
+  migrations/0003_live_endpoint.sql \
+  migrations/0004_last_apply_error.sql || bad "应用 0001–0004 失败"
 INSERT="INSERT INTO nodes (id, name, endpoint, tunnel_endpoint, live_endpoint, preferred_route, token_enc, last_seen_at, last_state_json, created_at, updated_at) VALUES ('nd_legacy1', 'a', 'https://a.example.com', NULL, NULL, 'direct', 'enc-a', NULL, '{\"x\":1}', 1, 1), ('nd_legacy2', 'b', 'https://b.example.com', NULL, NULL, 'direct', 'enc-b', NULL, '{\"x\":2}', 1, 1)"
 query "$LEGACY" "$INSERT" >/dev/null 2>&1 && ok "写入旧节点（含 last_state_json）" || bad "写入旧节点失败"
-for f in 0005_clear_runtime_state.sql 0006_rate_limit.sql 0007_rev_epoch.sql 0008_node_domain.sql 0009_ssh_keys.sql 0010_node_access.sql 0011_cert_acme_meta.sql 0012_app_configs_summary.sql 0013_app_manifests.sql 0014_node_expires_at.sql 0015_cert_auto_sync.sql 0016_node_tls_cert.sql; do
-  apply_file "$LEGACY" "migrations/$f" || bad "应用 $f 失败"
+POST_0004=()
+for f in migrations/0*.sql; do
+  case "$(basename "$f")" in
+    000[1-4]_*) continue ;;
+    *) POST_0004+=("$f") ;;
+  esac
 done
-ROWS_JSON="$(query "$LEGACY" "SELECT id, rev_epoch, access_mode, allow_insecure, domain, last_state_json, expires_at, tls_cert_id FROM nodes ORDER BY id")"
-ROWS="$(json_values "id,rev_epoch,access_mode,allow_insecure,domain,last_state_json,expires_at,tls_cert_id" "$ROWS_JSON")"
+apply_batch "$LEGACY" "${POST_0004[@]}" || bad "应用 0005+ 迁移失败"
+ROWS_JSON="$(query "$LEGACY" "SELECT id, rev_epoch, access_mode, allow_insecure, domain, last_state_json, expires_at, tls_cert_id, location FROM nodes ORDER BY id")"
+ROWS="$(json_values "id,rev_epoch,access_mode,allow_insecure,domain,last_state_json,expires_at,tls_cert_id,location" "$ROWS_JSON")"
 EPOCHS="$(printf '%s\n' "$ROWS" | cut -f2)"
 COUNT="$(printf '%s\n' "$EPOCHS" | wc -l | tr -d ' ')"
 UNIQUE="$(printf '%s\n' "$EPOCHS" | sort -u | wc -l | tr -d ' ')"
@@ -134,10 +154,10 @@ if printf '%s\n' "$ROWS" | cut -f4 | grep -Eqv '^0$'; then
 else
   ok "0010 allow_insecure 默认 0"
 fi
-if printf '%s\n' "$ROWS" | cut -f3 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f5 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f7 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f8 | grep -Eqv '^$'; then
-  bad "0010/0008/0014/0016 新列默认值不是 NULL"
+if printf '%s\n' "$ROWS" | cut -f3 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f5 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f7 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f8 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f9 | grep -Eqv '^$'; then
+  bad "0010/0008/0014/0016/0017 新列默认值不是 NULL"
 else
-  ok "0010/0008/0014/0016 新列默认 NULL（兼容旧节点）"
+  ok "0010/0008/0014/0016/0017 新列默认 NULL（兼容旧节点）"
 fi
 
 section "4) scripts/d1-baseline.mjs 基线演练（真本地 wrangler D1）"
@@ -158,10 +178,7 @@ fi
 
 # 4b: 0001–0013 手工建库（无 d1_migrations）→ baseline 登记 13 条 → migrations apply 为 no-op → 幂等复跑
 MANUAL_D1="$TMP/baseline-manual"
-for f in migrations/000[1-9]_*.sql migrations/001[0-3]_*.sql; do
-  [ -e "$f" ] || continue
-  apply_file "$MANUAL_D1" "$f" || bad "4b 预填 $f 失败"
-done
+apply_batch "$MANUAL_D1" migrations/000[1-9]_*.sql migrations/001[0-3]_*.sql || bad "4b 预填 0001–0013 失败"
 if BASE_OK_OUT="$(node scripts/d1-baseline.mjs --local --persist-to "$MANUAL_D1" 2>&1)" \
   && contains "$BASE_OK_OUT" "13 条"; then
   ok "4b 0001–0013 存量库 baseline 登记 13 条"
@@ -194,10 +211,7 @@ fi
 
 # 4c: 缺 0013 的不完整存量库 → fail-closed 且不建 d1_migrations
 PARTIAL_D1="$TMP/baseline-partial"
-for f in migrations/000[1-9]_*.sql migrations/001[0-2]_*.sql; do
-  [ -e "$f" ] || continue
-  apply_file "$PARTIAL_D1" "$f" || bad "4c 预填 $f 失败"
-done
+apply_batch "$PARTIAL_D1" migrations/000[1-9]_*.sql migrations/001[0-2]_*.sql || bad "4c 预填 0001–0012 失败"
 if BASE_FAIL_OUT="$(node scripts/d1-baseline.mjs --local --persist-to "$PARTIAL_D1" 2>&1)"; then
   printf '%s\n' "$BASE_FAIL_OUT"
   bad "4c 缺 0013 时 baseline 应报错退出"

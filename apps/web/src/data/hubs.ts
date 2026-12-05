@@ -1,6 +1,7 @@
 /** 节点（Hub）API 封装。 */
 import {
   appConfigListResponseSchema,
+  nodeGeoIpResponseSchema,
   nodeListResponseSchema,
   nodeOverviewResponseSchema,
   nodeProbeResponseSchema,
@@ -10,6 +11,7 @@ import {
   type AppConfigListResponse,
   type CreateNodeRequest,
   type Node,
+  type NodeGeoIpResponse,
   type NodeOverviewResponse,
   type NodeProbeResponse,
   type UpdateNodeRequest,
@@ -76,4 +78,10 @@ export async function fetchHubOverview(
   const query = options.force ? '?force=1' : '';
   const body = await apiRequest(`/api/v1/nodes/${encodeURIComponent(hubId)}/overview${query}`);
   return nodeOverviewResponseSchema.parse(body);
+}
+
+/** 按公网 IP 查询主机位置（仅控制面查询，不连节点）。 */
+export async function fetchNodeGeoIp(ip: string): Promise<NodeGeoIpResponse> {
+  const body = await apiRequest(`/api/v1/nodes/geoip?ip=${encodeURIComponent(ip.trim())}`);
+  return nodeGeoIpResponseSchema.parse(body);
 }

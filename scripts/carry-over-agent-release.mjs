@@ -31,9 +31,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   selectPreviousRelease,
   sha256,
+  verifyKhcHostSignature,
   verifyManifestSignature,
 } from './lib/agent-manifest.mjs';
 export { readBuiltinPubkey } from './verify-agent-release.mjs';
+
+const DEFAULT_DEST = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'apps/web/public/agent',
+);
 
 function arg(name, fallback = undefined) {
   const index = process.argv.indexOf(`--${name}`);
@@ -127,9 +134,61 @@ export async function carryOverPrevious({
   return { ok: true, previous, reason: `已取回 ${previous.version}（${baseName}，sha 已核对）`, now: now() };
 }
 
+/**
+ * fail-open 拉取线上 `/agent/khc-host-signatures.json`，验签过滤后写入 `<destDir>/khc-host-signatures.prev.json`，
+ * 供 `sign-khc-host.mjs --previous` 合并保留历史脚本版本（不阻塞发版，不污染最终静态资产）。
+ */
+export async function carryOverKhcHostSignatures({
+  origin,
+  destDir,
+  pubkeyB64,
+  fetchImpl = globalThis.fetch,
+}) {
+  const base = String(origin ?? '').trim().replace(/\/+$/, '');
+  if (!base) return { ok: false, count: 0, reason: '未提供发布源 origin' };
+  let response;
+  try {
+    response = await fetchImpl(`${base}/agent/khc-host-signatures.json`, {
+      headers: { accept: 'application/json' },
+    });
+  } catch (error) {
+    return { ok: false, count: 0, reason: `读取线上 khc-host 签名束失败：${error.message}` };
+  }
+  if (!response || !response.ok) {
+    return { ok: false, count: 0, reason: `线上 khc-host 签名束返回 HTTP ${response?.status ?? '?'}` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(await response.text());
+  } catch (error) {
+    return { ok: false, count: 0, reason: `线上 khc-host 签名束不是合法 JSON：${error.message}` };
+  }
+  const rawSigs = parsed && typeof parsed === 'object' ? parsed.signatures : null;
+  if (!rawSigs || typeof rawSigs !== 'object' || Array.isArray(rawSigs)) {
+    return { ok: false, count: 0, reason: '线上 khc-host 签名束缺少 signatures 对象' };
+  }
+  const valid = {};
+  for (const [ver, env] of Object.entries(rawSigs)) {
+    if (verifyKhcHostSignature(env, pubkeyB64, { version: ver })) {
+      valid[ver] = env;
+    }
+  }
+  const count = Object.keys(valid).length;
+  if (count === 0) {
+    return { ok: false, count: 0, reason: '线上 khc-host 签名束无通过验签的条目' };
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(destDir, 'khc-host-signatures.prev.json'),
+    `${JSON.stringify({ version: 1, signatures: valid }, null, 2)}\n`,
+    { encoding: 'utf8' },
+  );
+  return { ok: true, count, reason: `已取回 ${count} 个 khc-host 历史签名` };
+}
+
 async function main() {
   const origin = arg('origin', process.env.CARRY_OVER_FROM ?? '');
-  const destDir = path.resolve(arg('dest', path.join(REPO_ROOT, 'apps/web/public/agent')));
+  const destDir = path.resolve(arg('dest', DEFAULT_DEST));
   const newVersion = arg('new-version', '');
   const summaryPath = arg('summary', '');
 
@@ -166,6 +225,8 @@ async function main() {
       '',
     ]);
   }
+  const hostSigsResult = await carryOverKhcHostSignatures({ origin, destDir, pubkeyB64 });
+  console.error(`[carry-over] khc-host: ${hostSigsResult.reason}`);
   console.log(JSON.stringify(result));
   return 0;
 }

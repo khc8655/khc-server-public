@@ -54,3 +54,8 @@
   脚本不可远程覆盖），**不是**把"Hub 失陷"降为无害。
 - 待办（本批明确不做、仅列档，等后续拍板）：`keys.add` / `cron.set` 收窄为仅 `target=self`，
   或 Peer 侧本地 opt-in 开关文件（Hub 不可远程覆盖）作为接入前置条件。
+
+## 补记（2026-12-05，离线签名一键升级）
+
+- 为减少每次 `khc-host` 版本演进后逐台登录 Peer 粘贴长命令的维护摩擦，从 `khc-host` `1.10.0`（Agent `0.16.0`）起，允许管理员在面板通过原地 L2 确认发起 `self.upgrade` 一键更新 Peer 静态脚本（旁侧仍保留手动命令兜底）；早于 `1.10.0` 的存量节点继续由更新命令引导最后一次手动过渡。
+- 信任边界不降级：CI 用离线 `AGENT_RELEASE_SIGN_KEY` 对编译好的 `khc-host` 单文件签发 `{kind:"khc-host-script-v1", version, sha256}`；Peer 本地内置与 `release_verify.py` 同源的 Ed25519 公钥独立验签、拒绝版本降级并执行「`py_compile` + `--peer version` 前置自检 + `.bak` 原子替换 + 复验失败自动回滚」，只改动 `/usr/local/sbin/khc-host`。Hub 即使完全失陷也无私钥，仍无法向 Peer 注入未签名脚本。

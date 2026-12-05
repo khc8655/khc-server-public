@@ -22,6 +22,8 @@ import {
   pickPreferredCertId,
 } from '../../data/certs';
 import { listTunnels } from '../../data/tunnels';
+import { fetchNodeGeoIp } from '../../data/hubs';
+import { daysLeftFromDate } from '../../patterns/NodePresentation';
 import {
   HTTPS_PORT_OPTIONS,
   buildDomainEndpoint,
@@ -76,6 +78,10 @@ export interface NodeAccessDraft {
   /** IP 直连模式：可选自动代建 DNS 记录（多凭据模型） */
   dnsZoneId: string;
   dnsSubdomain: string;
+  /** 节点主机位置（可选，最长 64 字符） */
+  location: string;
+  /** 节点固定到期日期 YYYY-MM-DD（可选） */
+  expiresAt: string;
 }
 
 const DOMAIN_RE = /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
@@ -184,6 +190,8 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
       insecureConfirmed: false,
       dnsZoneId: '',
       dnsSubdomain: '',
+      location: '',
+      expiresAt: '',
     };
   }
 
@@ -235,6 +243,8 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
     insecureConfirmed: node.allowInsecure || protocol === 'http:',
     dnsZoneId: '',
     dnsSubdomain: '',
+    location: node.location ?? '',
+    expiresAt: node.expiresAt ?? '',
   };
 }
 
@@ -244,6 +254,10 @@ export function accessDraftIssue(
   options?: { requireName?: boolean },
 ): string | null {
   if (options?.requireName && !draft.name.trim()) return zh.access.nameRequired;
+  if (draft.location.trim().length > 64) return zh.access.locationTooLong;
+  if (draft.expiresAt.trim() && daysLeftFromDate(draft.expiresAt) === null) {
+    return zh.access.expiresAtInvalid;
+  }
 
   if (draft.accessMode === 'domain') {
     if (draft.domainSource === 'manual') {
@@ -288,12 +302,20 @@ export function accessDraftDirty(draft: NodeAccessDraft): boolean {
     draft.ipHost.trim().length > 0 ||
     draft.insecureConfirmed ||
     draft.dnsZoneId.length > 0 ||
-    draft.dnsSubdomain.trim().length > 0
+    draft.dnsSubdomain.trim().length > 0 ||
+    draft.location.trim().length > 0 ||
+    draft.expiresAt.trim().length > 0
   );
 }
 
 export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
   const name = draft.name.trim();
+  const location = draft.location.trim();
+  const expiresAt = draft.expiresAt.trim();
+  const meta = {
+    ...(location ? { location } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
   if (draft.accessMode === 'domain') {
     const domain = normalizeDomain(draft.domain);
     return {
@@ -302,6 +324,7 @@ export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
       endpoint: buildDomainEndpoint(domain, draft.domainPort),
       domain,
       ...(draft.tlsCertId ? { tlsCertId: draft.tlsCertId } : {}),
+      ...meta,
     };
   }
   if (draft.accessMode === 'tunnel') {
@@ -310,6 +333,7 @@ export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
       name,
       accessMode: 'tunnel',
       tunnelId: draft.tunnelId.trim(),
+      ...meta,
     };
   }
   return {
@@ -317,10 +341,27 @@ export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
     accessMode: 'ip',
     endpoint: buildIpEndpoint(draft.ipHost, draft.ipPort),
     allowInsecure: true,
+    ...meta,
   };
 }
 
-export function toPatchPayload(draft: NodeAccessDraft): UpdateNodeRequest {
+export function toPatchPayload(
+  draft: NodeAccessDraft,
+  baseline?: Pick<NodeAccessDraft, 'location' | 'expiresAt'>,
+): UpdateNodeRequest {
+  const location = draft.location.trim();
+  const expiresAt = draft.expiresAt.trim();
+  const metaPatch: Partial<Pick<UpdateNodeRequest, 'location' | 'expiresAt'>> = {};
+  if (location) {
+    metaPatch.location = location;
+  } else if (baseline && baseline.location.trim()) {
+    metaPatch.location = null;
+  }
+  if (expiresAt) {
+    metaPatch.expiresAt = expiresAt;
+  } else if (baseline && baseline.expiresAt.trim()) {
+    metaPatch.expiresAt = null;
+  }
   if (draft.accessMode === 'domain') {
     const domain = normalizeDomain(draft.domain);
     return {
@@ -328,15 +369,17 @@ export function toPatchPayload(draft: NodeAccessDraft): UpdateNodeRequest {
       endpoint: buildDomainEndpoint(domain, draft.domainPort),
       domain,
       tlsCertId: draft.tlsCertId ? draft.tlsCertId : null,
+      ...metaPatch,
     };
   }
   if (draft.accessMode === 'tunnel') {
-    return { accessMode: 'tunnel', tunnelId: draft.tunnelId.trim() };
+    return { accessMode: 'tunnel', tunnelId: draft.tunnelId.trim(), ...metaPatch };
   }
   return {
     accessMode: 'ip',
     endpoint: buildIpEndpoint(draft.ipHost, draft.ipPort),
     allowInsecure: true,
+    ...metaPatch,
   };
 }
 
@@ -393,6 +436,8 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
     dnsStatus?: number;
     error?: string;
   } | null>(null);
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [geoHint, setGeoHint] = useState<string | null>(null);
 
   const update = (patch: Partial<NodeAccessDraft>) => onChange({ ...draft, ...patch });
 
@@ -457,6 +502,74 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
     }
   }, [certsData, domainReady, mode, normalizedDomain, draft.accessMode, onChange]);
 
+  const isLiteralIp = (host: string): boolean => {
+    const clean = cleanHost(host);
+    return IPV4_RE.test(clean) || (clean.includes(':') && clean !== '::1');
+  };
+
+  const lookupAndFillGeo = async (ip: string, opts: { auto?: boolean } = {}) => {
+    const clean = cleanHost(ip);
+    if (!isLiteralIp(clean)) {
+      if (!opts.auto) setGeoHint(zh.access.locationDetectNeedIp);
+      return;
+    }
+    setGeoBusy(true);
+    if (!opts.auto) setGeoHint(null);
+    try {
+      const res = await fetchNodeGeoIp(clean);
+      if (res.location) {
+        if (!opts.auto || !draftRef.current.location.trim()) {
+          onChange({ ...draftRef.current, location: res.location });
+        }
+        setGeoHint(null);
+      } else if (!opts.auto) {
+        setGeoHint(zh.access.locationDetectEmpty);
+      }
+    } catch {
+      if (!opts.auto) setGeoHint(zh.access.locationDetectFailed);
+    } finally {
+      setGeoBusy(false);
+    }
+  };
+
+  const handleDetectLocation = async () => {
+    setGeoHint(null);
+    if (draft.accessMode === 'ip') {
+      await lookupAndFillGeo(draft.ipHost);
+      return;
+    }
+    if (draft.accessMode === 'domain') {
+      const existingIp = activeResolve?.resolved ? activeResolve.answers?.[0] : undefined;
+      if (existingIp) {
+        await lookupAndFillGeo(existingIp);
+        return;
+      }
+      if (!domainReady) {
+        setGeoHint(zh.access.locationDetectNeedIp);
+        return;
+      }
+      setGeoBusy(true);
+      try {
+        const res = await checkCfDnsResolve({
+          name: normalizedDomain,
+          type: selectedCandidate?.record.type,
+        });
+        const firstIp = res.resolved ? res.answers[0] : undefined;
+        if (!firstIp) {
+          setGeoHint(zh.access.locationDetectNeedIp);
+          return;
+        }
+        await lookupAndFillGeo(firstIp);
+      } catch {
+        setGeoHint(zh.access.locationDetectFailed);
+      } finally {
+        setGeoBusy(false);
+      }
+      return;
+    }
+    setGeoHint(zh.access.locationDetectNeedIp);
+  };
+
   const handleResolveCheck = async () => {
     if (!domainReady) return;
     const targetDomain = normalizedDomain;
@@ -473,6 +586,9 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
         answers: res.answers,
         dnsStatus: res.status,
       });
+      if (res.resolved && res.answers[0] && !draftRef.current.location.trim()) {
+        void lookupAndFillGeo(res.answers[0], { auto: true });
+      }
     } catch (error) {
       setResolveState({
         domain: targetDomain,
@@ -933,6 +1049,11 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
               mono
               placeholder={zh.access.ipHostPlaceholder}
               onChange={(value) => update({ ipHost: value })}
+              onBlur={() => {
+                if (!draftRef.current.location.trim() && isLiteralIp(draftRef.current.ipHost)) {
+                  void lookupAndFillGeo(draftRef.current.ipHost, { auto: true });
+                }
+              }}
             />
           </Field>
           <Field id="access-ip-port" label={zh.access.ipPortLabel} error={ipPortError} required>
@@ -1010,6 +1131,73 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
           ) : null}
         </Stack>
       ) : null}
+
+      <Field
+        id="access-location"
+        label={zh.access.locationLabel}
+        help={zh.access.locationHelp}
+        error={
+          draft.location.trim().length > 64
+            ? zh.access.locationTooLong
+            : (geoHint ?? undefined)
+        }
+      >
+        <Row gap={2} align="center">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <TextInput
+              id="access-location"
+              value={draft.location}
+              invalid={draft.location.trim().length > 64}
+              placeholder={zh.access.locationPlaceholder}
+              onChange={(value) => {
+                setGeoHint(null);
+                update({ location: value });
+              }}
+            />
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            label={zh.access.locationDetectAction}
+            loading={geoBusy}
+            disabled={draft.accessMode === 'tunnel'}
+            disabledReason={draft.accessMode === 'tunnel' ? zh.access.locationDetectNeedIp : undefined}
+            onClick={() => void handleDetectLocation()}
+          />
+        </Row>
+      </Field>
+
+      <Field
+        id="access-expires-at"
+        label={zh.access.expiresAtLabel}
+        help={zh.access.expiresAtHelp}
+        error={
+          draft.expiresAt.trim() && daysLeftFromDate(draft.expiresAt) === null
+            ? zh.access.expiresAtInvalid
+            : undefined
+        }
+      >
+        <Row gap={2} align="center">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <TextInput
+              id="access-expires-at"
+              type="date"
+              value={draft.expiresAt}
+              mono
+              invalid={Boolean(draft.expiresAt.trim() && daysLeftFromDate(draft.expiresAt) === null)}
+              onChange={(expiresAt) => update({ expiresAt })}
+            />
+          </div>
+          {draft.expiresAt ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              label={zh.access.clearValue}
+              onClick={() => update({ expiresAt: '' })}
+            />
+          ) : null}
+        </Row>
+      </Field>
 
     </Stack>
   );

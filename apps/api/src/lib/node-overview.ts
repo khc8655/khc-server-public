@@ -20,11 +20,14 @@ import type {
   OverviewAppItem,
   OverviewForwardItem,
   OverviewHostInfo,
+  OverviewInstalledService,
+  OverviewInstalledServiceState,
   OverviewManagedService,
   OverviewPeerItem,
   TlsProbe,
 } from '@khc/contracts';
 import type { StoredNode } from '../domain/repos';
+import { isCloudflareEdgeIp, isRoutablePublicIp } from './geoip';
 import type { AppConfigLike } from './node-summary';
 
 /** 证书与节点临期进入「需要处理」的天数阈值（含已过期）。 */
@@ -708,9 +711,183 @@ export function daysLeftFromCalendarDate(
   return normalizeZero(Math.round((dt.getTime() - todayUtcMs) / (DAY_SECONDS * 1000)));
 }
 
+const SKIP_GENERIC_ADAPTERS = new Set([
+  'caddy-site',
+  'wireguard',
+  'port-forward',
+  'certificates',
+  'host-ops',
+  'app-catalog',
+]);
+
+/**
+ * 推导节点公网 IP：
+ * 1. 优先采纳 Agent `/state` 的 `host.publicIp`（Tunnel / 橙云节点也能拿到真实出口 IP）；
+ * 2. 旧 Agent 未上报时，仅 `accessMode === 'ip'`（或 endpoint 为非 Cloudflare 的裸公网 IP）回退该字面 IP；
+ * 3. Tunnel / 域名模式不用边缘 IP 冒充，未探得返回 null。
+ */
+export function deriveNodePublicIp(
+  node: Pick<StoredNode, 'endpoint' | 'accessMode'>,
+  state: AgentState | null,
+): string | null {
+  const host = asRecord(state?.host);
+  const reported = isRoutablePublicIp(typeof host?.publicIp === 'string' ? host.publicIp : null);
+  if (reported) return reported;
+
+  const hostLiteral = extractHostname(node.endpoint);
+  const literalIp = isRoutablePublicIp(hostLiteral);
+  if (literalIp && (node.accessMode === 'ip' || !isCloudflareEdgeIp(literalIp))) {
+    return literalIp;
+  }
+  return null;
+}
+
+function mapSystemdUnitState(
+  rawState: string | undefined,
+  unitName: string,
+  failedSet: ReadonlySet<string>,
+  defaultIfOnline: OverviewInstalledServiceState = 'unknown',
+): OverviewInstalledServiceState {
+  if (failedSet.has(unitName) || rawState === 'failed') return 'failed';
+  if (
+    rawState === 'active' ||
+    rawState === 'running' ||
+    rawState === 'activating' ||
+    rawState === 'reloading'
+  ) {
+    return 'running';
+  }
+  if (rawState && rawState !== 'unknown') return 'stopped';
+  return defaultIfOnline;
+}
+
+/**
+ * 从 D1 与 `/state` 纯派生节点概况左侧「服务」列表：
+ * - `khc-agent`（已上线或当前可达）
+ * - `caddy`（已安装或在线/失败，未装 Caddy 的纯 Tunnel 节点不虚报）
+ * - `app-catalog` 已安装的托管应用实例
+ * - 其他已安装扩展适配器组件（如 `node-exporter`）
+ */
+export function projectInstalledServices(
+  node: Partial<Pick<StoredNode, 'lastSeenAt'>>,
+  caddyRow: AppConfigLike | undefined,
+  state: AgentState | null,
+): OverviewInstalledService[] {
+  const items: OverviewInstalledService[] = [];
+  const managed = projectManagedServices(state);
+  const byUnitShort = new Map(managed.map((item) => [item.name, item.state]));
+  const failedSet = new Set(projectFailedUnits(state) ?? []);
+  const online = state !== null;
+
+  if (online || (node.lastSeenAt !== undefined && node.lastSeenAt !== null)) {
+    items.push({
+      key: 'systemd:khc-agent.service',
+      name: 'khc-agent',
+      state: online
+        ? mapSystemdUnitState(
+            byUnitShort.get('khc-agent'),
+            'khc-agent.service',
+            failedSet,
+            'running',
+          )
+        : 'unknown',
+      target: { kind: 'systemd', unit: 'khc-agent.service' },
+    });
+  }
+
+  const caddyAdapter = findAdapter(state, 'caddy-site');
+  const caddyStatus = asRecord(caddyAdapter?.status);
+  const opsCaddyState = byUnitShort.get('caddy');
+  const caddyInstalled = online
+    ? caddyStatus?.installed === true ||
+      opsCaddyState === 'active' ||
+      opsCaddyState === 'running' ||
+      opsCaddyState === 'activating' ||
+      opsCaddyState === 'reloading' ||
+      opsCaddyState === 'failed' ||
+      failedSet.has('caddy.service')
+    : caddyRow !== undefined;
+
+  if (caddyInstalled) {
+    items.push({
+      key: 'systemd:caddy.service',
+      name: 'caddy',
+      state: online
+        ? mapSystemdUnitState(opsCaddyState, 'caddy.service', failedSet, 'stopped')
+        : 'unknown',
+      target: { kind: 'systemd', unit: 'caddy.service' },
+    });
+  }
+
+  const catalogAdapter = findAdapter(state, 'app-catalog');
+  const catalogStatus = asRecord(catalogAdapter?.status);
+  const installedDetail = asRecord(catalogStatus?.installedDetail);
+  if (installedDetail) {
+    const manifestEntries: Array<{ manifestId: string; instance: string; rec: Record<string, unknown> }> = [];
+    for (const [fallbackKey, rawEntry] of Object.entries(installedDetail)) {
+      const rec = asRecord(rawEntry);
+      if (!rec) continue;
+      const manifestId = asString(rec.manifestId) || fallbackKey;
+      const instance = asString(rec.instance) || manifestId;
+      if (!manifestId) continue;
+      manifestEntries.push({ manifestId, instance, rec });
+    }
+    manifestEntries.sort(
+      (a, b) => a.manifestId.localeCompare(b.manifestId) || a.instance.localeCompare(b.instance),
+    );
+    for (const entry of manifestEntries) {
+      const rawUnits = asArray(entry.rec.units)
+        .map(asRecord)
+        .filter((u): u is Record<string, unknown> => u !== null);
+      const anyFailed = rawUnits.some((u) => asString(u.state) === 'failed');
+      const allActive =
+        rawUnits.length > 0 &&
+        rawUnits.every((u) => {
+          const st = asString(u.state);
+          return u.active === true || st === 'active' || st === 'running';
+        });
+      const lastHealth = asRecord(entry.rec.lastHealth);
+      const svcState: OverviewInstalledServiceState = anyFailed
+        ? 'failed'
+        : allActive || (rawUnits.length === 0 && lastHealth?.ok === true)
+          ? 'running'
+          : 'stopped';
+      const label =
+        entry.instance !== entry.manifestId && entry.instance !== 'default'
+          ? `${entry.manifestId} (${entry.instance})`
+          : entry.manifestId;
+      items.push({
+        key: `manifest:${entry.manifestId}::${entry.instance}`,
+        name: label,
+        state: svcState,
+        target: { kind: 'manifest', manifestId: entry.manifestId, instance: entry.instance },
+      });
+    }
+  }
+
+  if (state && Array.isArray(state.adapters)) {
+    for (const adapter of state.adapters) {
+      const name = asString(adapter?.name);
+      if (!name || SKIP_GENERIC_ADAPTERS.has(name)) continue;
+      const status = asRecord(adapter?.status);
+      if (status?.installed !== true) continue;
+      const svcState: OverviewInstalledServiceState =
+        status.running === true ? 'running' : status.running === false ? 'stopped' : 'unknown';
+      items.push({
+        key: `adapter:${name}`,
+        name,
+        state: svcState,
+        target: { kind: 'adapter', app: name },
+      });
+    }
+  }
+
+  return items;
+}
+
 export interface NodeProjectionInput {
   node: Pick<StoredNode, 'id' | 'domain' | 'endpoint' | 'accessMode'> &
-    Partial<Pick<StoredNode, 'expiresAt' | 'tlsCertId'>>;
+    Partial<Pick<StoredNode, 'expiresAt' | 'tlsCertId' | 'location' | 'lastSeenAt'>>;
   configs: readonly AppConfigLike[];
   certs: readonly Certificate[];
   state: AgentState | null;
@@ -736,8 +913,10 @@ export function projectNodeOverview(input: NodeProjectionInput): NodeOverviewDat
     accessCert: projectAccessCert(input.node, input.certs, input.state, input.tls, nowSec),
     expiresAt,
     expiresDaysLeft,
+    publicIp: deriveNodePublicIp(input.node, input.state),
     host: projectHost(input.state),
     managedServices: projectManagedServices(input.state),
+    installedServices: projectInstalledServices(input.node, caddyRow, input.state),
     failedUnits: projectFailedUnits(input.state),
   };
 }

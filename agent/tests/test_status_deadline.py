@@ -87,13 +87,15 @@ class StatusDeadlineTests(unittest.TestCase):
         for a in adapters:
             if isinstance(a, BlockingAdapter):
                 self.gates.append(a.gate)
-        return Kernel(
+        kernel = Kernel(
             self.paths,
             adapters,
             command_runner=FakeRunner(),
             status_deadline=status_deadline,
             clock=lambda: self.now,
         )
+        kernel.public_ip_fetcher = None  # type: ignore[attr-defined]
+        return kernel
 
     def test_01_warm_cache_returns_stale_copy_on_timeout(self) -> None:
         slow = BlockingAdapter("slow")

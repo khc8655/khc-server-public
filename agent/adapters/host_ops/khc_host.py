@@ -50,6 +50,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import errno
 import hashlib
 import ipaddress
@@ -63,14 +64,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.9.0"
+SCRIPT_VERSION = "1.10.0"
+MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
 MAX_INPUT_BYTES = 64 * 1024
+MAX_UPGRADE_INPUT_BYTES = 512 * 1024
+MAX_SCRIPT_RAW_BYTES = 2 * 1024 * 1024
+MIN_UPGRADE_FREE_BYTES = 10 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
+KHC_HOST_SIGN_KIND = "khc-host-script-v1"
+# 与 agent/khc/release_verify.py RELEASE_PUBKEY_B64 同源（RFC 8032 Ed25519 raw 32B base64）
+RELEASE_PUBKEY_B64 = "jicI9g35IzwQSsfeDVmwcI1RDZ5jQmeWOHuZ5Vx0OmA="
 MAX_CMDLINE = 512
 MAX_PROCESSES = 200
 DEFAULT_PROCESS_LIMIT = 50
@@ -180,6 +189,7 @@ PUBLIC_VERBS = (
     "tune.bbr",
     "tune.journal-vacuum",
     "tune.apt-clean",
+    "self.upgrade",
 )
 WRITE_VERBS = (
     "fw.apply",
@@ -196,6 +206,7 @@ WRITE_VERBS = (
     "tune.bbr",
     "tune.journal-vacuum",
     "tune.apt-clean",
+    "self.upgrade",
 )
 # Peer 模式（authorized_keys 强制追加 --peer）仅放行只读动词 + 下列安全写动词，
 # 其余写动词（fw.* / cron.set / cleanup / svc.disable / svc.enable / svc.reset-failed）
@@ -209,6 +220,7 @@ PEER_SAFE_WRITE_VERBS = frozenset(
         "tune.bbr",
         "keys.add",
         "keys.remove",
+        "self.upgrade",
     }
 )
 PEER_ALLOWED_VERBS = (frozenset(PUBLIC_VERBS) - frozenset(WRITE_VERBS)) | PEER_SAFE_WRITE_VERBS
@@ -233,6 +245,12 @@ ERROR_CODES = (
     "E_INVALID",
     "E_FW_VERIFY",
     "E_UNKNOWN_VERB",
+    "E_SIGNATURE_INVALID",
+    "E_DOWNGRADE_FORBIDDEN",
+    "E_DISK_FULL",
+    "E_SELF_TEST_FAILED",
+    "E_UPGRADE_ROLLED_BACK",
+    "E_UPGRADE_UNSUPPORTED",
 )
 
 # ---------------------------------------------------------------------------
@@ -292,6 +310,9 @@ APT_CACHE_DIR = "/var/cache/apt/archives"
 APT_AVAILABLE: Optional[bool] = None
 TUNE_USE_SYSTEMD_RUN: Optional[bool] = None
 DISK_FREE_OVERRIDE: Optional[int] = None
+UPGRADE_PUBKEY_B64: Optional[str] = None
+UPGRADE_TARGET_PATH: str = "/usr/local/sbin/khc-host"
+UPGRADE_SELF_TEST_RUNNER: Any = None
 
 try:  # Agent 内直接复用采集模块；打包成单文件后由内联的 collect_ops 提供
     from khc import ops as _ops
@@ -4091,6 +4112,406 @@ def tune_apt_clean_verb(params: Mapping[str, Any], args: list[str]) -> dict[str,
 
 
 # ---------------------------------------------------------------------------
+# self.upgrade：离线 Ed25519 验签 + 七重安全护栏
+# ---------------------------------------------------------------------------
+
+_ED_P = 2**255 - 19
+_ED_L = 2**252 + 27742317777372353535851937790883648493
+_ED_D = (-121665 * pow(121666, _ED_P - 2, _ED_P)) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+
+
+def _ed_xrecover(y: int) -> int:
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_P - 2, _ED_P)
+    x = pow(xx, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - xx) % _ED_P != 0:
+        x = (x * _ED_I) % _ED_P
+    if x % 2 != 0:
+        x = _ED_P - x
+    return x
+
+
+_ED_BY = (4 * pow(5, _ED_P - 2, _ED_P)) % _ED_P
+_ED_BX = _ed_xrecover(_ED_BY)
+_ED_B = (_ED_BX, _ED_BY, 1, (_ED_BX * _ED_BY) % _ED_P)
+_ED_IDENT = (0, 1, 1, 0)
+
+
+def _ed_add(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p
+    x2, y2, z2, t2 = q
+    a = ((y1 - x1) * (y2 - x2)) % _ED_P
+    b = ((y1 + x1) * (y2 + x2)) % _ED_P
+    c = (2 * t1 * t2 * _ED_D) % _ED_P
+    d = (2 * z1 * z2) % _ED_P
+    e, f, g, h = b - a, d - c, d + c, b + a
+    return ((e * f) % _ED_P, (g * h) % _ED_P, (f * g) % _ED_P, (e * h) % _ED_P)
+
+
+def _ed_mul(s: int, p: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    q = _ED_IDENT
+    while s > 0:
+        if s & 1:
+            q = _ed_add(q, p)
+        p = _ed_add(p, p)
+        s >>= 1
+    return q
+
+
+def _ed_on_curve(p: tuple[int, int, int, int]) -> bool:
+    x, y, z, t = p
+    return (
+        z % _ED_P != 0
+        and (x * y - z * t) % _ED_P == 0
+        and (-x * x + y * y - z * z - _ED_D * t * t) % _ED_P == 0
+    )
+
+
+def _ed_decompress(s: bytes) -> tuple[int, int, int, int]:
+    if len(s) != 32:
+        raise ValueError("ed25519 点编码必须是 32 字节")
+    y = int.from_bytes(s, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    if y >= _ED_P:
+        raise ValueError("ed25519 y 越界")
+    x = _ed_xrecover(y)
+    if x & 1 != sign:
+        x = _ED_P - x
+    point = (x, y, 1, (x * y) % _ED_P)
+    if not _ed_on_curve(point):
+        raise ValueError("ed25519 无效点")
+    return point
+
+
+def _ed_compress(p: tuple[int, int, int, int]) -> bytes:
+    x, y, z, _t = p
+    zi = pow(z, _ED_P - 2, _ED_P)
+    x = (x * zi) % _ED_P
+    y = (y * zi) % _ED_P
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _ed_verify(public: bytes, signature: bytes, message: bytes) -> bool:
+    """RFC 8032 Ed25519 verify-only（任何异常一律返回 False）。"""
+
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    try:
+        a_point = _ed_decompress(public)
+        r_point = _ed_decompress(signature[:32])
+    except ValueError:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _ED_L:
+        return False
+    digest = hashlib.sha512(signature[:32] + public + message).digest()
+    k = int.from_bytes(digest, "little") % _ED_L
+    left = _ed_mul(s, _ED_B)
+    right = _ed_add(r_point, _ed_mul(k, a_point))
+    return _ed_compress(left) == _ed_compress(right)
+
+
+def _canonical_sig_json(value: Any) -> str:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_canonical_sig_json(item) for item in value) + "]"
+    if isinstance(value, Mapping):
+        keys = sorted(value.keys())
+        return "{" + ",".join(
+            f"{json.dumps(k, ensure_ascii=False)}:{_canonical_sig_json(value[k])}" for k in keys
+        ) + "}"
+    raise ValueError(f"签名载荷包含不支持的类型: {type(value).__name__}")
+
+
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _parse_semver_tuple(raw: Any, *, code: str = "E_BAD_REQUEST") -> tuple[int, int, int]:
+    text = _as_text(raw)
+    match = _SEMVER_RE.match(text)
+    if not match:
+        raise HostError(code, f"版本号格式非法: {text or '(空)'}")
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def verify_script_signature(envelope: Any, *, pubkey_b64: Optional[str] = None) -> tuple[str, str]:
+    """校验 khc-host 脚本的离线 Ed25519 签名（fail-closed）；返回 (version, sha256)。"""
+
+    if not isinstance(envelope, Mapping):
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名信封缺失或格式非法")
+    payload = envelope.get("payload")
+    signature = envelope.get("signature")
+    if not isinstance(payload, Mapping) or not isinstance(signature, str) or not signature.strip():
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名缺少 payload 或 signature")
+    if set(payload.keys()) != {"kind", "sha256", "version"}:
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名载荷字段不符合 khc-host-script-v1")
+    if payload.get("kind") != KHC_HOST_SIGN_KIND:
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名 kind 不匹配")
+    version = _as_text(payload.get("version"))
+    _parse_semver_tuple(version, code="E_SIGNATURE_INVALID")
+    sha256_hex = _as_text(payload.get("sha256")).lower()
+    if not _HEX64_RE.match(sha256_hex):
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名 sha256 格式非法")
+    key_b64 = _as_text(pubkey_b64 if pubkey_b64 is not None else (UPGRADE_PUBKEY_B64 or RELEASE_PUBKEY_B64))
+    try:
+        public = base64.b64decode(key_b64, validate=True)
+        signature_bytes = base64.b64decode(signature.strip(), validate=True)
+        message = _canonical_sig_json(dict(payload)).encode("utf-8")
+    except (binascii.Error, ValueError, TypeError):
+        raise HostError("E_SIGNATURE_INVALID", "脚本签名或公钥不是合法 base64") from None
+    if not _ed_verify(public, signature_bytes, message):
+        raise HostError("E_SIGNATURE_INVALID", "脚本 Ed25519 签名校验失败")
+    return version, sha256_hex
+
+
+def _decompress_script_gz_b64(raw_b64: Any) -> tuple[bytes, str]:
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        raise HostError("E_BAD_REQUEST", "缺少 scriptGzB64 升级包正文")
+    try:
+        compressed = base64.b64decode(raw_b64.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        raise HostError("E_BAD_REQUEST", "scriptGzB64 不是合法 base64") from None
+    if not compressed or len(compressed) > MAX_UPGRADE_INPUT_BYTES:
+        raise HostError("E_BAD_REQUEST", "压缩升级包体积非法或超过上限")
+    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 65536
+    try:
+        view = memoryview(compressed)
+        pos = 0
+        while pos < len(view):
+            in_chunk = bytes(view[pos : pos + chunk_size])
+            pos += len(in_chunk)
+            piece = dec.decompress(in_chunk, chunk_size + 1)
+            while piece:
+                total += len(piece)
+                if total > MAX_SCRIPT_RAW_BYTES:
+                    raise HostError("E_BAD_REQUEST", f"解压后脚本体积超过 {MAX_SCRIPT_RAW_BYTES} 字节上限")
+                chunks.append(piece)
+                if not dec.unconsumed_tail:
+                    break
+                piece = dec.decompress(dec.unconsumed_tail, chunk_size + 1)
+        tail_piece = dec.flush()
+        if tail_piece:
+            total += len(tail_piece)
+            if total > MAX_SCRIPT_RAW_BYTES:
+                raise HostError("E_BAD_REQUEST", f"解压后脚本体积超过 {MAX_SCRIPT_RAW_BYTES} 字节上限")
+            chunks.append(tail_piece)
+    except HostError:
+        raise
+    except zlib.error:
+        raise HostError("E_BAD_REQUEST", "scriptGzB64 不是合法 gzip 数据") from None
+    if not dec.eof or dec.unused_data:
+        raise HostError("E_BAD_REQUEST", "gzip 流不完整或含多余尾部数据")
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HostError("E_BAD_REQUEST", "升级包脚本内容为空")
+    try:
+        raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HostError("E_BAD_REQUEST", "脚本文本必须是合法 UTF-8") from None
+    return raw_bytes, hashlib.sha256(raw_bytes).hexdigest()
+
+
+def _fsync_dir(directory: str) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:  # pragma: no cover
+        pass
+
+
+def _write_temp_executable(directory: str, prefix: str, content: bytes) -> str:
+    fd, tmp_path = tempfile.mkstemp(prefix=prefix, dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o755)
+        try:
+            os.chown(tmp_path, 0, 0, follow_symlinks=False)
+        except (OSError, AttributeError, NotImplementedError):  # pragma: no cover - 非 root 测试环境
+            pass
+        return tmp_path
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _run_upgrade_check(argv: list[str], *, input_text: Optional[str] = None, timeout: float = 5.0) -> tuple[int, str, str]:
+    runner = UPGRADE_SELF_TEST_RUNNER
+    if runner is not None:
+        return runner(list(argv), input_text, timeout)
+    try:
+        proc = subprocess.run(
+            [str(part) for part in argv],
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout}s"
+    except OSError as exc:  # pragma: no cover
+        return 126, "", str(exc)
+
+
+def _assert_peer_version_script(script_path: str, expected_version: str, *, code: str = "E_SELF_TEST_FAILED") -> None:
+    rc, out, err = _run_upgrade_check([sys.executable, script_path, "--peer", "version"], input_text="", timeout=5.0)
+    if rc != 0:
+        raise HostError(code, f"version 自检退出异常 (rc={rc}): {(err or out).strip()[:200]}")
+    try:
+        parsed = json.loads((out or "").strip())
+    except ValueError:
+        raise HostError(code, "version 自检未返回合法 JSON") from None
+    if not isinstance(parsed, Mapping) or parsed.get("ok") is not True:
+        raise HostError(code, "version 自检返回 ok=false")
+    data = parsed.get("data")
+    actual = _as_text(data.get("version")) if isinstance(data, Mapping) else ""
+    if actual != expected_version:
+        raise HostError(code, f"自检版本不匹配（期望 {expected_version}，实际 {actual or '空'}）")
+
+
+def _update_config_script_version(target_version: str) -> None:
+    cfg_path = _config_path()
+    if os.path.islink(cfg_path) or not os.path.isfile(cfg_path):
+        return
+    try:
+        text = _read_text(cfg_path)
+        cfg = json.loads(text) if text.strip() else None
+        if isinstance(cfg, dict) and cfg.get("scriptVersion") != target_version:
+            cfg["scriptVersion"] = target_version
+            _atomic_write(cfg_path, json.dumps(cfg, ensure_ascii=False, sort_keys=True) + "\n", mode=0o600)
+    except (OSError, ValueError):
+        pass
+
+
+def self_upgrade_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    """七重护栏 Peer 脚本自升级：只替换 /usr/local/sbin/khc-host，不触碰任何系统服务或网络配置。"""
+
+    # 护栏 3：离线 Ed25519 验签（Fail-Closed）
+    target_version, signed_sha = verify_script_signature(params.get("signatureEnvelope"))
+
+    # 护栏 4a：严禁降级（防止重放历史旧版脚本）
+    target_tuple = _parse_semver_tuple(target_version, code="E_SIGNATURE_INVALID")
+    current_tuple = _parse_semver_tuple(SCRIPT_VERSION)
+    if target_tuple < current_tuple:
+        raise HostError("E_DOWNGRADE_FORBIDDEN", f"禁止降级脚本（当前 {SCRIPT_VERSION}，目标 {target_version}）")
+
+    # 护栏 2 & 3b：流式限额解压 + sha256 核对 + UTF-8 校验
+    raw_bytes, actual_sha = _decompress_script_gz_b64(params.get("scriptGzB64"))
+    if actual_sha != signed_sha:
+        raise HostError("E_SIGNATURE_INVALID", "脚本内容 sha256 与离线签名声明不一致（疑似被篡改）")
+
+    # 护栏 4b：同版本幂等返回，不重复刷盘
+    if target_tuple == current_tuple:
+        return ok(
+            {
+                "fromVersion": SCRIPT_VERSION,
+                "toVersion": target_version,
+                "sha256": actual_sha,
+                "alreadyLatest": True,
+                "backupPath": None,
+            },
+            v=target_version,
+        )
+
+    # 护栏 1 & 5：仅限单文件目标、拒绝符号链接、磁盘空间 >= 10 MiB
+    target_path = UPGRADE_TARGET_PATH
+    bak_path = target_path + ".bak"
+    target_dir = os.path.dirname(os.path.abspath(target_path))
+    if os.path.islink(target_dir) or not os.path.isdir(target_dir):
+        raise HostError("E_PROTECTED", f"安装目录不存在或为符号链接: {target_dir}")
+    if os.path.islink(target_path) or os.path.islink(bak_path):
+        raise HostError("E_PROTECTED", "升级目标或备份路径是符号链接，已拒绝")
+    free_bytes = _root_free_bytes(target_dir)
+    if free_bytes is not None and free_bytes < MIN_UPGRADE_FREE_BYTES:
+        raise HostError("E_DISK_FULL", f"磁盘可用空间不足（需至少 {MIN_UPGRADE_FREE_BYTES // (1024 * 1024)} MiB）")
+
+    # 护栏 6：同目录暂存 + py_compile + --peer version 真机自检（未通过前现网文件零改动）
+    tmp_path = _write_temp_executable(target_dir, ".khc-host.tmp.", raw_bytes)
+    fd_pyc, tmp_pyc = tempfile.mkstemp(prefix=".khc-host.pyc.", dir=target_dir)
+    os.close(fd_pyc)
+    try:
+        rc, out, err = _run_upgrade_check(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                tmp_path,
+                tmp_pyc,
+            ],
+            input_text="",
+            timeout=10.0,
+        )
+        if rc != 0:
+            raise HostError("E_SELF_TEST_FAILED", f"语法自检（py_compile）失败: {(err or out).strip()[:200]}")
+        _assert_peer_version_script(tmp_path, target_version, code="E_SELF_TEST_FAILED")
+
+        # 护栏 7：备份现网脚本 -> 原子替换 -> 替换后复验（失败自动回滚 .bak）
+        bak_exists = False
+        if os.path.exists(target_path):
+            if not os.path.isfile(target_path) or os.path.islink(target_path):
+                raise HostError("E_PROTECTED", "现网目标不是普通文件，已拒绝")
+            with open(target_path, "rb") as orig_handle:
+                orig_bytes = orig_handle.read()
+            bak_tmp = _write_temp_executable(target_dir, ".khc-host.bak.tmp.", orig_bytes)
+            os.replace(bak_tmp, bak_path)
+            _fsync_dir(target_dir)
+            bak_exists = os.path.isfile(bak_path)
+
+        os.replace(tmp_path, target_path)
+        _fsync_dir(target_dir)
+
+        try:
+            _assert_peer_version_script(target_path, target_version, code="E_UPGRADE_ROLLED_BACK")
+        except HostError as exc:
+            rolled_back = False
+            if bak_exists and os.path.isfile(bak_path) and not os.path.islink(bak_path):
+                try:
+                    os.replace(bak_path, target_path)
+                    _fsync_dir(target_dir)
+                    rolled_back = True
+                except OSError:
+                    rolled_back = False
+            suffix = "（已自动回滚到上一版）" if rolled_back else "（自动回滚失败，请登录 Peer 检查）"
+            raise HostError("E_UPGRADE_ROLLED_BACK", f"替换后复验失败{suffix}: {exc.message}") from None
+
+        _update_config_script_version(target_version)
+        return ok(
+            {
+                "fromVersion": SCRIPT_VERSION,
+                "toVersion": target_version,
+                "sha256": actual_sha,
+                "alreadyLatest": False,
+                "backupPath": bak_path if bak_exists else None,
+            },
+            v=target_version,
+        )
+    finally:
+        for leftover in (tmp_pyc, tmp_path):
+            try:
+                if os.path.exists(leftover):
+                    os.unlink(leftover)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
 # 动词分发 / 入口
 # ---------------------------------------------------------------------------
 
@@ -4122,6 +4543,7 @@ _VERB_HANDLERS = {
     "tune.bbr": tune_bbr_verb,
     "tune.journal-vacuum": tune_journal_vacuum_verb,
     "tune.apt-clean": tune_apt_clean_verb,
+    "self.upgrade": self_upgrade_verb,
     "__fw_rollback": fw_rollback_verb,
 }
 
@@ -4146,12 +4568,12 @@ def run_verb(verb: str, params: Optional[Mapping[str, Any]] = None, args: Option
         return fail("E_BAD_REQUEST", f"执行失败: {exc.__class__.__name__}")
 
 
-def _decode_params(stdin_text: str) -> dict[str, Any]:
+def _decode_params(stdin_text: str, *, max_bytes: int = MAX_INPUT_BYTES) -> dict[str, Any]:
     raw = (stdin_text or "").strip()
     if not raw:
         return {}
-    if len(raw.encode("utf-8", "replace")) > MAX_INPUT_BYTES:
-        raise HostError("E_BAD_REQUEST", f"参数超过 {MAX_INPUT_BYTES} 字节上限")
+    if len(raw.encode("utf-8", "replace")) > max_bytes:
+        raise HostError("E_BAD_REQUEST", f"参数超过 {max_bytes} 字节上限")
     try:
         value = json.loads(raw)
     except ValueError:
@@ -4161,10 +4583,10 @@ def _decode_params(stdin_text: str) -> dict[str, Any]:
     return value
 
 
-def main(argv: Optional[list[str]] = None, stdin_text: str = "", *, env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
-    """解析动词（argv 或 SSH_ORIGINAL_COMMAND）并返回 JSON 包（测试入口）。"""
-
-    environ = os.environ if env is None else env
+def _parse_cli_target(
+    argv: Optional[list[str]],
+    environ: Mapping[str, str],
+) -> tuple[bool, str, list[str], Optional[str]]:
     arguments = list(sys.argv[1:] if argv is None else argv)
     peer_mode = False
     if arguments and arguments[0] == "--peer":
@@ -4176,28 +4598,42 @@ def main(argv: Optional[list[str]] = None, stdin_text: str = "", *, env: Optiona
         original = _as_text(environ.get("SSH_ORIGINAL_COMMAND"))
         tokens = original.split()
         if not tokens:
-            return fail("E_BAD_REQUEST", "缺少动词（SSH_ORIGINAL_COMMAND 为空）")
+            return peer_mode, "", [], "缺少动词（SSH_ORIGINAL_COMMAND 为空）"
         verb, extra = tokens[0], tokens[1:]
-    clean_verb = _as_text(verb)
+    return peer_mode, _as_text(verb), extra, None
+
+
+def main(argv: Optional[list[str]] = None, stdin_text: str = "", *, env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """解析动词（argv 或 SSH_ORIGINAL_COMMAND）并返回 JSON 包（测试入口）。"""
+
+    environ = os.environ if env is None else env
+    peer_mode, clean_verb, extra, parse_err = _parse_cli_target(argv, environ)
+    if parse_err:
+        return fail("E_BAD_REQUEST", parse_err)
     if extra and (peer_mode or clean_verb != "__fw_rollback"):
         # 动词只允许单个 token，参数必须放 stdin（防参数注入）。
         return fail("E_BAD_REQUEST", "动词之后不允许附加参数")
+    if clean_verb == "self.upgrade" and not peer_mode:
+        return fail("E_BAD_REQUEST", "self.upgrade 仅限 Peer 模式调用")
     if peer_mode and clean_verb not in PEER_ALLOWED_VERBS:
         return fail("E_PEER_FORBIDDEN", f"Peer 模式不支持该操作: {clean_verb or '(空)'}")
+    max_bytes = MAX_UPGRADE_INPUT_BYTES if clean_verb == "self.upgrade" else MAX_INPUT_BYTES
     try:
-        params = _decode_params(stdin_text)
+        params = _decode_params(stdin_text, max_bytes=max_bytes)
     except HostError as exc:
         return fail(exc.code, exc.message)
     return run_verb(clean_verb, params, extra)
 
 
 def main_cli(argv: Optional[list[str]] = None) -> int:
+    _peer_mode, clean_verb, _extra, _parse_err = _parse_cli_target(argv, os.environ)
+    max_bytes = MAX_UPGRADE_INPUT_BYTES if clean_verb == "self.upgrade" else MAX_INPUT_BYTES
     try:
-        stdin_text = sys.stdin.read(MAX_INPUT_BYTES + 1)
+        stdin_text = sys.stdin.read(max_bytes + 1)
     except (OSError, ValueError):
         stdin_text = ""
-    if len(stdin_text.encode("utf-8", "replace")) > MAX_INPUT_BYTES:
-        payload = fail("E_BAD_REQUEST", f"参数超过 {MAX_INPUT_BYTES} 字节上限")
+    if len(stdin_text.encode("utf-8", "replace")) > max_bytes:
+        payload = fail("E_BAD_REQUEST", f"参数超过 {max_bytes} 字节上限")
     else:
         payload = main(argv, stdin_text)
     sys.stdout.write(serialize(payload))
@@ -4211,10 +4647,13 @@ __all__ = [
     "is_root",
     "ROOT_OVERRIDE",
     "MAX_INPUT_BYTES",
+    "MAX_UPGRADE_INPUT_BYTES",
     "MAX_OUTPUT_BYTES",
+    "MIN_SELF_UPGRADE_VERSION",
     "PEER_ALLOWED_VERBS",
     "PEER_SAFE_WRITE_VERBS",
     "PUBLIC_VERBS",
+    "RELEASE_PUBKEY_B64",
     "SCRIPT_VERSION",
     "WRITE_VERBS",
     "HostError",
@@ -4230,4 +4669,5 @@ __all__ = [
     "read_stat",
     "run_verb",
     "serialize",
+    "verify_script_signature",
 ]
