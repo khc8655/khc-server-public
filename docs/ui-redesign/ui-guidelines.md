@@ -1,6 +1,6 @@
 # 面板 UI 规范（ui-guidelines）
 
-> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
 > 范围：`apps/web/src` 全部页面与后续 UI 改动
 > 总原则：**一页一套范式**。看状态用状态带/指标，看明细用一张对象表，所有详情与操作都进全页唯一的右侧抽屉。
 > 轻量约束：只复用 `apps/web/src/ui/` 现有组件（Card / Table / Drawer / Dialog / ConfirmDialog / Banner / Badge / Button / Segmented / KeyValue / Stat / Field / CodeBlock / InlineError / EmptyState / Skeleton / Toast / Menu），**不引入任何重型组件库**（不加 antd/MUI/echarts/xterm 等），不做多层弹窗与重动效。
@@ -353,13 +353,13 @@
 
 ---
 
-## 10. PR 自检清单（可直接勾选）
+## 10. PR 自检清单
 
-> 复制到 PR 描述逐项勾选；任一项不满足，不得合入。
+> 按改动范围勾选；仅在新增页面或重做页面骨架结构时补充三端截图，常规卡片/字段与文案微调由单测覆盖。
 
 **页面归类与映射**
 
-- [ ] 新页面已归类为六类之一（A/B/C/D/E/L），并更新 `page-specs.md` 路由总表与区块映射。
+- [ ] 新增页面已归类为六类之一（A/B/C/D/E/L）并登记 `page-specs.md` 路由总表。
 - [ ] 页面只组合 `ui/` + `patterns/` + `data/`，没有新增导航层级或第二种详情/操作入口。
 - [ ] 新增动作已登记到 `registry/actions.ts`，确认等级由注册表决定，不在页面里自判。
 
@@ -393,17 +393,11 @@
 - [ ] 390 顶栏入口可见；页头纵向堆叠；主按钮 40px、列表行 ≥56px。
 - [ ] 抽屉在 390 全屏，头/底固定、正文可滚动。
 
-**主题与文案**
+**主题、文案与验证**
 
-- [ ] 浅色与深色截图各一张，均无低对比/不可读文本。
 - [ ] 术语严格使用 §8.6 统一表；按钮动词开头；保存文案按是否立即 apply 选择（保存并生效 / 保存），放弃=放弃修改。
-- [ ] 空态/错误/确认文案按 §8.6 写法，没有"未知错误""确定要…吗？"。
-- [ ] 页面副标题为"节点名 + 对象计数"，没有说明性长句。
-
-**验证**
-
-- [ ] `./scripts/verify.sh` 全绿。
-- [ ] 附 浅色 / 深色 / 390 截图与四态说明（UI 改动必附）。
+- [ ] `./scripts/verify.sh` 通过（全站样式与核心交互复用现有测试覆盖）。
+- [ ] **仅新增页面或重做页面骨架**：附浅色 / 深色 / 390px 截图与四态说明；常规字段或局部调整免截图。
 - [ ] 未使用参考样例作为规范依据；样例中的简化实现未复制进生产代码。
 
 ---

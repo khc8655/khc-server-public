@@ -1,13 +1,13 @@
 # 发版与部署
 
-> 状态：现行 ｜ 最后核验：2026-12-01 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
 
 本文是版本规则、发版流程、Agent 发版与回滚的唯一来源。决策理由见 ADR，历史记录见 `docs/archive/2026-11/release-history.md`。
 
 ## 1. 环境拓扑
 
 - 生产只有一套 Worker 和一个 D1，身份由 `wrangler.toml` 的 `ENVIRONMENT=production` 表达（ADR-0008）。没有独立预发环境。
-- **合并 main = 生产部署**（ADR-0016）。`docs/**` 与 `**/*.md` 的 push 不触发部署；PR 不设路径豁免，纯文档 PR 也会跑测试。
+- **合并 main = 生产部署**（ADR-0016）。`docs/**` 与 `**/*.md` 的 push 不触发部署；PR 按改动路径智能跳过无关重测试（仍保留必需检查名），`main` 推送始终跑全量。
 - **`workers_dev` 必须为 `true`**：生产入口是第三方边缘，回源 Host 就是 `*.workers.dev`，关闭会整站 404。CI 的拓扑闸门会阻断这个错误。
 - **Cloudflare 侧不得挂 Git 集成（Workers Builds）**，否则两套部署互相覆盖。
 - 仓库里的 `wrangler.toml` 只有占位值。CI 用 secrets 渲染临时 `wrangler.ci.toml`，本机应急用 `wrangler.local.toml`，两者都被 gitignore。
@@ -43,10 +43,9 @@
 
 ### 3.1 合并前（开发 PR）
 
-1. 按 §2 判定档位并 bump 版本；在 CHANGELOG 写版本段（格式见 `CONTRIBUTING.md`）。
-2. `./scripts/verify.sh` 全绿。
-3. 按 `docs/engineering/testing.md` §5 的发版类型补真机验证，证据写进 PR。
-4. 开 PR，CI 全绿后由主人合并。
+1. 同一需求在单个 PR 内按 §2 判定档位并 bump 一次版本（同步写 CHANGELOG，格式见 `CONTRIBUTING.md`），不拆半成品批次重复 bump。
+2. `./scripts/verify.sh` 通过（默认增量，重大改动或合入前可加 `--full`）。
+3. 按 `docs/engineering/testing.md` §5 的发版类型补真机验证（如涉及），证据写进 PR；CI 全绿后合并。
 
 ### 3.2 合并后（CI deploy job 自动执行）
 

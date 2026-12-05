@@ -1,6 +1,6 @@
 ---
 name: UI 改动提案
-about: 任何界面改动先提案获批（docs/ui-redesign/ui-guidelines.md + page-specs.md；AGENTS.md §3）
+about: 新增页面或重做页面骨架时使用（常规卡片/字段微调无需填单）
 ---
 
 1. 页面类型归类：A 分诊概览 / B 列表对象 / C 单对象详情 / D 配置表单 / E 运维动作 / L 登录

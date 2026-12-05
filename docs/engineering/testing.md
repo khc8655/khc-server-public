@@ -1,6 +1,6 @@
 # 测试与验收规范
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：`./scripts/verify.sh`、`docs/engineering/release.md`、`.github/workflows/ci.yml`
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：`./scripts/verify.sh`、`docs/engineering/release.md`、`.github/workflows/ci.yml`
 > 范围：测试分层、功能覆盖矩阵、发版类型必测项、真机验收与缺口计划
 
 本文回答三个问题：**平台有哪些功能要测、每一层怎么测、不同类型的发版分别必须跑哪些测试**。所有数量以实跑为准，不在文档里写死“应有 N 个用例”。
@@ -12,8 +12,8 @@
 | Worker / 契约单测 | `apps/api/test/`、`scripts/test/` | 35 + 2 个文件 | Hono 路由、D1 仓库、HMAC/加密、传输、慢请求/并发隔离、并发 apply、发布链 |
 | Web 组件/路由测试 | `apps/web/src/**/*.test.ts(x)` | 38 个文件 | 纯函数 + jsdom smoke（内存路由 + fetch mock） |
 | Agent 单测 | `agent/tests/test_*.py` | 27 个文件 | 内核、适配器、任务、回滚、安装/升级逻辑（含 0.1.30–0.1.32→0.1.33 升级矩阵） |
-| 本地全量门禁 | `./scripts/verify.sh` | 12 个步骤 | typecheck、vitest、build、compileall、Agent 单测、发版一致性、包留存、catalog drift、D1 迁移、安装器生命周期、shell 语法 |
-| CI 门禁 | `.github/workflows/ci.yml` | 3 个 job | Agent 单测 / typecheck+vitest+build+D1 迁移+发版一致性+包留存 / 生产部署前后校验 |
+| 本地门禁 | `./scripts/verify.sh` | 增量 / 全量（`--full` 12 步） | 默认按 `git diff` 只跑受影响测试，`--full` 跑 typecheck、vitest、build、compileall、Agent 单测、发版一致性、包留存、catalog drift、D1 迁移、安装器生命周期、shell 语法 |
+| CI 门禁 | `.github/workflows/ci.yml` | 3 个 job | Agent 单测 / Typecheck+Test+Build / 生产部署（PR 按路径跳过无关步骤，保留必需检查名；`main` 全量） |
 | 测试脚本 | `scripts/*-test.sh`、`scripts/caddy-tls-modes-e2e.sh` | 6 个 | host-ops 端到端、安装器预检/用户模式/系统模式、D1 迁移、Caddy TLS 四模式 |
 | 手工验收 | `docs/verification/**`、PR 自检清单 | 按批次 | 真机证据、截图、回归结论 |
 
@@ -115,9 +115,9 @@
 | 升级 | N-1 → N | 拉取升级、服务重启、配置与证书保留、可回滚 |
 | 清理 | 测试机 | 进程/端口/目录/unit/DNS/公钥/站点/Peer/转发全部删除 |
 
-### L7 UI 与机型（UI 改动必做）
+### L7 UI 与机型（新增页面或重做骨架必做）
 
-- 浅色 / 深色 / 390px 三组截图；空/加载/错误/离线四态说明。
+- **新增页面或重做页面骨架结构**时附浅色 / 深色 / 390px 截图与四态说明；常规卡片字段、文案或局部交互微调由 L3 组件/路由单测覆盖，不强制逐次截图。
 - 键盘可达、焦点可见、danger 操作二次确认、术语统一（`ui-guidelines.md` §8.6）。
 - 不在测试里做像素级视觉断言；视觉走查证据放 PR 或 `docs/verification/YYYY-MM-DD/`。
 
