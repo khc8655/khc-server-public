@@ -14,7 +14,7 @@ import { getNodeCached, nodeToken } from './helpers';
  *   跨 isolate / 冷启动不共享，属**尽力而为**，不承诺多标签页不放大 Agent 采集；
  *   Worker 请求数始终按标签页计。
  */
-const SNAPSHOT_TIMEOUT_MS = 8_000;
+const SNAPSHOT_TIMEOUT_MS = 8_500;
 const DEDUPE_MS = 2_000;
 
 interface DedupeEntry {

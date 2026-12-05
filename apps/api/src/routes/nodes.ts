@@ -307,7 +307,7 @@ async function fetchNodeState(
   env: Env,
   deps: AppDeps,
   node: StoredNode,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; bypassCooldown?: boolean } = {},
 ): Promise<FetchedNodeState> {
   const token = await nodeToken(env, node);
   // 本次实际会用的接入地址：tunnel 优先隧道地址，否则直连 endpoint。
@@ -324,8 +324,11 @@ async function fetchNodeState(
       undefined,
       // F-M1：/state 是最重的 Agent 端点（ops 收集 systemctl/ps/df 多个子进程），
       // 系统繁忙时 3s 预算必然踩线触发 fetch 超时→TCP 回退；放宽到与默认预算一致。
-      // ?force=1（手动刷新 / 安装完成后刷新）跳过失败冷却并尝试清除冷却。
-      { timeoutMs: 10_000, ...(opts.force ? { bypassCooldown: true } : {}) },
+      // ?force=1（手动刷新 / 安装完成后刷新）及工作区入口 /overview 跳过失败冷却并尝试清除冷却。
+      {
+        timeoutMs: 10_000,
+        ...(opts.force || opts.bypassCooldown ? { bypassCooldown: true } : {}),
+      },
     );
     const parsed = agentStateSchema.safeParse(response.body);
     if (!parsed.success) {
@@ -816,6 +819,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       deps.certs.list(),
       fetchNodeState(c.env, deps, node, {
         force: force === '1' || force === 'true',
+        bypassCooldown: true,
       }),
     ]);
     const nodeForPublic =
