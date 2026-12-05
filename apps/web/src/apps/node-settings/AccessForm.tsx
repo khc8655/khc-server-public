@@ -389,6 +389,8 @@ export interface AccessFormProps {
   mode: 'create' | 'edit';
   /** 用于标记解析记录是否已被其它节点绑定。 */
   nodes?: Node[];
+  /** 编辑存量节点时从 /overview 探测到的真实公网 IP（Tunnel 或橙云代理域名按 IP 识别用）。 */
+  probedIp?: string | null;
 }
 
 /**
@@ -397,7 +399,13 @@ export interface AccessFormProps {
  * （不依赖任何 DNS 账户，非 Cloudflare 用户也能建节点）。
  * 本表单不在建节点的同时新建 DNS 记录或隧道，DNS 记录的集中管理在「设置 · 域名」。
  */
-export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProps) {
+export function AccessForm({
+  draft,
+  onChange,
+  mode,
+  nodes = [],
+  probedIp = null,
+}: AccessFormProps) {
   const zonesQuery = useQuery({
     queryKey: ['cfDns', 'zones'],
     queryFn: fetchCfDnsZones,
@@ -506,12 +514,16 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
     const clean = cleanHost(host);
     return IPV4_RE.test(clean) || (clean.includes(':') && clean !== '::1');
   };
+  const cleanProbedIp = probedIp && isLiteralIp(probedIp) ? cleanHost(probedIp) : null;
 
-  const lookupAndFillGeo = async (ip: string, opts: { auto?: boolean } = {}) => {
+  const lookupAndFillGeo = async (
+    ip: string,
+    opts: { auto?: boolean; suppressFeedback?: boolean } = {},
+  ): Promise<boolean> => {
     const clean = cleanHost(ip);
     if (!isLiteralIp(clean)) {
-      if (!opts.auto) setGeoHint(zh.access.locationDetectNeedIp);
-      return;
+      if (!opts.auto && !opts.suppressFeedback) setGeoHint(zh.access.locationDetectNeedIp);
+      return false;
     }
     setGeoBusy(true);
     if (!opts.auto) setGeoHint(null);
@@ -522,11 +534,13 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
           onChange({ ...draftRef.current, location: res.location });
         }
         setGeoHint(null);
-      } else if (!opts.auto) {
-        setGeoHint(zh.access.locationDetectEmpty);
+        return true;
       }
+      if (!opts.auto && !opts.suppressFeedback) setGeoHint(zh.access.locationDetectEmpty);
+      return false;
     } catch {
-      if (!opts.auto) setGeoHint(zh.access.locationDetectFailed);
+      if (!opts.auto && !opts.suppressFeedback) setGeoHint(zh.access.locationDetectFailed);
+      return false;
     } finally {
       setGeoBusy(false);
     }
@@ -538,13 +552,38 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
       await lookupAndFillGeo(draft.ipHost);
       return;
     }
+    if (draft.accessMode === 'tunnel') {
+      if (cleanProbedIp) {
+        await lookupAndFillGeo(cleanProbedIp);
+        return;
+      }
+      setGeoHint(zh.access.locationDetectNeedIp);
+      return;
+    }
     if (draft.accessMode === 'domain') {
+      const fallbackProbedIp =
+        mode === 'edit' && normalizedDomain === mountDomainRef.current ? cleanProbedIp : null;
+      const tryIpWithFallback = async (ip: string | undefined) => {
+        if (ip && (await lookupAndFillGeo(ip, { suppressFeedback: Boolean(fallbackProbedIp) }))) {
+          return;
+        }
+        if (fallbackProbedIp) {
+          await lookupAndFillGeo(fallbackProbedIp);
+          return;
+        }
+        if (!ip) setGeoHint(zh.access.locationDetectNeedIp);
+      };
+
       const existingIp = activeResolve?.resolved ? activeResolve.answers?.[0] : undefined;
       if (existingIp) {
-        await lookupAndFillGeo(existingIp);
+        await tryIpWithFallback(existingIp);
         return;
       }
       if (!domainReady) {
+        if (fallbackProbedIp) {
+          await lookupAndFillGeo(fallbackProbedIp);
+          return;
+        }
         setGeoHint(zh.access.locationDetectNeedIp);
         return;
       }
@@ -555,13 +594,13 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
           type: selectedCandidate?.record.type,
         });
         const firstIp = res.resolved ? res.answers[0] : undefined;
-        if (!firstIp) {
-          setGeoHint(zh.access.locationDetectNeedIp);
-          return;
-        }
-        await lookupAndFillGeo(firstIp);
+        await tryIpWithFallback(firstIp);
       } catch {
-        setGeoHint(zh.access.locationDetectFailed);
+        if (fallbackProbedIp) {
+          await lookupAndFillGeo(fallbackProbedIp);
+        } else {
+          setGeoHint(zh.access.locationDetectFailed);
+        }
       } finally {
         setGeoBusy(false);
       }
@@ -1160,8 +1199,12 @@ export function AccessForm({ draft, onChange, mode, nodes = [] }: AccessFormProp
             variant="ghost"
             label={zh.access.locationDetectAction}
             loading={geoBusy}
-            disabled={draft.accessMode === 'tunnel'}
-            disabledReason={draft.accessMode === 'tunnel' ? zh.access.locationDetectNeedIp : undefined}
+            disabled={draft.accessMode === 'tunnel' && !cleanProbedIp}
+            disabledReason={
+              draft.accessMode === 'tunnel' && !cleanProbedIp
+                ? zh.access.locationDetectNeedIp
+                : undefined
+            }
             onClick={() => void handleDetectLocation()}
           />
         </Row>

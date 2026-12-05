@@ -376,6 +376,7 @@ function mockApi() {
           installCommand: 'curl -fsSL https://hub.example/onboard.sh | sudo sh',
           uninstallCommand: 'curl -fsSL https://hub.example/uninstall.sh | sudo sh',
           publicKey: 'ssh-ed25519 HUBKEY',
+          fingerprint: 'SHA256:hubkey',
           hubWgIp: '10.8.0.1',
           scriptVersion: '1.4.0',
         });
@@ -1236,8 +1237,18 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await openPeerOps();
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
+    expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '生成接入命令' }));
     expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
+    expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
+    expect(requests.some((item) => item.url.endsWith('/apps/host-ops/hub_pubkey'))).toBe(false);
+    expect(
+      requests.some(
+        (item) => item.url.endsWith('/apps/host-ops') && item.init?.method === 'PUT',
+      ),
+    ).toBe(false);
+    expect(screen.getByText('SHA256:hubkey')).toBeTruthy();
+    expect(screen.getByText(/ssh-ed25519 HUBKEY/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: '检查连接' }));
     expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
@@ -1318,19 +1329,29 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await waitFor(() => expect(hostOpsCalls('tune.swap', 'peer-1')).toHaveLength(1));
   });
 
-  it('SSH 公钥：添加后按 Peer target 刷新公钥列表', async () => {
+  it('SSH 公钥：默认管理 root 并支持切换运维通道，添加后按 Peer target 刷新公钥列表', async () => {
     onboardPeer();
     await openPeerOps();
     await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
     expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
+    expect(screen.getByText('当前管理：/root/.ssh/authorized_keys（用户 root）')).toBeTruthy();
     expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('keys.list', 'peer-1')[0]?.params).toEqual({ user: 'root' });
+
     await userEvent.click(screen.getByRole('button', { name: '添加公钥' }));
+    expect(screen.getByText('将写入用户 root 的 /root/.ssh/authorized_keys')).toBeTruthy();
     const field = await screen.findByLabelText('公钥');
     await userEvent.type(field, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeer peer@pc');
     const buttons = screen.getAllByRole('button', { name: '添加公钥' });
     await userEvent.click(buttons[buttons.length - 1]!);
     await waitFor(() => expect(hostOpsCalls('keys.add', 'peer-1')).toHaveLength(1));
+    expect(hostOpsCalls('keys.add', 'peer-1')[0]?.params).toMatchObject({ user: 'root' });
     await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(2));
+
+    await userEvent.click(screen.getByRole('button', { name: 'khcops（运维通道）' }));
+    await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(3));
+    expect(hostOpsCalls('keys.list', 'peer-1')[2]?.params).toEqual({ user: 'khcops' });
+    expect(await screen.findByText('当前管理：~khcops/.ssh/authorized_keys（用户 khcops）')).toBeTruthy();
   });
 
   it('无 root 权限时四段写按钮全部禁用并给出原因，读查询照常', async () => {

@@ -190,10 +190,17 @@ export interface HostOpsKey {
   hubKey: boolean;
 }
 
+export interface HostOpsKeysList {
+  user: string | null;
+  path: string | null;
+  keys: HostOpsKey[];
+}
+
 export interface HostOpsOnboard {
   installCommand: string;
   uninstallCommand: string;
   publicKey: string;
+  fingerprint?: string;
   hubWgIp: string;
   scriptVersion: string;
 }
@@ -1004,6 +1011,15 @@ export function normalizeKeys(data: unknown): HostOpsKey[] {
   });
 }
 
+export function normalizeKeysList(data: unknown): HostOpsKeysList {
+  const record = asRecord(data);
+  return {
+    user: asString(record.user) || null,
+    path: asString(record.path) || null,
+    keys: normalizeKeys(data),
+  };
+}
+
 /* ------------------------------------------------------------------ svc / cron */
 
 export interface HostOpsService {
@@ -1221,6 +1237,7 @@ export function normalizeOnboard(data: unknown): HostOpsOnboard | null {
     uninstallCommand:
       asString(record.uninstallCommand) || asString(record.uninstall),
     publicKey: asString(record.publicKey),
+    fingerprint: asString(record.fingerprint),
     hubWgIp: asString(record.hubWgIp),
     scriptVersion: asString(record.scriptVersion) || asString(record.version),
   };

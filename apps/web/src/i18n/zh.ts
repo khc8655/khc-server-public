@@ -934,6 +934,11 @@ export const zh = {
       managedOnly: '只能移除此系统管理的公钥',
       lastKey: '这是该用户最后一把可用公钥，不能移除',
       noPriv: '没有权限管理公钥，仅可查看。',
+      targetFileHint: '当前管理：{path}（用户 {user}）',
+      addTargetHint: '将写入用户 {user} 的 {path}',
+      targetUserAria: 'SSH 公钥目标系统用户',
+      userRoot: 'root（SSH 登录）',
+      userChannel: '{user}（运维通道）',
     },
     tune: {
       title: '优化',

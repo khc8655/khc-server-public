@@ -73,6 +73,8 @@ let cfDnsDeleteResult: unknown = null;
 let hostOpsAdapterInstalled = true;
 let wgStatusMock: Record<string, unknown> = { installed: false, running: false };
 let holdOverviewPromise: Promise<Response> | null = null;
+let overviewPublicIpMock: string | null = null;
+let tunnelsMock: Array<Record<string, unknown>> = [];
 
 const emptyOverview = {
   apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
@@ -97,7 +99,9 @@ function mockApi() {
       requests.push({ url, init });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       if (url.startsWith('/api/v1/nodes/geoip')) {
-        return json({ ip: '203.0.113.10', location: '日本 · 东京' });
+        const ip = new URL(url, 'https://panel.local').searchParams.get('ip') ?? '203.0.113.10';
+        const location = ip === '161.118.228.99' ? '新加坡' : '日本 · 东京';
+        return json({ ip, location });
       }
       if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
       if (url === '/api/v1/nodes/tyo-1' && init?.method === 'PATCH') {
@@ -127,7 +131,7 @@ function mockApi() {
       if (url === '/api/v1/nodes/tyo-1/agent/install-command' && init?.method === 'POST') {
         return json({ command: 'curl ... && sudo ./install.sh --tls-bootstrap-url ...', mode: 'system' });
       }
-      if (url === '/api/v1/tunnels') return json({ tunnels: [] });
+      if (url === '/api/v1/tunnels') return json({ tunnels: tunnelsMock });
       if (url === '/api/v1/cf-dns/zones') {
         return json({
           zones: [{ id: 'z1', name: 'example.com', accountId: 'acc-1', accountName: '主账号' }],
@@ -172,7 +176,7 @@ function mockApi() {
             via: null,
             error: 'timeout',
             state: null,
-            overview: emptyOverview,
+            overview: { ...emptyOverview, publicIp: overviewPublicIpMock },
           });
         }
         return json({
@@ -194,7 +198,7 @@ function mockApi() {
             ],
             ports: [],
           },
-          overview: emptyOverview,
+          overview: { ...emptyOverview, publicIp: overviewPublicIpMock },
         });
       }
       if (url === '/api/v1/nodes/tyo-1/apps') {
@@ -257,6 +261,8 @@ beforeEach(() => {
   hostOpsAdapterInstalled = true;
   wgStatusMock = { installed: false, running: false };
   holdOverviewPromise = null;
+  overviewPublicIpMock = null;
+  tunnelsMock = [];
   URL.createObjectURL = vi.fn(() => 'blob:backup');
   URL.revokeObjectURL = vi.fn();
   HTMLAnchorElement.prototype.click = vi.fn();
@@ -650,5 +656,42 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(await screen.findByText('日本 · 东京')).toBeTruthy();
     expect(screen.getByText('2027-06-30')).toBeTruthy();
+  });
+
+  it('AccessCard：Tunnel 节点已有 /overview 探测公网 IP 时允许点击「按 IP 识别」', async () => {
+    mockApi();
+    tunnelsMock = [
+      {
+        id: 'tun-1',
+        name: 'aws-sg',
+        hostname: 'aws.khc66.top',
+        originPort: 8880,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    overviewPublicIpMock = '161.118.228.99';
+    currentNode = {
+      ...node,
+      accessMode: 'tunnel',
+      tunnelId: 'tun-1',
+      endpoint: 'https://aws.khc66.top',
+      tunnelEndpoint: 'https://aws.khc66.top',
+    };
+
+    await renderRoute('/hubs/tyo-1/settings');
+    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    const dialog = await screen.findByRole('dialog');
+
+    const detectBtn = within(dialog).getByRole('button', { name: '按 IP 识别' }) as HTMLButtonElement;
+    expect(detectBtn.disabled).toBe(false);
+    await userEvent.click(detectBtn);
+
+    await waitFor(() => {
+      expect(requests.some((item) => item.url === '/api/v1/nodes/geoip?ip=161.118.228.99')).toBe(
+        true,
+      );
+      expect((within(dialog).getByLabelText('主机位置') as HTMLInputElement).value).toBe('新加坡');
+    });
   });
 });

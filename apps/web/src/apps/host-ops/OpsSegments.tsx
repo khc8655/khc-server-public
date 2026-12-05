@@ -12,7 +12,7 @@ import {
   hostOpsQueryKey,
   hostOpsQueryOptions,
   normalizeCronList,
-  normalizeKeys,
+  normalizeKeysList,
   normalizeLogErrors,
   normalizeProcesses,
   normalizeServices,
@@ -1120,6 +1120,9 @@ export function KeysSegment({
   target = HOST_OPS_TARGET_SELF,
   disabled,
   onAdd,
+  keysUser,
+  userOptions,
+  onKeysUserChange,
   hideRefresh = false,
   writeDisabledReason,
   confirmInline = false,
@@ -1129,18 +1132,22 @@ export function KeysSegment({
   target?: string;
   disabled: boolean;
   onAdd: () => void;
+  keysUser?: string;
+  userOptions?: Array<{ value: string; label: string }>;
+  onKeysUserChange?: (user: string) => void;
 } & OpsSegmentHostProps) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsKey | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
+  const keyParams = useMemo(() => (keysUser ? { user: keysUser } : {}), [keysUser]);
 
   const versionQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'version', {}),
     enabled: !disabled,
   });
   const keysQuery = useQuery({
-    ...hostOpsQueryOptions(hubId, target, 'keys.list', {}),
+    ...hostOpsQueryOptions(hubId, target, 'keys.list', keyParams),
     enabled: !disabled,
   });
 
@@ -1148,10 +1155,17 @@ export function KeysSegment({
     () => (versionQuery.data ? normalizeVersion(versionQuery.data.data) : null),
     [versionQuery.data],
   );
-  const keys = useMemo(
-    () => (keysQuery.data ? normalizeKeys(keysQuery.data.data) : undefined),
+  const keysMeta = useMemo(
+    () => (keysQuery.data ? normalizeKeysList(keysQuery.data.data) : undefined),
     [keysQuery.data],
   );
+  const keys = keysMeta?.keys;
+  const effectiveUser = keysMeta?.user || keysUser || 'root';
+  const effectivePath =
+    keysMeta?.path ||
+    (effectiveUser === 'root'
+      ? '/root/.ssh/authorized_keys'
+      : `~${effectiveUser}/.ssh/authorized_keys`);
   const error = actionError ?? queryHostOpsError(keysQuery.error);
   const loading = keysQuery.isFetching || versionQuery.isFetching;
   const showSkeleton = keysQuery.isPending && keysQuery.isFetching && keys === undefined;
@@ -1166,6 +1180,7 @@ export function KeysSegment({
   const remove = async (key: HostOpsKey) => {
     const result = await callHostOps(hubId, target, 'keys.remove', {
       fingerprint: key.fingerprint,
+      ...(keysUser ? { user: keysUser } : {}),
     });
     if (!result.ok) {
       if (result.error) setActionError(result.error);
@@ -1175,7 +1190,7 @@ export function KeysSegment({
     setRemoveTarget(null);
     toast.show({ message: zh.hostOps.keys.removed });
     await queryClient.invalidateQueries({
-      queryKey: hostOpsQueryKey(hubId, target, 'keys.list', {}),
+      queryKey: hostOpsQueryKey(hubId, target, 'keys.list', keyParams),
     });
     onAfterWrite?.();
   };
@@ -1227,6 +1242,23 @@ export function KeysSegment({
     <Stack gap={3}>
       {readOnly ? <Banner tone="warn" title={zh.hostOps.keys.noPriv} /> : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
+      <Row justify="between" align="center" gap={2} wrap>
+        <span className="ui-muted">
+          {fmt(zh.hostOps.keys.targetFileHint, { path: effectivePath, user: effectiveUser })}
+        </span>
+        {userOptions && userOptions.length > 1 && onKeysUserChange ? (
+          <Segmented
+            value={keysUser ?? userOptions[0]!.value}
+            ariaLabel={zh.hostOps.keys.targetUserAria}
+            options={userOptions}
+            onChange={(next) => {
+              setActionError(null);
+              setRemoveTarget(null);
+              onKeysUserChange(next);
+            }}
+          />
+        ) : null}
+      </Row>
       {showSkeleton ? (
         <Stack gap={2}>
           <Skeleton height={10} />
@@ -1303,10 +1335,12 @@ const PUBLIC_KEY_RE =
 export function KeyAddForm({
   hubId,
   target = HOST_OPS_TARGET_SELF,
+  keysUser,
   onAdded,
 }: {
   hubId: string;
   target?: string;
+  keysUser?: string;
   onAdded: () => void;
 }) {
   const toast = useToast();
@@ -1320,6 +1354,11 @@ export function KeyAddForm({
   const [library, setLibrary] = useState<SshKey[] | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(true);
   const [selectedKeyId, setSelectedKeyId] = useState('');
+  const effectiveUser = keysUser || 'root';
+  const effectivePath =
+    effectiveUser === 'root'
+      ? '/root/.ssh/authorized_keys'
+      : `~${effectiveUser}/.ssh/authorized_keys`;
 
   useEffect(() => {
     let cancelled = false;
@@ -1358,6 +1397,7 @@ export function KeyAddForm({
       const result = await callHostOps(hubId, target, 'keys.add', {
         publicKey: text,
         label: label.trim(),
+        ...(keysUser ? { user: keysUser } : {}),
       });
       if (!result.ok) {
         if (result.error) setAddError(result.error);
@@ -1366,7 +1406,7 @@ export function KeyAddForm({
       toast.show({ message: zh.hostOps.keys.added });
       // 按 target 失效公钥列表：Peer 抽屉加完公钥回到列表即可见（不依赖宿主再刷新）。
       void queryClient.invalidateQueries({
-        queryKey: hostOpsQueryKey(hubId, target, 'keys.list', {}),
+        queryKey: hostOpsQueryKey(hubId, target, 'keys.list', keysUser ? { user: keysUser } : {}),
       });
       onAdded();
     } finally {
@@ -1376,6 +1416,9 @@ export function KeyAddForm({
 
   return (
     <Stack gap={3}>
+      <span className="ui-muted">
+        {fmt(zh.hostOps.keys.addTargetHint, { user: effectiveUser, path: effectivePath })}
+      </span>
       <Field
         id="hostops-key-library"
         label={zh.hostOps.keys.fromLibrary}

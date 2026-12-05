@@ -177,6 +177,82 @@ function asTrimmed(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const ISO_SPECIAL_REGION: Record<string, string> = {
+  HK: '香港',
+  MO: '澳门',
+  SG: '新加坡',
+};
+
+const CITY_ZH_MAP: Record<string, string> = {
+  tokyo: '东京',
+  osaka: '大阪',
+  seoul: '首尔',
+  frankfurt: '法兰克福',
+  'frankfurt am main': '法兰克福',
+  'san jose': '圣何塞',
+  'los angeles': '洛杉矶',
+  seattle: '西雅图',
+  ashburn: '阿什本',
+  virginia: '弗吉尼亚',
+  'new york': '纽约',
+  dallas: '达拉斯',
+  chicago: '芝加哥',
+  miami: '迈阿密',
+  'silicon valley': '硅谷',
+  london: '伦敦',
+  amsterdam: '阿姆斯特丹',
+  paris: '巴黎',
+  falkenstein: '法尔肯施泰因',
+  nuremberg: '纽伦堡',
+  helsinki: '赫尔辛基',
+  sydney: '悉尼',
+  melbourne: '墨尔本',
+  toronto: '多伦多',
+  taipei: '台北',
+  bangkok: '曼谷',
+  'kuala lumpur': '吉隆坡',
+  mumbai: '孟买',
+  jakarta: '雅加达',
+  hangzhou: '杭州',
+  shanghai: '上海',
+  beijing: '北京',
+  shenzhen: '深圳',
+  guangzhou: '广州',
+  wuhan: '武汉',
+  chengdu: '成都',
+  nanjing: '南京',
+  qingdao: '青岛',
+  chongqing: '重庆',
+  zhejiang: '浙江',
+  guangdong: '广东',
+  hubei: '湖北',
+  jiangsu: '江苏',
+};
+
+let regionDisplay: Intl.DisplayNames | null | undefined;
+
+function regionNameZh(code: string): string {
+  if (regionDisplay === undefined) {
+    try {
+      regionDisplay = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
+    } catch {
+      regionDisplay = null;
+    }
+  }
+  if (!regionDisplay) return '';
+  try {
+    return regionDisplay.of(code) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function mapPlaceZh(raw: unknown): string {
+  const text = asTrimmed(raw);
+  if (!text || text === '0' || text.toLowerCase() === 'unknown') return '';
+  return CITY_ZH_MAP[text.toLowerCase()] ?? text;
+}
+
 /** 从 ipwho.is 响应拼出简洁中文位置（≤64 字符）。 */
 export function formatGeoLocation(payload: Record<string, unknown>): string | null {
   if (payload.success === false) return null;
@@ -200,6 +276,25 @@ export function formatGeoLocation(payload: Record<string, unknown>): string | nu
   return [...trimmed].slice(0, 64).join('');
 }
 
+/** 解析含 ISO country_code 的备用 GeoIP JSON（get.geojs.io / api.ip.sb），并转为简洁中文位置。 */
+export function formatIsoGeoLocation(payload: Record<string, unknown>): string | null {
+  const code = asTrimmed(payload.country_code).toUpperCase();
+  const validIso = /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'ZZ';
+  if (validIso && ISO_SPECIAL_REGION[code]) {
+    return ISO_SPECIAL_REGION[code]!;
+  }
+
+  const rawCountry = asTrimmed(payload.country);
+  const fallbackCountry = rawCountry && rawCountry.toLowerCase() !== 'unknown' ? rawCountry : '';
+  if (!validIso && !fallbackCountry) return null;
+
+  const zhCountry = (validIso ? regionNameZh(code) : '') || fallbackCountry;
+  if (!zhCountry) return null;
+  const zhRegion = mapPlaceZh(payload.region);
+  const zhCity = mapPlaceZh(payload.city);
+  return formatGeoLocation({ country: zhCountry, region: zhRegion, city: zhCity });
+}
+
 function writeGeoCache(ip: string, entry: CacheEntry): void {
   if (geoCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = geoCache.keys().next().value;
@@ -208,9 +303,53 @@ function writeGeoCache(ip: string, entry: CacheEntry): void {
   geoCache.set(ip, entry);
 }
 
+interface GeoProvider {
+  url: (ip: string) => string;
+  parse: (payload: Record<string, unknown>) => string | null;
+}
+
+const GEO_PROVIDERS: ReadonlyArray<GeoProvider> = [
+  {
+    url: (ip) => `https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`,
+    parse: formatGeoLocation,
+  },
+  {
+    url: (ip) => `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
+    parse: formatIsoGeoLocation,
+  },
+  {
+    url: (ip) => `https://api.ip.sb/geoip/${encodeURIComponent(ip)}`,
+    parse: formatIsoGeoLocation,
+  },
+];
+
+async function queryGeoProvider(
+  provider: GeoProvider,
+  ip: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(provider.url(ip), {
+      headers: { accept: 'application/json', 'user-agent': 'khc-server/1.0' },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    return provider.parse(body as Record<string, unknown>);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * 查询公网 IP 对应的中文主机位置；自动跳过私网、非法 IP 与 Cloudflare 边缘段。
- * 缺省 `fetchImpl` 时（单测默认未注入）直接返回 null，不产生外网请求。
+ * 首选 ipwho.is，限流/异常时依次回退 geojs / ip.sb；缺省 `fetchImpl` 时直接返回 null。
  */
 export async function lookupIpLocation(
   rawIp: string,
@@ -226,32 +365,15 @@ export async function lookupIpLocation(
     return cached.location;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetchImpl(`https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`, {
-      headers: { accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      writeGeoCache(ip, { location: null, expiresAt: now + NEG_TTL_MS });
-      return null;
+  const perTryMs = Math.max(500, Math.min(timeoutMs, 2000));
+  for (const provider of GEO_PROVIDERS) {
+    const location = await queryGeoProvider(provider, ip, fetchImpl, perTryMs);
+    if (location) {
+      writeGeoCache(ip, { location, expiresAt: now + POS_TTL_MS });
+      return location;
     }
-    const body = (await response.json()) as unknown;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      writeGeoCache(ip, { location: null, expiresAt: now + NEG_TTL_MS });
-      return null;
-    }
-    const location = formatGeoLocation(body as Record<string, unknown>);
-    writeGeoCache(ip, {
-      location,
-      expiresAt: now + (location ? POS_TTL_MS : NEG_TTL_MS),
-    });
-    return location;
-  } catch {
-    writeGeoCache(ip, { location: null, expiresAt: now + NEG_TTL_MS });
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
+
+  writeGeoCache(ip, { location: null, expiresAt: now + NEG_TTL_MS });
+  return null;
 }
