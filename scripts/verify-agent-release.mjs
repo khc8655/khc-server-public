@@ -27,13 +27,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { verifyAppManifestSignature, verifyManifestSignature } from './lib/agent-manifest.mjs';
+import {
+  verifyAppManifestSignature,
+  verifyKhcHostSignature,
+  verifyManifestSignature,
+} from './lib/agent-manifest.mjs';
+import { readRepoKhcHostScript } from './sign-khc-host.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const AGENT_DIR = path.join(REPO_ROOT, 'agent');
 const PKG_DIR = path.join(REPO_ROOT, 'apps/web/public/agent');
 const MANIFEST_FILE = path.join(PKG_DIR, 'release-manifest.json');
 const APP_SIGNATURES_FILE = path.join(PKG_DIR, 'app-manifests-signatures.json');
+const KHC_HOST_SIGNATURES_FILE = path.join(PKG_DIR, 'khc-host-signatures.json');
 const APP_MANIFESTS_INDEX = path.join(REPO_ROOT, 'apps/manifests/index.json');
 
 export const VERSION_RE = /^[ \t]*VERSION[ \t]*=[ \t]*["']([^"']+)["']/m;
@@ -403,6 +409,25 @@ if (isMain() && (hasFlag('repo') || process.argv.length <= 2)) {
           }
         } catch (err) {
           problems.push(`读取 app-manifests-signatures.json 失败：${err.message}`);
+        }
+      }
+      if (fs.existsSync(KHC_HOST_SIGNATURES_FILE)) {
+        try {
+          const bundle = JSON.parse(fs.readFileSync(KHC_HOST_SIGNATURES_FILE, 'utf8'));
+          const current = readRepoKhcHostScript();
+          const sig = bundle?.signatures?.[current.version];
+          if (
+            !verifyKhcHostSignature(sig, repoPubkey, {
+              version: current.version,
+              sha256: current.sha256,
+            })
+          ) {
+            problems.push(`khc-host-signatures.json 验签失败或与当前 khc-host ${current.version} 不一致`);
+          } else {
+            console.log(`OK: khc-host-signatures.json 签名有效（khc-host ${current.version}）`);
+          }
+        } catch (err) {
+          problems.push(`读取 khc-host-signatures.json 失败：${err.message}`);
         }
       }
     }

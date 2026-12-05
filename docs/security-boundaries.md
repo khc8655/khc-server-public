@@ -1,6 +1,6 @@
 # 安全与边界说明（security-boundaries）
 
-> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：`agent/khc-agent.service`、`apps/api/src/lib/rate-limit.ts`、`apps/api/src/lib/agent-commands.ts`
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：`agent/khc-agent.service`、`apps/api/src/lib/rate-limit.ts`、`apps/api/src/lib/agent-commands.ts`
 > 范围：回答"装了这个 Agent / 这个 Worker 之后，它们到底被授权做什么、不能做什么"；面向安全审计与边界自查
 
 ## 1. 控制面（Worker + 面板）
@@ -70,6 +70,7 @@ Agent 可写路径 = unit 的 `ReadWritePaths` 全集（system 模式默认值�
 
 - Agent 安装/升级包必须命中 **Ed25519 签名清单**（`docs/engineering/release.md` §4 的发布清单机制）：命令里 `sha256sum -c` 先校验，升级链路再查清单——自建/未登记包被 `release_not_in_manifest` 拒绝（实测 A4，按设计工作）。
 - Agent 升级只允许**拉取式**（Agent 侧从发布地址下载），控制面不推送 Agent 自身的代码。
+- Peer 运维静态脚本（`khc-host` ≥ `1.10.0`）升级由 CI 离线 `AGENT_RELEASE_SIGN_KEY` 签发 `/agent/khc-host-signatures.json`（`kind: "khc-host-script-v1"`）；Peer 通过 `--peer self.upgrade` 以内置同源 Ed25519 公钥独立验签、防降级、限制 `2 MiB` 流式解压，并在同目录完成 `py_compile` + `--peer version` 自检与 `.bak` 原子替换回滚护栏，只替换 `/usr/local/sbin/khc-host`（Hub 失陷仍无法伪造或破坏 WG/SSH）。
 - 应用清单信任链（B3）：应用定义只读来自仓库 `apps/manifests/`（仅 `schema=2`，不再提供控制面在线增删改或 v1 兼容），CI 用 `AGENT_RELEASE_SIGN_KEY` 对规范化载荷（`kind: "khc-app-manifest-v1"`，覆盖 `id`/`version`/`mode`/`user`/各脚本 `sha256`/`unitsSha256`/`writesSha256`）签发 Ed25519 签名并打包为 `/agent/app-manifests-signatures.json`。Worker 转发安装/升级/卸载时注入 `manifestSignature`（`production` 缺签名/篡改直接拒绝），Agent 侧 `release_verify.verify_app_manifest_signature` 使用同一内置公钥强制 fail-closed 验签（未签名或篡改报 400 `manifest_signature_missing` / `manifest_signature_invalid` / `manifest_signature_mismatch`）后才允许建号或落盘执行；运行身份仍记录 `audit`，内置下载源均固定版本并强制 `sha256sum -c`。
 
 ## 6. 防火墙安全网

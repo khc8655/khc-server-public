@@ -172,6 +172,107 @@ export function verifyAppManifestSignature(envelope, pubkeyB64, expectedId, v2Ma
   }
 }
 
+export const KHC_HOST_SIGN_KIND = 'khc-host-script-v1';
+const KHC_HOST_SEMVER_RE = /^\d+\.\d+\.\d+$/;
+
+function verifyCanonicalEd25519(payload, signature, pubkeyB64) {
+  const raw = Buffer.from(String(pubkeyB64).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  if (raw.length !== 32) return false;
+  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
+  const key = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  return crypto.verify(null, Buffer.from(canonical(payload), 'utf8'), key, Buffer.from(signature, 'base64'));
+}
+
+function compareSimpleSemver(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+/** 构造 khc-host 单文件脚本的离线签名载荷（与 khc_host.py verify_script_signature 一致）。 */
+export function buildKhcHostSignPayload({ version, sha256: scriptSha256 }) {
+  if (typeof version !== 'string' || !KHC_HOST_SEMVER_RE.test(version)) {
+    throw new Error(`khc-host 版本号不合法：${JSON.stringify(version)}`);
+  }
+  const normalizedSha = String(scriptSha256 ?? '').toLowerCase();
+  if (!SHA256_RE.test(normalizedSha)) {
+    throw new Error('khc-host sha256 必须是 64 位 hex');
+  }
+  return {
+    kind: KHC_HOST_SIGN_KIND,
+    sha256: normalizedSha,
+    version,
+  };
+}
+
+/** 验证单个 khc-host 签名信封；可附加核对期望 version 与 sha256。 */
+export function verifyKhcHostSignature(envelope, pubkeyB64, expected = undefined) {
+  try {
+    if (!envelope || typeof envelope !== 'object') return false;
+    const { payload, signature } = envelope;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof signature !== 'string') {
+      return false;
+    }
+    const keys = Object.keys(payload).sort();
+    if (keys.join(',') !== 'kind,sha256,version') return false;
+    const rebuilt = buildKhcHostSignPayload({
+      version: payload.version,
+      sha256: payload.sha256,
+    });
+    if (canonical(payload) !== canonical(rebuilt)) return false;
+    if (expected?.version !== undefined && payload.version !== expected.version) return false;
+    if (expected?.sha256 !== undefined && payload.sha256 !== String(expected.sha256).toLowerCase()) {
+      return false;
+    }
+    return verifyCanonicalEd25519(rebuilt, signature, pubkeyB64);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 合并新版 khc-host 签名与历史有效签名（carry-over 最近 maxEntries 个版本）。
+ * - 先丢弃任何验签失败或版本键不匹配的旧条目，杜绝污染新捆绑包；
+ * - 按 semver 降序裁剪到 maxEntries（新版本如不在前 5 也强制保留）。
+ */
+export function mergeKhcHostSignatureBundle(
+  newEnvelope,
+  previousBundle,
+  pubkeyB64,
+  { maxEntries = 5, now = Date.now() } = {},
+) {
+  if (!verifyKhcHostSignature(newEnvelope, pubkeyB64)) {
+    throw new Error('新版 khc-host 签名信封验签失败，拒绝写入签名束');
+  }
+  const newVersion = newEnvelope.payload.version;
+  const collected = new Map([[newVersion, newEnvelope]]);
+  const prevSigs = previousBundle && typeof previousBundle.signatures === 'object' ? previousBundle.signatures : null;
+  if (prevSigs && !Array.isArray(prevSigs)) {
+    for (const [ver, env] of Object.entries(prevSigs)) {
+      if (ver === newVersion) continue;
+      if (verifyKhcHostSignature(env, pubkeyB64, { version: ver })) {
+        collected.set(ver, env);
+      }
+    }
+  }
+  const olderSorted = [...collected.keys()]
+    .filter((v) => v !== newVersion)
+    .sort((a, b) => compareSimpleSemver(b, a));
+  const keepVersions = [newVersion, ...olderSorted.slice(0, Math.max(0, maxEntries - 1))];
+  const signatures = {};
+  for (const ver of keepVersions) {
+    signatures[ver] = collected.get(ver);
+  }
+  return {
+    version: 1,
+    generatedAt: Math.floor(now / 1000),
+    signatures,
+  };
+}
+
 /** 仅用于测试/工具：从 PEM 私钥导出 raw 公钥（base64） */
 export function rawPublicKeyFrom(privateKeyPem) {
   const privateKey = crypto.createPrivateKey(privateKeyPem);

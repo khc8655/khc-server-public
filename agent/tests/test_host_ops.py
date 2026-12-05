@@ -94,6 +94,11 @@ SCRIPT_GLOBAL_NAMES = (
     "APT_AVAILABLE",
     "TUNE_USE_SYSTEMD_RUN",
     "DISK_FREE_OVERRIDE",
+    "UPGRADE_PUBKEY_B64",
+    "UPGRADE_TARGET_PATH",
+    "UPGRADE_SELF_TEST_RUNNER",
+    "MIN_UPGRADE_FREE_BYTES",
+    "MAX_UPGRADE_INPUT_BYTES",
 )
 
 SCRIPT_DEFAULTS = {name: getattr(HOST_SCRIPT, name) for name in SCRIPT_GLOBAL_NAMES}
@@ -1574,7 +1579,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.3.0")
+        self.assertEqual(self.adapter.version, "1.4.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -4956,3 +4961,280 @@ class SnapshotProcessOrderTests(ScriptTestBase):
         setup_vm(used_kb=0, avail_kb=50 * 1024)
         ok_zero = self.run_verb("tune.swap", {"action": "remove"})
         self.assertTrue(ok_zero["ok"])
+
+
+class PeerSelfUpgradeTests(ScriptTestBase):
+    """Peer khc-host self.upgrade 七重护栏与 Hub 适配器联调单测。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from khc import release_verify
+
+        self._rv = release_verify
+        self._seed = b"\x2a" * 32
+        h = hashlib.sha512(self._seed).digest()
+        a = (int.from_bytes(h[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
+        pub = release_verify._compress(release_verify._mul(a, release_verify._B))
+        self._pubkey_b64 = base64.b64encode(pub).decode("ascii")
+        self._bin_dir = os.path.join(self.tmp, "sbin")
+        os.makedirs(self._bin_dir, exist_ok=True)
+        self._target_path = os.path.join(self._bin_dir, "khc-host")
+        HOST_SCRIPT.UPGRADE_PUBKEY_B64 = self._pubkey_b64
+        HOST_SCRIPT.UPGRADE_TARGET_PATH = self._target_path
+
+    def _sign_payload(self, version: str, script_bytes: bytes, *, extra_payload: dict | None = None) -> dict:
+        sha = hashlib.sha256(script_bytes).hexdigest()
+        payload = {"kind": "khc-host-script-v1", "sha256": sha, "version": version}
+        if extra_payload:
+            payload.update(extra_payload)
+        canonical = self._rv.canonical_json(payload).encode("utf-8")
+        sig = base64.b64encode(self._rv._ed25519_sign(self._seed, canonical)).decode("ascii")
+        return {"payload": payload, "signature": sig}
+
+    def _build_candidate_bytes(self, target_version: str, *, extra_tail: str = "") -> bytes:
+        base = HostOps().build_script()
+        patched = base.replace(f'SCRIPT_VERSION = "{HOST_SCRIPT.SCRIPT_VERSION}"', f'SCRIPT_VERSION = "{target_version}"', 1)
+        if extra_tail:
+            patched = patched + "\n" + extra_tail
+        return patched.encode("utf-8")
+
+    def _upgrade_params(self, version: str, script_bytes: bytes, *, extra_payload: dict | None = None) -> dict:
+        env = self._sign_payload(version, script_bytes, extra_payload=extra_payload)
+        gz = gzip.compress(script_bytes, 9, mtime=0)
+        return {"signatureEnvelope": env, "scriptGzB64": base64.b64encode(gz).decode("ascii")}
+
+    def test_pubkey_and_canonical_match_release_verify(self) -> None:
+        self.assertEqual(HOST_SCRIPT.RELEASE_PUBKEY_B64, self._rv.RELEASE_PUBKEY_B64)
+        sample = {"version": "1.10.0", "sha256": "a" * 64, "kind": "khc-host-script-v1"}
+        self.assertEqual(HOST_SCRIPT._canonical_sig_json(sample), self._rv.canonical_json(sample))
+        self.assertIn("self.upgrade", PEER_SAFE_WRITE_VERBS)
+        self.assertIn("self.upgrade", HOST_SCRIPT.PEER_ALLOWED_VERBS)
+
+    def test_self_upgrade_succeeds_creates_bak_and_updates_config(self) -> None:
+        old_bytes = b"#!/usr/bin/env python3\n# old 1.10.0\n"
+        with open(self._target_path, "wb") as handle:
+            handle.write(old_bytes)
+        os.chmod(self._target_path, 0o755)
+        cfg_path = os.path.join(self.state_dir, "config.json")
+        _write(cfg_path, json.dumps({"hubWgIp": "10.8.0.1", "scriptVersion": "1.10.0"}), mode=0o600)
+
+        new_bytes = self._build_candidate_bytes("1.11.0")
+        params = self._upgrade_params("1.11.0", new_bytes)
+        res = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["v"], "1.11.0")
+        self.assertFalse(res["data"]["alreadyLatest"])
+        self.assertEqual(res["data"]["fromVersion"], HOST_SCRIPT.SCRIPT_VERSION)
+        self.assertEqual(res["data"]["toVersion"], "1.11.0")
+        bak_path = self._target_path + ".bak"
+        self.assertEqual(res["data"]["backupPath"], bak_path)
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), new_bytes)
+        with open(bak_path, "rb") as handle:
+            self.assertEqual(handle.read(), old_bytes)
+        self.assertEqual(file_mode(self._target_path), 0o755)
+        self.assertEqual(file_mode(bak_path), 0o755)
+        cfg = json.loads(read_text(cfg_path))
+        self.assertEqual(cfg["scriptVersion"], "1.11.0")
+
+    def test_self_upgrade_same_version_is_idempotent(self) -> None:
+        old_bytes = b"keep-exact-file"
+        with open(self._target_path, "wb") as handle:
+            handle.write(old_bytes)
+        same_bytes = HostOps().build_script().encode("utf-8")
+        params = self._upgrade_params(HOST_SCRIPT.SCRIPT_VERSION, same_bytes)
+        res = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["data"]["alreadyLatest"])
+        self.assertIsNone(res["data"]["backupPath"])
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), old_bytes)
+
+    def test_self_upgrade_blocks_downgrade_bad_sig_tampered_bytes_and_stdin_limits(self) -> None:
+        with open(self._target_path, "wb") as handle:
+            handle.write(b"orig")
+        cand = self._build_candidate_bytes("1.11.0")
+
+        # 1) 降级拒绝
+        downgrade = self._upgrade_params("1.9.0", self._build_candidate_bytes("1.9.0"))
+        r_down = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(downgrade))
+        self.assertFalse(r_down["ok"])
+        self.assertEqual(r_down["error"]["code"], "E_DOWNGRADE_FORBIDDEN")
+
+        # 2) 坏签名与篡改字节拒绝
+        bad_sig = self._upgrade_params("1.11.0", cand)
+        bad_sig["signatureEnvelope"]["signature"] = base64.b64encode(b"\x00" * 64).decode("ascii")
+        r_sig = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(bad_sig))
+        self.assertEqual(r_sig["error"]["code"], "E_SIGNATURE_INVALID")
+
+        tampered = self._upgrade_params("1.11.0", cand)
+        tampered["scriptGzB64"] = base64.b64encode(gzip.compress(cand + b"#evil", 9, mtime=0)).decode("ascii")
+        r_tamper = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(tampered))
+        self.assertEqual(r_tamper["error"]["code"], "E_SIGNATURE_INVALID")
+
+        # 3) extra 字段拒绝
+        extra_field = self._upgrade_params("1.11.0", cand, extra_payload={"evil": 1})
+        r_extra = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(extra_field))
+        self.assertEqual(r_extra["error"]["code"], "E_SIGNATURE_INVALID")
+
+        # 4) 普通动词仍严格 64 KiB 上限；仅 self.upgrade 放宽到 512 KiB
+        big_json = json.dumps({"note": "x" * (HOST_SCRIPT.MAX_INPUT_BYTES + 100)})
+        r_other = HOST_SCRIPT.main(["--peer", "version"], big_json)
+        self.assertEqual(r_other["error"]["code"], "E_BAD_REQUEST")
+
+        # 5) 仅限 --peer 模式与 root 权限
+        r_non_peer = HOST_SCRIPT.main(["self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+        self.assertEqual(r_non_peer["error"]["code"], "E_BAD_REQUEST")
+
+        HOST_SCRIPT.ROOT_OVERRIDE = False
+        try:
+            r_no_root = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+        finally:
+            HOST_SCRIPT.ROOT_OVERRIDE = True
+        self.assertEqual(r_no_root["error"]["code"], "E_NO_PRIV")
+
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), b"orig")
+
+    def test_self_upgrade_blocks_gzip_bomb_symlink_and_low_disk(self) -> None:
+        with open(self._target_path, "wb") as handle:
+            handle.write(b"orig")
+
+        # 1) 流式解压超过 MAX_SCRIPT_RAW_BYTES (2 MiB) 立即拒绝
+        huge = b"#" * (HOST_SCRIPT.MAX_SCRIPT_RAW_BYTES + 4096)
+        r_bomb = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", huge)))
+        self.assertFalse(r_bomb["ok"])
+        self.assertEqual(r_bomb["error"]["code"], "E_BAD_REQUEST")
+
+        cand = self._build_candidate_bytes("1.11.0")
+        params = self._upgrade_params("1.11.0", cand)
+
+        # 2) 磁盘不足 (< 10 MiB)
+        HOST_SCRIPT.DISK_FREE_OVERRIDE = 1024 * 1024
+        r_disk = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
+        self.assertEqual(r_disk["error"]["code"], "E_DISK_FULL")
+        HOST_SCRIPT.DISK_FREE_OVERRIDE = 20 * 1024**3
+
+        # 3) 目标或 .bak 是符号链接时拒绝（绝不写穿到外部路径）
+        outside = os.path.join(self.tmp, "outside.txt")
+        _write(outside, "untouched")
+        os.unlink(self._target_path)
+        os.symlink(outside, self._target_path)
+        r_sym = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
+        self.assertEqual(r_sym["error"]["code"], "E_PROTECTED")
+        self.assertEqual(read_text(outside), "untouched")
+
+    def test_self_upgrade_pre_check_failure_keeps_target_and_post_check_failure_rolls_back(self) -> None:
+        orig_bytes = b"#!/usr/bin/env python3\n# original working\n"
+        with open(self._target_path, "wb") as handle:
+            handle.write(orig_bytes)
+        os.chmod(self._target_path, 0o755)
+
+        # 1) 语法错误：py_compile 在替换前拦截，现网文件零改动且无临时残留
+        broken = b"def broken(:\n"
+        r_syntax = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", broken)))
+        self.assertEqual(r_syntax["error"]["code"], "E_SELF_TEST_FAILED")
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), orig_bytes)
+        self.assertEqual(os.listdir(self._bin_dir), ["khc-host"])
+
+        # 2) 自检返回错版本号：替换前拦截
+        wrong_ver = self._build_candidate_bytes("1.99.0").replace(b'SCRIPT_VERSION = "1.99.0"', b'SCRIPT_VERSION = "1.11.0"', 1)
+        params_bad_ver = self._upgrade_params("1.12.0", wrong_ver)
+        r_bad_ver = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params_bad_ver))
+        self.assertEqual(r_bad_ver["error"]["code"], "E_SELF_TEST_FAILED")
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), orig_bytes)
+
+        # 3) 替换前自检通过，但替换后对 target_path 的复验失败：必须自动用 .bak 原子回滚
+        cand = self._build_candidate_bytes("1.11.0")
+
+        def fail_only_on_target(argv, input_text, timeout):
+            if len(argv) >= 3 and argv[1] == self._target_path and argv[2] == "--peer":
+                return 1, "", "post-replace crashed"
+            proc = subprocess.run(argv, input=input_text, capture_output=True, text=True, timeout=timeout, check=False)
+            return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+        HOST_SCRIPT.UPGRADE_SELF_TEST_RUNNER = fail_only_on_target
+        r_rollback = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+        self.assertEqual(r_rollback["error"]["code"], "E_UPGRADE_ROLLED_BACK")
+        with open(self._target_path, "rb") as handle:
+            self.assertEqual(handle.read(), orig_bytes)
+
+    def test_hub_adapter_dispatches_and_interprets_self_upgrade(self) -> None:
+        adapter = HostOps()
+        paths = make_paths(self.tmp)
+        runner = FakeRunner()
+        ctx = Ctx(paths, command_runner=runner)
+        os.makedirs(adapter.data_dir(ctx), exist_ok=True)
+        atomic_write(adapter.known_hosts_path(ctx), f"10.8.0.2 {PUB_A}\n", mode=0o600)
+        cfg = {
+            "hubWgIp": "10.8.0.1",
+            "hubId": "hub-1",
+            "peers": {"p1": {"enabled": True, "host": "10.8.0.2", "port": 22, "user": "khcops", "hostKey": PUB_A}},
+        }
+        hub_bytes = adapter.build_script().encode("utf-8")
+        sig_env = self._sign_payload(HOST_SCRIPT.SCRIPT_VERSION, hub_bytes)
+
+        # 1) Hub 拦截坏签名与 target=self，绝不发起 SSH
+        r_self = adapter.action_call(ctx, {"params": {"target": "self", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg})
+        self.assertEqual(r_self["error"]["code"], "E_BAD_REQUEST")
+
+        wrong_env = self._sign_payload("1.11.0", hub_bytes)
+        r_mismatch = adapter.action_call(ctx, {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": wrong_env}}, "config": cfg})
+        self.assertEqual(r_mismatch["error"]["code"], "E_SIGNATURE_INVALID")
+        self.assertEqual(runner.calls, [])
+
+        # 2) Hub 验证通过 -> 携带 scriptGzB64 走 WG SSH，正常返回且 audit 只记元信息
+        seen_inputs: list[str] = []
+
+        def fake_ssh(argv, **kwargs):
+            seen_inputs.append(kwargs.get("input") or "")
+            return RunResult(
+                argv,
+                0,
+                json.dumps({
+                    "ok": True,
+                    "v": HOST_SCRIPT.SCRIPT_VERSION,
+                    "data": {"fromVersion": "1.10.0", "toVersion": HOST_SCRIPT.SCRIPT_VERSION, "alreadyLatest": False},
+                }),
+                "",
+            )
+
+        ctx_ok = Ctx(paths, command_runner=fake_ssh)
+        ok_res = adapter.action_call(
+            ctx_ok,
+            {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg},
+        )
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertEqual(ok_res["audit"]["verb"], "self.upgrade")
+        self.assertTrue(ok_res["audit"]["write"])
+        sent = json.loads(seen_inputs[0])
+        self.assertIn("scriptGzB64", sent)
+        self.assertNotIn("scriptGzB64", json.dumps(ok_res["audit"]))
+
+        # 3) 旧 Peer (< 1.10.0) 返回 E_UNKNOWN_VERB 或 64K 参数超限 E_BAD_REQUEST -> 统一映射 E_UPGRADE_UNSUPPORTED
+        ctx_old = Ctx(
+            paths,
+            command_runner=lambda argv, **_: RunResult(
+                argv, 0, json.dumps({"ok": False, "v": "1.9.0", "error": {"code": "E_UNKNOWN_VERB", "message": "未知动词"}}), ""
+            ),
+        )
+        old_res = adapter.action_call(
+            ctx_old,
+            {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg},
+        )
+        self.assertEqual(old_res["error"]["code"], "E_UPGRADE_UNSUPPORTED")
+
+        # 4) 支持 self.upgrade 的 Peer (1.10.0) 遇到真实错误 (如 E_DISK_FULL) 不得被 E_SCRIPT_OLD 吞掉
+        ctx_disk = Ctx(
+            paths,
+            command_runner=lambda argv, **_: RunResult(
+                argv, 0, json.dumps({"ok": False, "v": "1.10.0", "error": {"code": "E_DISK_FULL", "message": "磁盘不足"}}), ""
+            ),
+        )
+        disk_res = adapter.action_call(
+            ctx_disk,
+            {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg},
+        )
+        self.assertEqual(disk_res["error"]["code"], "E_DISK_FULL")

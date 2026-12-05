@@ -177,6 +177,10 @@ let tuneAptState = {
 let lastCallTaskVerb = '';
 /** Peer snapshot 是否 root（false 时 Peer 写入口应整体禁用）。 */
 let peerSnapshotRoot = true;
+let peerSnapshotVersion = '1.4.0';
+let peerExpectedVersion = '1.4.0';
+let peerSnapshotOldError = false;
+let peerUpgradeErrorCode: string | null = null;
 /** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
 let hubOffline = false;
 
@@ -249,6 +253,10 @@ function mockApi() {
   extraProcessesMock = [];
   lastCallTaskVerb = '';
   peerSnapshotRoot = true;
+  peerSnapshotVersion = '1.4.0';
+  peerExpectedVersion = '1.4.0';
+  peerSnapshotOldError = false;
+  peerUpgradeErrorCode = null;
   hubOffline = false;
   tuneSwapState = {
     active: false,
@@ -284,6 +292,22 @@ function mockApi() {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       requests.push({ url, init });
+      if (url.startsWith('/agent/khc-host-signatures.json')) {
+        return json({
+          version: 1,
+          generatedAt: NOW,
+          signatures: {
+            [peerExpectedVersion]: {
+              payload: {
+                kind: 'khc-host-script-v1',
+                sha256: 'a'.repeat(64),
+                version: peerExpectedVersion,
+              },
+              signature: 'mock-ed25519-sig',
+            },
+          },
+        });
+      }
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       const currentNode = hubOffline ? { ...node, status: 'offline' } : node;
       if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
@@ -513,13 +537,55 @@ function mockApi() {
             },
           });
         }
-        if (verb === 'snapshot') {
+        if (verb === 'self.upgrade') {
+          if (peerUpgradeErrorCode) {
+            return json({
+              ok: false,
+              v: peerSnapshotVersion,
+              scriptVersion: peerSnapshotVersion,
+              expectedVersion: peerExpectedVersion,
+              error: { code: peerUpgradeErrorCode, message: '自检失败：语法或版本校验未通过' },
+            });
+          }
+          const from = peerSnapshotVersion;
+          peerSnapshotVersion = peerExpectedVersion;
+          peerSnapshotOldError = false;
           return json({
             ok: true,
-            v: '1.4.0',
+            v: peerExpectedVersion,
+            scriptVersion: peerExpectedVersion,
+            expectedVersion: peerExpectedVersion,
+            updateRequired: false,
             data: {
-              version: '1.4.0',
-              scriptVersion: '1.4.0',
+              fromVersion: from,
+              toVersion: peerExpectedVersion,
+              sha256: 'a'.repeat(64),
+              alreadyLatest: false,
+            },
+          });
+        }
+        if (verb === 'snapshot') {
+          if (peerSnapshotOldError) {
+            return json({
+              ok: false,
+              v: peerSnapshotVersion,
+              scriptVersion: peerSnapshotVersion,
+              expectedVersion: peerExpectedVersion,
+              updateRequired: true,
+              error: {
+                code: 'E_SCRIPT_OLD',
+                message: `Peer 脚本版本 ${peerSnapshotVersion} 低于期望 ${peerExpectedVersion}`,
+              },
+            });
+          }
+          return json({
+            ok: true,
+            v: peerSnapshotVersion,
+            scriptVersion: peerSnapshotVersion,
+            expectedVersion: peerExpectedVersion,
+            data: {
+              version: peerSnapshotVersion,
+              scriptVersion: peerSnapshotVersion,
               python: '3.11',
               root: peerSnapshotRoot,
               nft: true,
@@ -1305,6 +1371,67 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     expect(add.disabled).toBe(true);
     expect(add.getAttribute('title')).toBe('节点离线，暂时不能执行该操作');
     expect(hostOpsCalls('snapshot', 'peer-1')).toHaveLength(0);
+  });
+
+  it('存量旧脚本 (< 1.10.0)：只展示手动更新引导，不提供会失败的一键升级按钮', async () => {
+    onboardPeer();
+    peerSnapshotVersion = '1.9.0';
+    peerExpectedVersion = '1.10.0';
+    peerSnapshotOldError = true;
+    await openPeerOps();
+
+    expect(await screen.findByText('脚本版本过旧，请重新执行接入命令更新')).toBeTruthy();
+    expect(
+      screen.getByText(
+        '当前版本 1.9.0 早于 1.10.0，请最后在终端执行一次更新命令升至 1.10.0；后续版本即可在面板一键升级。',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '一键升级脚本' })).toBeNull();
+    expect(screen.getByRole('button', { name: '获取更新命令' })).toBeTruthy();
+  });
+
+  it('新版脚本 (>= 1.10.0)：抽屉内原地 L2 确认一键升级，成功后自动刷新并恢复状态', async () => {
+    onboardPeer();
+    peerSnapshotVersion = '1.10.0';
+    peerExpectedVersion = '1.11.0';
+    peerSnapshotOldError = true;
+    await openPeerOps();
+
+    const upgradeBtn = await screen.findByRole('button', { name: '一键升级脚本' });
+    expect(screen.getByRole('button', { name: '手动命令' })).toBeTruthy();
+    await userEvent.click(upgradeBtn);
+
+    const confirm = await screen.findByRole('group', { name: '将 Peer peer-1 的运维脚本升级至 1.11.0？' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(hostOpsCalls('self.upgrade', 'peer-1')).toHaveLength(0);
+
+    await userEvent.click(within(confirm).getByRole('button', { name: '确认升级' }));
+    await waitFor(() => expect(hostOpsCalls('self.upgrade', 'peer-1')).toHaveLength(1));
+    expect(
+      requests.some((item) => item.url.startsWith('/agent/khc-host-signatures.json?v=1.11.0')),
+    ).toBe(true);
+    await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
+    expect(screen.queryByText('脚本版本过旧，请重新执行接入命令更新')).toBeNull();
+    expect(screen.getByText(/脚本 1\.11\.0 · 状态更新于/)).toBeTruthy();
+  });
+
+  it('一键升级失败时保留原地中文错误并允许点击「手动命令」兜底', async () => {
+    onboardPeer();
+    peerSnapshotVersion = '1.10.0';
+    peerExpectedVersion = '1.11.0';
+    peerSnapshotOldError = true;
+    peerUpgradeErrorCode = 'E_SELF_TEST_FAILED';
+    await openPeerOps();
+
+    await userEvent.click(await screen.findByRole('button', { name: '一键升级脚本' }));
+    const confirm = await screen.findByRole('group', { name: '将 Peer peer-1 的运维脚本升级至 1.11.0？' });
+    await userEvent.click(within(confirm).getByRole('button', { name: '确认升级' }));
+
+    expect(
+      await within(confirm).findByText('新脚本在主机本机自检未通过，已拦截升级并保留原脚本。'),
+    ).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '手动命令' }));
+    expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
   });
 });
 

@@ -1,13 +1,13 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-12-04 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
 ## 0. 三句话
 
 1. Peer 上**不装守护进程**：需要时在界面点一下，Hub Agent 经 WireGuard 发起一次 SSH，拿回结构化 JSON，用完即断。
-2. Peer 上只有两样东西：**一把受限公钥**（`command=` 锁死）+ **一个不运行的静态脚本** `/usr/local/sbin/khc-host`。Hub 被攻破时，攻击者拿不到交互式 shell、只能执行白名单动词——但白名单动词本身可被滥用（见 §0.1 如实说明），这是"显著抬高门槛"而非"Hub 失陷无害"。
+2. Peer 上只有两样东西：**一把受限公钥**（`command=` 锁死）+ **一个不运行的静态脚本** `/usr/local/sbin/khc-host`。Hub 被攻破时，攻击者拿不到交互式 shell、只能执行白名单动词（脚本升级也必须携带离线发布的 Ed25519 签名，Hub 无法伪造或降级）——白名单动词本身的边界见 §0.1。
 3. 全部落在一个适配器 `host-ops` + 一个页面里，**不改冻结核心**（api / contracts / migrations / agent/khc）。
 
 ### 0.1 安全边界如实说明（D-5/T4.6，2026-11-03 主人拍板"先只改文档"）
@@ -79,11 +79,13 @@ sudoers：`<ssh-user> ALL=(root) NOPASSWD: /usr/local/sbin/khc-host --peer`。
 - 输出统一包：`{ "ok": true, "v": "<脚本版本>", "data": … }` 或 `{ "ok": false, "v": …, "error": { "code": "E_…", "message": "…" } }`。
 - 未知动词、参数校验失败 → `E_BAD_REQUEST`，不做任何事。
 
-### 3.4 更新
+### 3.4 更新（面板一键离线签名升级 + 手动兜底）
 
-脚本**不能被 Hub 远程覆盖**（否则 Hub 失陷即可换成任意脚本，B2 的意义就没了）。
-- 每次调用都返回 `v`；低于 Hub 期望版本时界面提示“脚本需更新”，并给出与首次接入相同的一键命令，由主人在 Peer 上执行。
-- 旧版本脚本仍可服务它认识的动词；新动词返回 `E_UNKNOWN_VERB`。
+Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可换成任意代码）；支持通过内置离线发布公钥校验的 `self.upgrade` 完成面板一键升级：
+
+1. CI 用离线私钥对单文件 `khc-host` 签发 `{kind:"khc-host-script-v1", version, sha256}` 签名束（`/agent/khc-host-signatures.json`，保留最近 5 个脚本版本）。
+2. 面板在「Peer 脚本过旧」横幅对 `1.10.0+` 节点提供「一键升级脚本」（抽屉内原地 L2 确认）及旁侧「手动命令」兜底；早于 `1.10.0` 的存量脚本只展示更新命令引导最后一次手动过渡。
+3. **七重安全护栏**：`self.upgrade`（仅 `--peer` 模式可用、`stdin ≤ 512 KiB`）只替换 `/usr/local/sbin/khc-host`（绝不触碰 WG/SSH/防火墙/业务服务），依次执行 Peer 本地 Ed25519 验签（与 `release_verify.py` 同源公钥）、防降级（`target < current` 报 `E_DOWNGRADE_FORBIDDEN`）与同版本幂等、2 MiB 流式解压上限与 sha256 核对、防软链与 ≥10 MiB 磁盘预检、同目录临时文件 `py_compile` + `--peer version` 替换前自检，以及 `.bak` 备份 + 原子 `os.replace` + 切换后复验失败自动回滚（`E_UPGRADE_ROLLED_BACK`）。
 
 ## 4. 动词（白名单，一期）
 
@@ -113,6 +115,7 @@ sudoers：`<ssh-user> ALL=(root) NOPASSWD: /usr/local/sbin/khc-host --peer`。
 | `tune.bbr` | 写 | `{ enabled: bool }` | 写/删 `/etc/sysctl.d/99-khc-bbr.conf` 并即时切换 `fq + bbr`（内核不支持返回 `E_UNSUPPORTED`） |
 | `tune.journal-vacuum` | 写 | `{ maxSizeMb?: 50..500, vacuumDays?: 2..30 }` | 写 `/etc/systemd/journald.conf.d/99-khc.conf`（`SystemMaxUse`）、配置变更时重启 journald，并按 `--vacuum-time=<vacuumDays>d`（先 `--rotate`）与 `--vacuum-size` 清理日志 |
 | `tune.apt-clean` | 写 | — | 仅 Debian/Ubuntu 执行 `apt-get clean` 释放缓存并返回释放字节数 |
+| `self.upgrade` | 写 | `{ signatureEnvelope, scriptGzB64 }` | 仅 `--peer` 模式可用（`stdin ≤ 512 KiB`）：校验离线 Ed25519 签名、防降级、本机自检并原子替换 `/usr/local/sbin/khc-host`（保留 `.bak` 并支持复验失败自动回滚） |
 
 `user` 默认 `root`；仅允许 `/etc/passwd` 中存在且有家目录的用户。
 
@@ -153,7 +156,7 @@ Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化
 | 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |
 | 优化 | 写 | `tune.swap` / `tune.bbr` | Swap 开启/关闭走 L2 确认（关闭前 Peer 脚本侧校验可用内存余量，不足 `E_CONFLICT`）；`call_task` 经 SSH 时沿用长任务超时（`tune.swap` 900s，其余 180s） |
 | SSH 公钥 | 增删 | `keys.list` / `keys.add` / `keys.remove` | Hub 运维公钥受保护；风险见 §0.1 |
-| 脚本版本 | 只读 + 过旧提示 | `snapshot`（`v`） | 过旧时给更新命令，写按钮禁用 |
+| 脚本版本 | 仅 `--peer` 一键签名升级 / 过旧提示 | `snapshot` / `self.upgrade` | `≥ 1.10.0` 抽屉内原地 L2 确认一键升级（旁侧保留「手动命令」兜底）；`< 1.10.0` 给手动更新命令，写按钮禁用 |
 | 防火墙 / 定时任务 / 服务精简 | 不提供 | — | Agent 返回 `E_PEER_FORBIDDEN` |
 
 - 写按钮禁用并显示原因：节点离线 / 控制面只读 → 无 root（`E_NO_PRIV`）→ 脚本过旧。
@@ -258,7 +261,13 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 | `E_SSH_TIMEOUT` | 4 秒内连不上 | 检查 WG 握手与 Peer sshd |
 | `E_SSH_DENIED` | 公钥被拒 | 重新执行接入命令 |
 | `E_HOSTKEY_CHANGED` | 主机密钥变化 | 核对后在设置里重新确认指纹 |
-| `E_SCRIPT_MISSING` / `E_SCRIPT_OLD` | 脚本缺失/过旧 | 显示更新命令 |
+| `E_SCRIPT_MISSING` / `E_SCRIPT_OLD` | 脚本缺失/过旧 | `1.10.0+` 显示一键升级 + 手动命令；`< 1.10.0` 显示更新命令 |
+| `E_SIGNATURE_INVALID` / `E_SIGNATURE_MISSING` | 脚本签名缺失或校验失败 | 拒绝升级并保留原脚本，可刷新重试或改用手动命令 |
+| `E_DOWNGRADE_FORBIDDEN` | 目标版本低于当前脚本 | 拒绝降级 |
+| `E_DISK_FULL` | 安装目录可用空间不足 10 MiB | 中止升级，原脚本未改动 |
+| `E_SELF_TEST_FAILED` | 新脚本语法或 `version` 自检失败 | 替换前拦截，原脚本未改动 |
+| `E_UPGRADE_ROLLED_BACK` | 原子替换后复验异常 | 已自动从 `.bak` 回滚 |
+| `E_UPGRADE_UNSUPPORTED` | Peer 脚本早于 `1.10.0` | 引导在终端执行最后一次手动更新命令 |
 | `E_RUNTIME_MISSING` | 主机缺 `python3`，`khc-host` 的 shebang 无法执行 | 提示安装 `python3-minimal` 后重跑接入命令 |
 | `E_NO_PRIV` | 无 root（非 root Peer） | 仅可查看 |
 | `E_PROTECTED` / `E_LOCKOUT` / `E_LAST_KEY` | 护栏拦截 | 说明原因 |
