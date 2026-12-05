@@ -47,7 +47,7 @@ function buildRuntime(env: Env, options: WorkerRuntimeOptions): WorkerRuntime {
     audit: new D1AuditRepo(db),
     certs: new D1CertificateRepo(db, env.MASTER_ENC_KEY, encOptions),
     settings: new D1SettingsRepo(db, env.MASTER_ENC_KEY, encOptions),
-    sshKeys: new D1SshKeyRepo(db),
+    sshKeys: new D1SshKeyRepo(db, env.MASTER_ENC_KEY, encOptions),
     appManifests: new BuiltinAppManifestRepo(),
     tunnels: new D1TunnelRepo(db),
     agent,

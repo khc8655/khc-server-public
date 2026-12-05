@@ -20,6 +20,7 @@ import {
   type HostOpsProcess,
 } from '../data/hostOps';
 import { lookupProcessGuide } from '../apps/host-ops/serviceGuide';
+import { endpointHost } from '../data/endpoint';
 import { useHubChannelsContext } from '../app/HubChannelsProvider';
 import { StatusBar, type StatusTile } from '../apps/host-ops/StatusBar';
 import { pickFailedUnits } from '../data/failedUnits';
@@ -83,7 +84,7 @@ export default function HubOpsPage() {
   const search = useSearch({ strict: false }) as { unit?: string; user?: string };
   const queryClient = useQueryClient();
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
-  const { live, channels, stateQuery } = useHubChannelsContext();
+  const { live, channels, stateQuery, overviewQuery } = useHubChannelsContext();
   // 指标走 10s 快照；服务/进程等重数据来自进入工作区时的一次性 /overview 回填（不周期轮询）。
   const state = stateQuery.data?.state;
   const metrics = live.snapshot?.ops ?? state?.ops ?? null;
@@ -96,7 +97,14 @@ export default function HubOpsPage() {
   const [segment, setSegment] = useState<Segment>('services');
   const [serviceView, setServiceView] = useState<'managed' | 'slim'>('managed');
   const [processSort, setProcessSort] = useState<'cpu' | 'mem'>('cpu');
+  const [keysUser, setKeysUser] = useState<string>('');
   const [drawer, setDrawer] = useState<OpsDrawer | null>(null);
+  const connectHost =
+    overviewQuery.data?.overview.publicIp ||
+    (hubQuery.data && hubQuery.data.accessMode !== 'tunnel' && !hubQuery.data.tunnelId
+      ? endpointHost(hubQuery.data.endpoint)
+      : '') ||
+    null;
   useEffect(() => {
     const unit = search.unit?.trim();
     if (!unit) return;
@@ -386,10 +394,11 @@ export default function HubOpsPage() {
           >
             <KeyAddForm
               hubId={hubId}
+              keysUser={keysUser || undefined}
               onAdded={() => {
                 setDrawer(null);
                 void queryClient.invalidateQueries({
-                  queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'keys.list', {}),
+                  queryKey: ['hubs', hubId, 'host-ops', HOST_OPS_TARGET_SELF, 'keys.list'],
                 });
               }}
             />
@@ -606,6 +615,9 @@ export default function HubOpsPage() {
         <KeysSegment
           hubId={hubId}
           disabled={opsDisabled}
+          keysUser={keysUser || undefined}
+          onKeysUserChange={setKeysUser}
+          connectHost={connectHost}
           onAdd={() => setDrawer({ kind: 'key-add' })}
         />
       ) : null}

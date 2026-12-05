@@ -52,6 +52,7 @@ from __future__ import annotations
 import base64
 import binascii
 import errno
+import glob
 import hashlib
 import ipaddress
 import json
@@ -68,7 +69,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.10.0"
+SCRIPT_VERSION = "1.11.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -172,6 +173,7 @@ PUBLIC_VERBS = (
     "keys.list",
     "keys.add",
     "keys.remove",
+    "ssh.set-auth",
     "svc.list",
     "svc.slim-list",
     "svc.logs",
@@ -196,6 +198,7 @@ WRITE_VERBS = (
     "fw.confirm",
     "keys.add",
     "keys.remove",
+    "ssh.set-auth",
     "svc.restart",
     "svc.reset-failed",
     "svc.disable",
@@ -220,6 +223,7 @@ PEER_SAFE_WRITE_VERBS = frozenset(
         "tune.bbr",
         "keys.add",
         "keys.remove",
+        "ssh.set-auth",
         "self.upgrade",
     }
 )
@@ -298,6 +302,9 @@ RUNNER = None  # 测试注入：runner(argv, input_text, timeout) -> (rc, stdout
 SLEEP = time.sleep  # 测试注入：进程 CPU 两次采样之间的等待，mock 后不真的等
 MONOTONIC = time.monotonic  # 测试注入：采样窗口的真实时长来源（见 _sample_process_cpu）
 USER_HOME_MAP: dict[str, str] = {}
+PASSWD_PATH: Optional[str] = None
+SSHD_CONFIG_PATH: Optional[str] = None
+SSHD_CONFIG_D_DIR: Optional[str] = None
 # cron.* 只管理 /etc/cron.d/khc-* 文件；测试注入改指临时目录。
 CRON_DIR = os.environ.get("KHC_HOST_CRON_DIR") or CRON_DIR_DEFAULT
 
@@ -474,7 +481,14 @@ def _ensure_state_dir() -> str:
     return directory
 
 
-def _atomic_write(path: str, content: str, *, mode: int = 0o600) -> None:
+def _atomic_write(
+    path: str,
+    content: str,
+    *,
+    mode: int = 0o600,
+    uid: Optional[int] = None,
+    gid: Optional[int] = None,
+) -> None:
     """同目录临时文件 + fsync + chmod/chown + 原子 rename。"""
 
     directory = os.path.dirname(os.path.abspath(path))
@@ -491,9 +505,11 @@ def _atomic_write(path: str, content: str, *, mode: int = 0o600) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp_path, mode)
-        if previous is not None:
+        target_uid = previous.st_uid if previous is not None else uid
+        target_gid = previous.st_gid if previous is not None else gid
+        if target_uid is not None and target_gid is not None:
             try:
-                os.chown(tmp_path, previous.st_uid, previous.st_gid, follow_symlinks=False)
+                os.chown(tmp_path, target_uid, target_gid, follow_symlinks=False)
             except (OSError, AttributeError, NotImplementedError):  # pragma: no cover - 非 root/平台差异
                 pass
         os.replace(tmp_path, path)
@@ -969,16 +985,92 @@ def processes_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# SSH authorized_keys（标记块）
+# SSH authorized_keys（标记块）与 sshd 访问策略
 # ---------------------------------------------------------------------------
 
+_SSH_BLOCKED_SHELL_SUFFIXES = (
+    "/nologin",
+    "nologin",
+    "/false",
+    "/sync",
+    "/halt",
+    "/shutdown",
+    "/poweroff",
+)
+_SSH_RESTRICT_RE = re.compile(r"(^|[,\s])restrict([,\s]|$)")
+_SSHD_MARK_BEGIN = "# >>> khc sshd managed >>>"
+_SSHD_MARK_END = "# <<< khc sshd managed <<<"
+_SSHD_DROPIN_FILENAME = "00-khc-ssh.conf"
+_AUTH_KEYS_WRITE_PY = (
+    "import os,sys,tempfile;"
+    "p=sys.argv[1];sd=sys.argv[2];u=int(sys.argv[3]);g=int(sys.argv[4]);"
+    "assert not os.path.islink(sd) and not os.path.islink(p),'symlink';"
+    "existed=os.path.isdir(sd);"
+    "os.makedirs(sd,mode=0o700,exist_ok=True);"
+    "(not existed) and os.chmod(sd,0o700);"
+    "(u>=0 and g>=0) and os.chown(sd,u,g,follow_symlinks=False);"
+    "c=sys.stdin.read();"
+    "prev=os.stat(p) if os.path.exists(p) else None;"
+    "fd,t=tempfile.mkstemp(prefix='.khc-auth-',dir=sd);"
+    "f=os.fdopen(fd,'w',encoding='utf-8',newline='');"
+    "f.write(c);f.flush();os.fsync(f.fileno());f.close();"
+    "os.chmod(t,0o600);"
+    "tu=prev.st_uid if prev is not None else u;tg=prev.st_gid if prev is not None else g;"
+    "(tu>=0 and tg>=0) and os.chown(t,tu,tg,follow_symlinks=False);"
+    "os.replace(t,p)"
+)
 
-def resolve_user_home(user: str) -> str:
+
+def _ssh_passwd_path() -> str:
+    return PASSWD_PATH or os.path.join(ETC_ROOT, "passwd")
+
+
+def _ssh_iter_passwd() -> list[tuple[str, int, int, str, str]]:
+    text = _read_text(_ssh_passwd_path(), 1024 * 1024)
+    entries: list[tuple[str, int, int, str, str]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split(":")
+        if len(parts) < 7:
+            continue
+        name = parts[0].strip()
+        try:
+            uid = int(parts[2])
+            gid = int(parts[3])
+        except ValueError:
+            continue
+        home = parts[5].strip()
+        shell = parts[6].strip()
+        entries.append((name, uid, gid, home, shell))
+    return entries
+
+
+def _ssh_is_login_shell(shell: str) -> bool:
+    clean = shell.strip().lower()
+    if not clean:
+        return False
+    return not any(clean == s or clean.endswith(s) for s in _SSH_BLOCKED_SHELL_SUFFIXES)
+
+
+def _resolve_user_record(user: str) -> tuple[str, Optional[int], Optional[int]]:
     if user in USER_HOME_MAP:
         home = USER_HOME_MAP[user]
         if home and os.path.isdir(home):
-            return home
+            for name, uid, gid, _, _ in _ssh_iter_passwd():
+                if name == user:
+                    return home, uid, gid
+            return home, None, None
         raise HostError("E_BAD_REQUEST", f"用户 {user} 的家目录不存在")
+    if PASSWD_PATH is not None or ETC_ROOT != "/etc":
+        for name, uid, gid, home, _ in _ssh_iter_passwd():
+            if name == user:
+                if not home or not os.path.isdir(home):
+                    raise HostError("E_BAD_REQUEST", f"用户 {user} 没有可用的家目录")
+                return home, uid, gid
+        if PASSWD_PATH is not None or os.path.isfile(_ssh_passwd_path()):
+            raise HostError("E_BAD_REQUEST", f"用户不存在: {user}")
     try:
         record = pwd.getpwnam(user)
     except KeyError:
@@ -986,11 +1078,280 @@ def resolve_user_home(user: str) -> str:
     home = record.pw_dir or ""
     if not home or not os.path.isdir(home):
         raise HostError("E_BAD_REQUEST", f"用户 {user} 没有可用的家目录")
-    return home
+    return home, record.pw_uid, record.pw_gid
+
+
+def resolve_user_home(user: str) -> str:
+    return _resolve_user_record(user)[0]
 
 
 def authorized_keys_path(user: str) -> str:
     return os.path.join(resolve_user_home(user), ".ssh", "authorized_keys")
+
+
+def _ssh_list_users() -> list[dict[str, Any]]:
+    channel_user = _as_text(_script_config().get("user"))
+    passwd_entries = _ssh_iter_passwd()
+    login_users: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    channel_entry: Optional[dict[str, Any]] = None
+
+    if passwd_entries:
+        for name, uid, _gid, home, shell in passwd_entries:
+            if not USER_RE.match(name) or name == "nobody" or name.startswith(APP_USER_PREFIX):
+                continue
+            if not home or not os.path.isdir(home):
+                continue
+            if name in seen_names:
+                continue
+            seen_names.add(name)
+            if channel_user and name == channel_user and uid != 0:
+                channel_entry = {"user": name, "uid": uid, "home": home, "role": "channel"}
+                continue
+            if (uid == 0 or 1000 <= uid < 65534) and _ssh_is_login_shell(shell):
+                login_users.append({"user": name, "uid": uid, "home": home, "role": "login"})
+    elif USER_HOME_MAP:
+        for name, home in USER_HOME_MAP.items():
+            if not USER_RE.match(name) or name == "nobody" or name.startswith(APP_USER_PREFIX):
+                continue
+            if not home or not os.path.isdir(home) or name in seen_names:
+                continue
+            seen_names.add(name)
+            if channel_user and name == channel_user and name != "root":
+                channel_entry = {"user": name, "uid": 999, "home": home, "role": "channel"}
+            else:
+                login_users.append(
+                    {"user": name, "uid": 0 if name == "root" else 1000, "home": home, "role": "login"}
+                )
+
+    login_users.sort(key=lambda item: (0 if item["user"] == "root" or item["uid"] == 0 else 1, item["uid"], item["user"]))
+
+    if channel_user and USER_RE.match(channel_user) and channel_entry is None:
+        existing_login = next((item for item in login_users if item["user"] == channel_user), None)
+        if existing_login is None:
+            try:
+                home, uid, _gid = _resolve_user_record(channel_user)
+                channel_entry = {
+                    "user": channel_user,
+                    "uid": uid if uid is not None else 999,
+                    "home": home,
+                    "role": "channel",
+                }
+            except HostError:
+                channel_entry = None
+
+    result = list(login_users)
+    if channel_entry is not None:
+        result.append(channel_entry)
+    return result
+
+
+def _write_auth_keys_file(user: str, path: str, content: str) -> None:
+    _home, uid, gid = _resolve_user_record(user)
+    ssh_dir = os.path.dirname(os.path.abspath(path))
+    if os.path.islink(ssh_dir) or os.path.islink(path):
+        raise HostError("E_PROTECTED", f"拒绝写入符号链接: {path}")
+    try:
+        existed = os.path.isdir(ssh_dir)
+        os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
+        if not existed:
+            os.chmod(ssh_dir, 0o700)
+        if uid is not None and gid is not None:
+            try:
+                os.chown(ssh_dir, uid, gid, follow_symlinks=False)
+            except (AttributeError, NotImplementedError):  # pragma: no cover
+                pass
+        _atomic_write(path, content, mode=0o600, uid=uid, gid=gid)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EROFS, errno.EPERM, errno.EACCES) or not _use_systemd_run():
+            raise HostError("E_IO", f"写入 {path} 失败: {exc}") from exc
+    uid_arg = str(uid if uid is not None else -1)
+    gid_arg = str(gid if gid is not None else -1)
+    rc, _out, err = _run_privileged(
+        [sys.executable, "-c", _AUTH_KEYS_WRITE_PY, path, ssh_dir, uid_arg, gid_arg],
+        timeout=20.0,
+        input_text=content,
+    )
+    if rc != 0:
+        raise HostError("E_IO", f"写入 {path} 失败: {(err or '').strip()[:200]}")
+
+
+def _sshd_config_file() -> str:
+    return SSHD_CONFIG_PATH or os.path.join(ETC_ROOT, "ssh", "sshd_config")
+
+
+def _sshd_dropin_dir() -> str:
+    return SSHD_CONFIG_D_DIR or os.path.join(os.path.dirname(_sshd_config_file()), "sshd_config.d")
+
+
+def _sshd_dropin_file() -> str:
+    return os.path.join(_sshd_dropin_dir(), _SSHD_DROPIN_FILENAME)
+
+
+def _sshd_expand_include(pattern: str, base_dir: str) -> list[str]:
+    clean = pattern.strip().strip('"').strip("'")
+    if not clean:
+        return []
+    # 测试替换为临时目录时，把标准 /etc/ssh/sshd_config.d/* 映射到当前 drop-in 目录
+    if clean.startswith("/etc/ssh/sshd_config.d/"):
+        rel_tail = clean[len("/etc/ssh/sshd_config.d/") :]
+        resolved = os.path.join(_sshd_dropin_dir(), rel_tail)
+    elif os.path.isabs(clean):
+        resolved = clean
+    elif clean.startswith("sshd_config.d/"):
+        resolved = os.path.join(_sshd_dropin_dir(), clean[len("sshd_config.d/") :])
+    else:
+        resolved = os.path.join(base_dir, clean)
+    return sorted(glob.glob(resolved))
+
+
+def _sshd_parse_directive(line: str) -> Optional[tuple[str, str]]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if "=" in stripped and (not stripped.split()[0].lower() == "include"):
+        first_ws = min([i for i, ch in enumerate(stripped) if ch.isspace()] or [len(stripped)])
+        eq_idx = stripped.find("=")
+        if 0 < eq_idx < first_ws:
+            return stripped[:eq_idx].strip().lower(), stripped[eq_idx + 1 :].strip()
+    parts = stripped.split(None, 1)
+    if len(parts) < 2:
+        return None
+    return parts[0].lower(), parts[1].strip()
+
+
+def _sshd_iter_directives(
+    path: str,
+    seen: set[str],
+    base_dir: str,
+) -> list[tuple[str, str, str]]:
+    real = os.path.realpath(path)
+    if real in seen or not os.path.isfile(path):
+        return []
+    seen.add(real)
+    out: list[tuple[str, str, str]] = []
+    text = _read_text(path, 1024 * 1024)
+    for line in text.splitlines():
+        parsed = _sshd_parse_directive(line)
+        if parsed is None:
+            continue
+        key, val = parsed
+        if key == "match":
+            break
+        if key == "include":
+            for pattern in val.split():
+                for inc_path in _sshd_expand_include(pattern, base_dir):
+                    out.extend(_sshd_iter_directives(inc_path, seen, base_dir))
+            continue
+        out.append((key, val, path))
+    return out
+
+
+def _sshd_has_dropin_include() -> bool:
+    main_path = _sshd_config_file()
+    base_dir = os.path.dirname(main_path)
+    dropin_dir_real = os.path.realpath(_sshd_dropin_dir())
+    text = _read_text(main_path, 1024 * 1024)
+    for line in text.splitlines():
+        parsed = _sshd_parse_directive(line)
+        if parsed is None:
+            continue
+        key, val = parsed
+        if key == "match":
+            break
+        if key == "include":
+            for pattern in val.split():
+                clean = pattern.strip().strip('"').strip("'")
+                if "sshd_config.d" in clean:
+                    return True
+                for inc_path in _sshd_expand_include(pattern, base_dir):
+                    if os.path.realpath(os.path.dirname(inc_path)) == dropin_dir_real:
+                        return True
+    return False
+
+
+def _read_sshd_status() -> dict[str, Any]:
+    main_path = _sshd_config_file()
+    dropin_path = _sshd_dropin_file()
+    base_dir = os.path.dirname(main_path)
+    directives: dict[str, str] = {}
+    parsed_ports: list[int] = []
+    managed = os.path.isfile(dropin_path) or (_SSHD_MARK_BEGIN in _read_text(main_path, 1024 * 1024))
+
+    for key, val, src in _sshd_iter_directives(main_path, set(), base_dir):
+        if os.path.realpath(src) == os.path.realpath(dropin_path):
+            managed = True
+        if key == "port":
+            try:
+                p = int(val.split()[0])
+            except (ValueError, IndexError):
+                continue
+            if 1 <= p <= 65535 and p not in parsed_ports:
+                parsed_ports.append(p)
+        elif key not in directives:
+            directives[key] = val.split()[0].lower()
+
+    ports = sorted(set(parsed_ports) or set(_ssh_ports()))
+    pubkey_auth = directives.get("pubkeyauthentication", "yes") != "no"
+    password_auth = directives.get("passwordauthentication", "yes") != "no"
+    permit_root = directives.get("permitrootlogin", "prohibit-password")
+    return {
+        "port": ports[0] if ports else DEFAULT_SSH_PORT,
+        "ports": ports or [DEFAULT_SSH_PORT],
+        "pubkeyAuthentication": pubkey_auth,
+        "passwordAuthentication": password_auth,
+        "permitRootLogin": permit_root,
+        "managed": managed,
+    }
+
+
+def _sshd_strip_managed_block(text: str) -> str:
+    lines = text.splitlines()
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == _SSHD_MARK_BEGIN:
+            inside = True
+            continue
+        if stripped == _SSHD_MARK_END:
+            inside = False
+            continue
+        if not inside:
+            out.append(line)
+    # 去掉受管块删完后留在顶部的多余空行
+    while out and not out[0].strip() and text.lstrip().startswith(_SSHD_MARK_BEGIN):
+        out.pop(0)
+    return ("\n".join(out).rstrip("\n") + "\n") if out else ""
+
+
+def _sshd_find_binary() -> str:
+    if RUNNER is not None:
+        return "sshd"
+    found = shutil.which("sshd")
+    if found:
+        return found
+    for candidate in ("/usr/sbin/sshd", "/sbin/sshd"):
+        if os.path.exists(candidate):
+            return candidate
+    raise HostError("E_UNSUPPORTED", "未找到 sshd 可执行文件，无法校验配置")
+
+
+def _sshd_reload_service() -> None:
+    attempts = (
+        ["systemctl", "reload", "ssh"],
+        ["systemctl", "reload", "sshd"],
+        ["systemctl", "reload-or-restart", "ssh"],
+        ["systemctl", "reload-or-restart", "sshd"],
+    )
+    last_err = ""
+    for argv in attempts:
+        rc, out, err = _run_privileged(argv, timeout=15.0)
+        if rc == 0:
+            return
+        last_err = (err or out).strip()[:200]
+    raise HostError("E_IO", f"重载 sshd 失败: {last_err or 'systemctl error'}")
 
 
 def _key_type_index(tokens: list[str]) -> int:
@@ -1011,12 +1372,15 @@ def _parse_authorized_line(line: str) -> Optional[dict[str, Any]]:
     key_type, blob = tokens[index], tokens[index + 1]
     if not KEY_B64_RE.match(blob):
         return None
+    prefix = " ".join(tokens[:index]).lower() if index > 0 else ""
+    restricted = bool(prefix and ("command=" in prefix or _SSH_RESTRICT_RE.search(prefix)))
     comment = " ".join(tokens[index + 2 :]).strip()
     return {
         "type": key_type,
         "blob": blob,
         "comment": comment,
         "fingerprint": fingerprint(f"{key_type} {blob}"),
+        "restricted": restricted,
     }
 
 
@@ -1083,6 +1447,29 @@ def _keys_user(params: Mapping[str, Any]) -> str:
     return _as_text(_script_config().get("user")) or "root"
 
 
+def _is_hub_key_entry(parsed: Mapping[str, Any], hub_fingerprint: str) -> bool:
+    return bool(hub_fingerprint and parsed.get("fingerprint") == hub_fingerprint) or str(
+        parsed.get("comment") or ""
+    ).startswith("khc-hub")
+
+
+def _count_login_keys_for_user(user: str) -> int:
+    try:
+        _, lines = _load_auth_keys(user)
+    except HostError:
+        return 0
+    hub_fingerprint = _as_text(_script_config().get("hubKeyFingerprint"))
+    count = 0
+    for line in lines:
+        parsed = _parse_authorized_line(line)
+        if parsed is None:
+            continue
+        if parsed.get("restricted") or _is_hub_key_entry(parsed, hub_fingerprint):
+            continue
+        count += 1
+    return count
+
+
 def keys_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     user = _keys_user(params)
     if not USER_RE.match(user):
@@ -1095,18 +1482,28 @@ def keys_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
         parsed = _parse_authorized_line(line)
         if parsed is None:
             continue
-        locked = bool(hub_fingerprint and parsed["fingerprint"] == hub_fingerprint) or parsed["comment"].startswith(
-            "khc-hub"
+        locked = _is_hub_key_entry(parsed, hub_fingerprint)
+        restricted = bool(parsed.get("restricted")) or locked
+        entries.append(
+            {
+                **parsed,
+                "restricted": restricted,
+                "managed": True,
+                "locked": locked,
+                "hubKey": locked,
+                "removable": not locked,
+            }
         )
-        entries.append({**parsed, "managed": True, "locked": locked, "hubKey": locked, "removable": not locked})
     for line in before + after:
         parsed = _parse_authorized_line(line)
         if parsed is None:
             continue
-        is_hub = bool(hub_fingerprint and parsed["fingerprint"] == hub_fingerprint)
+        is_hub = _is_hub_key_entry(parsed, hub_fingerprint)
+        restricted = bool(parsed.get("restricted")) or is_hub
         entries.append(
             {
                 **parsed,
+                "restricted": restricted,
                 "managed": False,
                 "locked": is_hub,
                 "hubKey": is_hub,
@@ -1115,6 +1512,20 @@ def keys_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
         )
     for entry in entries:
         entry.pop("blob", None)
+
+    users_list = _ssh_list_users()
+    sshd_status = _read_sshd_status()
+    login_only = [u for u in users_list if u.get("role") == "login"]
+    non_root_logins = [str(u["user"]) for u in login_only if u.get("user") != "root"]
+    if any(u.get("user") == "root" for u in login_only) and (
+        sshd_status.get("permitRootLogin") != "no" or _count_login_keys_for_user("root") > 0
+    ):
+        default_login_user = "root"
+    elif non_root_logins:
+        default_login_user = non_root_logins[0]
+    else:
+        default_login_user = "root"
+
     return ok(
         {
             "user": user,
@@ -1125,6 +1536,10 @@ def keys_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
             "keys": entries,
             "totalCount": len(entries),
             "managedCount": sum(1 for item in entries if item["managed"]),
+            "loginKeyCount": sum(1 for item in entries if not item["hubKey"] and not item["restricted"]),
+            "users": users_list,
+            "defaultLoginUser": default_login_user,
+            "sshd": sshd_status,
         }
     )
 
@@ -1159,7 +1574,7 @@ def keys_add_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
         text = "\n".join(updated).rstrip("\n") + "\n"
     else:  # pragma: no cover
         text = "".join(updated)
-    _atomic_write(path, text, mode=0o600)
+    _write_auth_keys_file(user, path, text)
     return ok(
         {
             "user": user,
@@ -1182,6 +1597,7 @@ def keys_remove_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
     path, lines = _load_auth_keys(user)
     before, inside, after, _ = _split_marked(lines)
     hub_fingerprint = _as_text(_script_config().get("hubKeyFingerprint"))
+    channel_user = _as_text(_script_config().get("user"))
     kept: list[str] = []
     removed: Optional[dict[str, Any]] = None
     for line in inside:
@@ -1190,9 +1606,7 @@ def keys_remove_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
             kept.append(line)
             continue
         if parsed["fingerprint"] == target and removed is None:
-            if hub_fingerprint and parsed["fingerprint"] == hub_fingerprint:
-                raise HostError("E_PROTECTED", "不能删除 Hub 运维公钥")
-            if parsed["comment"].startswith("khc-hub"):
+            if _is_hub_key_entry(parsed, hub_fingerprint):
                 raise HostError("E_PROTECTED", "不能删除 Hub 运维公钥")
             removed = parsed
             continue
@@ -1204,12 +1618,21 @@ def keys_remove_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
                 raise HostError("E_PROTECTED", "只能删除本系统管理的公钥（标记块外的条目只读）")
         raise HostError("E_BAD_REQUEST", "未找到该指纹")
 
-    total_after = len(_parse_keys_file("\n".join(before + kept + after)))
+    remaining_entries = _parse_keys_file("\n".join(before + kept + after))
+    total_after = len(remaining_entries)
     if total_after == 0:
         raise HostError("E_LAST_KEY", "这是该用户最后一把可用公钥，拒绝删除（避免锁死）")
+    if (user == "root" or user != channel_user) and _read_sshd_status().get("passwordAuthentication") is False:
+        login_after = sum(
+            1
+            for entry in remaining_entries
+            if not entry.get("restricted") and not _is_hub_key_entry(entry, hub_fingerprint)
+        )
+        if login_after == 0:
+            raise HostError("E_LAST_KEY", "当前已关闭密码登录，这是该账号最后一把可登录公钥，拒绝删除（避免锁死）")
     updated = [*before, MARK_BEGIN, *kept, MARK_END, *after]
     text = "\n".join(updated).rstrip("\n") + "\n"
-    _atomic_write(path, text, mode=0o600)
+    _write_auth_keys_file(user, path, text)
     return ok(
         {
             "user": user,
@@ -1219,6 +1642,91 @@ def keys_remove_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
             "remaining": total_after,
         }
     )
+
+
+def _restore_system_backups(backups: list[tuple[str, Optional[str], int]]) -> None:
+    for path, old_text, old_mode in reversed(backups):
+        try:
+            if old_text is None:
+                _remove_system_file(path)
+            else:
+                _write_system_file(path, old_text, mode=old_mode)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def ssh_set_auth_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    password_auth = _bool_param(params, "passwordAuthentication")
+    user = _keys_user(params)
+    if not USER_RE.match(user):
+        raise HostError("E_BAD_REQUEST", "user 非法")
+    _resolve_user_record(user)
+    channel_user = _as_text(_script_config().get("user"))
+    if not password_auth and channel_user and user == channel_user and user != "root":
+        raise HostError("E_BAD_REQUEST", "请选择实际 SSH 登录账号后再关闭密码登录")
+
+    current_sshd = _read_sshd_status()
+    if not password_auth and _count_login_keys_for_user(user) < 1:
+        raise HostError("E_LOCKOUT", f"账号 {user} 还没有可用于登录的 SSH 公钥，请先添加公钥后再关闭密码登录")
+
+    cfg_lines = [
+        "PubkeyAuthentication yes",
+        f"PasswordAuthentication {'yes' if password_auth else 'no'}",
+        f"KbdInteractiveAuthentication {'yes' if password_auth else 'no'}",
+        f"ChallengeResponseAuthentication {'yes' if password_auth else 'no'}",
+    ]
+    if not password_auth and user == "root" and current_sshd.get("permitRootLogin") in (
+        "no",
+        "forced-commands-only",
+    ):
+        cfg_lines.append("PermitRootLogin prohibit-password")
+    block = f"{_SSHD_MARK_BEGIN}\n" + "\n".join(cfg_lines) + f"\n{_SSHD_MARK_END}\n"
+
+    main_path = _sshd_config_file()
+    dropin_path = _sshd_dropin_file()
+    backups: list[tuple[str, Optional[str], int]] = []
+
+    def snapshot_file(target_path: str) -> None:
+        if os.path.islink(target_path):
+            raise HostError("E_PROTECTED", f"拒绝写入符号链接: {target_path}")
+        if os.path.lexists(target_path):
+            try:
+                mode = os.stat(target_path).st_mode & 0o777
+            except OSError:
+                mode = 0o644
+            backups.append((target_path, _read_text(target_path, 1024 * 1024), mode or 0o644))
+        else:
+            backups.append((target_path, None, 0o644))
+
+    use_dropin = _sshd_has_dropin_include()
+    snapshot_file(main_path)
+    snapshot_file(dropin_path)
+    main_old = backups[0][1] or ""
+
+    try:
+        if use_dropin:
+            _write_system_file(dropin_path, block, mode=0o644)
+            if _SSHD_MARK_BEGIN in main_old:
+                _write_system_file(main_path, _sshd_strip_managed_block(main_old), mode=backups[0][2])
+        else:
+            if backups[1][1] is not None:
+                _remove_system_file(dropin_path)
+            cleaned = _sshd_strip_managed_block(main_old)
+            new_main = block + ("\n" + cleaned.lstrip("\n") if cleaned.strip() else "")
+            _write_system_file(main_path, new_main, mode=backups[0][2])
+
+        sshd_bin = _sshd_find_binary()
+        rc, out, err = _run_privileged([sshd_bin, "-t"], timeout=15.0)
+        if rc != 0:
+            raise HostError("E_INVALID", f"sshd 配置自检失败: {(err or out).strip()[:200]}")
+        _sshd_reload_service()
+    except Exception as exc:
+        _restore_system_backups(backups)
+        if isinstance(exc, HostError):
+            raise
+        raise HostError("E_IO", f"更新 sshd 配置失败: {exc}") from exc
+
+    return ok({"user": user, "sshd": _read_sshd_status()})
 
 
 # ---------------------------------------------------------------------------
@@ -1341,7 +1849,7 @@ def _actual_ssh_ports() -> list[int]:
 def _ssh_ports() -> list[int]:
     ports: set[int] = set(_actual_ssh_ports())
     ports.add(DEFAULT_SSH_PORT)
-    config = _read_text(os.path.join(ETC_ROOT, "ssh", "sshd_config"), 1024 * 1024)
+    config = _read_text(_sshd_config_file(), 1024 * 1024)
     for line in config.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
@@ -4526,6 +5034,7 @@ _VERB_HANDLERS = {
     "keys.list": keys_list_verb,
     "keys.add": keys_add_verb,
     "keys.remove": keys_remove_verb,
+    "ssh.set-auth": ssh_set_auth_verb,
     "svc.list": svc_list_verb,
     "svc.slim-list": svc_slim_list_verb,
     "svc.logs": svc_logs_verb,

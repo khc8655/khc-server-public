@@ -258,6 +258,18 @@ export const actions = {
     level: 'L1',
     icon: 'settings',
   },
+  'sshKey.downloadPrivateKey': {
+    kind: 'read',
+    label: 'sshKey.downloadPrivateKey',
+    level: 'L1',
+    icon: 'download',
+  },
+  'sshKey.copyPublicKey': {
+    kind: 'read',
+    label: 'sshKey.copyPublicKey',
+    level: 'L1',
+    icon: 'copy',
+  },
   'sshKey.delete': {
     kind: 'delete',
     label: 'sshKey.delete',
@@ -562,6 +574,12 @@ export const actions = {
     label: 'hostOps.keyRemove',
     level: 'L2',
     icon: 'x',
+  },
+  'hostOps.sshSetAuth': {
+    kind: 'update',
+    label: 'hostOps.sshSetAuth',
+    level: 'L2',
+    icon: 'shield',
   },
   'hostOps.onboard': {
     kind: 'update',

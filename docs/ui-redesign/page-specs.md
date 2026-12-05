@@ -17,7 +17,7 @@
 | 4b | `/settings?tab=certs` | SettingsPage + Certs | 全局证书库与签发（默认 `?drawer=`） | B + D |
 | 4c | `/settings?tab=tunnels` | SettingsPage + Tunnels | 全局隧道配置 | B + D |
 | 5 | `/settings?tab=manifests` | SettingsPage + AppManifests | 应用管理（清单库与只写凭据；旧 `?tab=catalog` 兼容） | B + D |
-| 6 | `/settings?tab=keys` | SettingsPage + SshKeys | 全局 SSH 公钥库 | B + D |
+| 6 | `/settings?tab=keys` | SettingsPage + SshKeys | 全局 SSH 密钥库 | B + D |
 | 7 | `/settings?tab=system` | SettingsPage | 兼容回落到证书库（4b） | — |
 | 8 | `/certs` | CertificatesPage | 302 重定向到 `/settings?tab=certs` | — |
 | 9 | `/dev/gallery` | GalleryPage | 组件样式展板（不进导航） | — |

@@ -99,6 +99,9 @@ SCRIPT_GLOBAL_NAMES = (
     "UPGRADE_SELF_TEST_RUNNER",
     "MIN_UPGRADE_FREE_BYTES",
     "MAX_UPGRADE_INPUT_BYTES",
+    "PASSWD_PATH",
+    "SSHD_CONFIG_PATH",
+    "SSHD_CONFIG_D_DIR",
 )
 
 SCRIPT_DEFAULTS = {name: getattr(HOST_SCRIPT, name) for name in SCRIPT_GLOBAL_NAMES}
@@ -804,6 +807,158 @@ class ScriptKeysTests(ScriptTestBase):
             result = self.run_verb(verb, {"user": "no-such-user", "fingerprint": "SHA256:abc"})
             self.assertFalse(result["ok"], verb)
             self.assertEqual(result["error"]["code"], "E_BAD_REQUEST", verb)
+
+    def test_list_ssh_users_filters_and_marks_restricted_keys(self) -> None:
+        root_home = os.path.join(self.tmp, "root")
+        ubuntu_home = os.path.join(self.tmp, "home", "ubuntu")
+        khcops_home = os.path.join(self.tmp, "home", "khcops")
+        app_home = os.path.join(self.tmp, "opt", "khc", "apps", "app-foo")
+        for d in (root_home, ubuntu_home, khcops_home, app_home):
+            os.makedirs(d, exist_ok=True)
+        HOST_SCRIPT.USER_HOME_MAP = {}
+        passwd_path = os.path.join(self.tmp, "passwd")
+        _write(
+            passwd_path,
+            "\n".join(
+                [
+                    f"root:x:0:0:root:{root_home}:/bin/bash",
+                    "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+                    f"ubuntu:x:1000:1000:Ubuntu:{ubuntu_home}:/bin/bash",
+                    f"khcops:x:998:998:KHC:{khcops_home}:/bin/sh",
+                    f"khc-app-foo:x:1001:1001:App:{app_home}:/bin/bash",
+                    "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+                ]
+            )
+            + "\n",
+        )
+        HOST_SCRIPT.PASSWD_PATH = passwd_path
+        self.write_script_config(user="khcops", hubKeyFingerprint=fingerprint_of(PUB_HUB))
+        self.write_sshd_config("Port 2222\nPermitRootLogin no\n")
+        _write(
+            os.path.join(root_home, ".ssh", "authorized_keys"),
+            f'no-port-forwarding,command="echo Please login as ubuntu" {PUB_A} oracle-trap\n',
+            mode=0o600,
+        )
+        _write(
+            os.path.join(ubuntu_home, ".ssh", "authorized_keys"),
+            f"{PUB_B} my-key\n",
+            mode=0o600,
+        )
+
+        res_root = self.run_verb("keys.list", {"user": "root"})
+        self.assertTrue(res_root["ok"])
+        data = res_root["data"]
+        users = data["users"]
+        self.assertEqual([u["user"] for u in users], ["root", "ubuntu", "khcops"])
+        self.assertEqual([u["role"] for u in users], ["login", "login", "channel"])
+        self.assertEqual(data["defaultLoginUser"], "ubuntu")
+        self.assertEqual(data["loginKeyCount"], 0)
+        self.assertTrue(data["keys"][0]["restricted"])
+        self.assertEqual(data["sshd"]["port"], 2222)
+        self.assertEqual(data["sshd"]["permitRootLogin"], "no")
+        self.assertTrue(data["sshd"]["passwordAuthentication"])
+
+        res_ubuntu = self.run_verb("keys.list", {"user": "ubuntu"})
+        self.assertTrue(res_ubuntu["ok"])
+        self.assertEqual(res_ubuntu["data"]["loginKeyCount"], 1)
+        self.assertFalse(res_ubuntu["data"]["keys"][0]["restricted"])
+
+    def test_ssh_set_auth_dropin_fallback_lockout_and_rollback(self) -> None:
+        self.add_user("root", os.path.join(self.tmp, "root"))
+        self.add_user("ubuntu")
+        self.add_user("khcops")
+        self.write_script_config(user="khcops", hubKeyFingerprint=fingerprint_of(PUB_HUB))
+        self.write_auth_keys("khcops", f"{HOST_SCRIPT.MARK_BEGIN}\n{PUB_HUB} khc-hub-hub1\n{HOST_SCRIPT.MARK_END}\n")
+        dropin_dir = os.path.join(self.etc_root, "ssh", "sshd_config.d")
+        os.makedirs(dropin_dir, exist_ok=True)
+        self.write_sshd_config("Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin no\nPasswordAuthentication yes\n")
+
+        # 1) 无可登录公钥（哪怕有受限陷阱公钥）拒绝关闭密码登录 -> E_LOCKOUT
+        self.write_auth_keys("root", f'command="echo nope" {PUB_A} trap\n')
+        res_lock = self.run_verb("ssh.set-auth", {"passwordAuthentication": False, "user": "root"})
+        self.assertFalse(res_lock["ok"])
+        self.assertEqual(res_lock["error"]["code"], "E_LOCKOUT")
+
+        # 不能拿 khcops 运维通道账号去关密码登录
+        res_chan = self.run_verb("ssh.set-auth", {"passwordAuthentication": False, "user": "khcops"})
+        self.assertFalse(res_chan["ok"])
+        self.assertEqual(res_chan["error"]["code"], "E_BAD_REQUEST")
+
+        # 2) 为 root 添加正常公钥后关闭密码：写入 00-khc-ssh.conf、自动放行 PermitRootLogin prohibit-password、sshd -t + reload
+        res_add = self.run_verb("keys.add", {"user": "root", "publicKey": PUB_B, "label": "admin-key"})
+        self.assertTrue(res_add["ok"])
+        res_off = self.run_verb("ssh.set-auth", {"passwordAuthentication": False, "user": "root"})
+        self.assertTrue(res_off["ok"], res_off)
+        dropin_file = os.path.join(dropin_dir, "00-khc-ssh.conf")
+        dropin_text = read_text(dropin_file) or ""
+        self.assertIn("PasswordAuthentication no", dropin_text)
+        self.assertIn("PubkeyAuthentication yes", dropin_text)
+        self.assertIn("PermitRootLogin prohibit-password", dropin_text)
+        self.assertFalse(res_off["data"]["sshd"]["passwordAuthentication"])
+        self.assertEqual(res_off["data"]["sshd"]["permitRootLogin"], "prohibit-password")
+        self.assertIn(["sshd", "-t"], self.runner.commands("sshd"))
+        self.assertIn(["systemctl", "reload", "ssh"], self.runner.commands("systemctl"))
+
+        # 3) 密码关闭状态下，删除最后一把可登录公钥会被拦截（即使旁边还有一条受限陷阱公钥）
+        res_del = self.run_verb("keys.remove", {"user": "root", "fingerprint": fingerprint_of(PUB_B)})
+        self.assertFalse(res_del["ok"])
+        self.assertEqual(res_del["error"]["code"], "E_LAST_KEY")
+
+        # 4) Peer --peer 模式放行 ssh.set-auth 开启密码
+        res_peer_on = HOST_SCRIPT.main(
+            ["--peer", "ssh.set-auth"],
+            json.dumps({"passwordAuthentication": True, "user": "root"}),
+        )
+        self.assertTrue(res_peer_on["ok"], res_peer_on)
+        self.assertTrue(res_peer_on["data"]["sshd"]["passwordAuthentication"])
+
+        # 5) 无 Include 时的主配置文件顶部受管块 + sshd -t 失败自动回滚
+        main_cfg = os.path.join(self.etc_root, "ssh", "sshd_config")
+        self.write_sshd_config("Port 22\nPasswordAuthentication yes\n")
+        res_inline = self.run_verb("ssh.set-auth", {"passwordAuthentication": False, "user": "root"})
+        self.assertTrue(res_inline["ok"], res_inline)
+        self.assertFalse(os.path.exists(dropin_file))
+        self.assertTrue((read_text(main_cfg) or "").startswith("# >>> khc sshd managed >>>"))
+
+        before_bad = read_text(main_cfg)
+        self.runner.on("sshd", lambda _argv, _inp: (255, "", "bad directive"))
+        res_bad = self.run_verb("ssh.set-auth", {"passwordAuthentication": True, "user": "root"})
+        self.assertFalse(res_bad["ok"])
+        self.assertEqual(res_bad["error"]["code"], "E_INVALID")
+        self.assertEqual(read_text(main_cfg), before_bad)
+
+    def test_auth_keys_sandbox_escape_on_erofs(self) -> None:
+        ubuntu_home = self.add_user("ubuntu")
+        target = os.path.join(ubuntu_home, ".ssh", "authorized_keys")
+        HOST_SCRIPT.TUNE_USE_SYSTEMD_RUN = True
+        with mock.patch.object(HOST_SCRIPT, "os") as mock_os:
+            mock_os.path = os.path
+            mock_os.chmod = os.chmod
+            mock_os.chown = os.chown
+            mock_os.stat = os.stat
+            mock_os.makedirs.side_effect = OSError(errno.EROFS, "Read-only file system")
+            captured: list[tuple[list[str], str | None]] = []
+
+            def run_inline(argv, input_text=None, timeout=None):
+                captured.append((list(argv), input_text))
+                # 在真实临时路径下执行内联 Python，确保 _AUTH_KEYS_WRITE_PY 语法和行为 100% 合法
+                py_idx = argv.index("-c")
+                proc = subprocess.run(
+                    [sys.executable, "-c", argv[py_idx + 1], *argv[py_idx + 2 :]],
+                    input=input_text,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                return proc.returncode, proc.stdout, proc.stderr
+
+            HOST_SCRIPT.RUNNER = run_inline
+            res = self.run_verb("keys.add", {"user": "ubuntu", "publicKey": PUB_A, "label": "u-key"})
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(captured[0][0][0], "systemd-run")
+            self.assertEqual(file_mode(os.path.dirname(target)), 0o700)
+            self.assertEqual(file_mode(target), 0o600)
+            self.assertIn("u-key", read_text(target) or "")
 
 
 # ===========================================================================
@@ -1579,7 +1734,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.4.0")
+        self.assertEqual(self.adapter.version, "1.5.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -5018,14 +5173,14 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         cfg_path = os.path.join(self.state_dir, "config.json")
         _write(cfg_path, json.dumps({"hubWgIp": "10.8.0.1", "scriptVersion": "1.10.0"}), mode=0o600)
 
-        new_bytes = self._build_candidate_bytes("1.11.0")
-        params = self._upgrade_params("1.11.0", new_bytes)
+        new_bytes = self._build_candidate_bytes("1.12.0")
+        params = self._upgrade_params("1.12.0", new_bytes)
         res = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["v"], "1.11.0")
+        self.assertEqual(res["v"], "1.12.0")
         self.assertFalse(res["data"]["alreadyLatest"])
         self.assertEqual(res["data"]["fromVersion"], HOST_SCRIPT.SCRIPT_VERSION)
-        self.assertEqual(res["data"]["toVersion"], "1.11.0")
+        self.assertEqual(res["data"]["toVersion"], "1.12.0")
         bak_path = self._target_path + ".bak"
         self.assertEqual(res["data"]["backupPath"], bak_path)
         with open(self._target_path, "rb") as handle:
@@ -5035,7 +5190,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(file_mode(self._target_path), 0o755)
         self.assertEqual(file_mode(bak_path), 0o755)
         cfg = json.loads(read_text(cfg_path))
-        self.assertEqual(cfg["scriptVersion"], "1.11.0")
+        self.assertEqual(cfg["scriptVersion"], "1.12.0")
 
     def test_self_upgrade_same_version_is_idempotent(self) -> None:
         old_bytes = b"keep-exact-file"
@@ -5053,7 +5208,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
     def test_self_upgrade_blocks_downgrade_bad_sig_tampered_bytes_and_stdin_limits(self) -> None:
         with open(self._target_path, "wb") as handle:
             handle.write(b"orig")
-        cand = self._build_candidate_bytes("1.11.0")
+        cand = self._build_candidate_bytes("1.12.0")
 
         # 1) 降级拒绝
         downgrade = self._upgrade_params("1.9.0", self._build_candidate_bytes("1.9.0"))
@@ -5062,18 +5217,18 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(r_down["error"]["code"], "E_DOWNGRADE_FORBIDDEN")
 
         # 2) 坏签名与篡改字节拒绝
-        bad_sig = self._upgrade_params("1.11.0", cand)
+        bad_sig = self._upgrade_params("1.12.0", cand)
         bad_sig["signatureEnvelope"]["signature"] = base64.b64encode(b"\x00" * 64).decode("ascii")
         r_sig = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(bad_sig))
         self.assertEqual(r_sig["error"]["code"], "E_SIGNATURE_INVALID")
 
-        tampered = self._upgrade_params("1.11.0", cand)
+        tampered = self._upgrade_params("1.12.0", cand)
         tampered["scriptGzB64"] = base64.b64encode(gzip.compress(cand + b"#evil", 9, mtime=0)).decode("ascii")
         r_tamper = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(tampered))
         self.assertEqual(r_tamper["error"]["code"], "E_SIGNATURE_INVALID")
 
         # 3) extra 字段拒绝
-        extra_field = self._upgrade_params("1.11.0", cand, extra_payload={"evil": 1})
+        extra_field = self._upgrade_params("1.12.0", cand, extra_payload={"evil": 1})
         r_extra = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(extra_field))
         self.assertEqual(r_extra["error"]["code"], "E_SIGNATURE_INVALID")
 
@@ -5083,12 +5238,12 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(r_other["error"]["code"], "E_BAD_REQUEST")
 
         # 5) 仅限 --peer 模式与 root 权限
-        r_non_peer = HOST_SCRIPT.main(["self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+        r_non_peer = HOST_SCRIPT.main(["self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
         self.assertEqual(r_non_peer["error"]["code"], "E_BAD_REQUEST")
 
         HOST_SCRIPT.ROOT_OVERRIDE = False
         try:
-            r_no_root = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+            r_no_root = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
         finally:
             HOST_SCRIPT.ROOT_OVERRIDE = True
         self.assertEqual(r_no_root["error"]["code"], "E_NO_PRIV")
@@ -5102,12 +5257,12 @@ class PeerSelfUpgradeTests(ScriptTestBase):
 
         # 1) 流式解压超过 MAX_SCRIPT_RAW_BYTES (2 MiB) 立即拒绝
         huge = b"#" * (HOST_SCRIPT.MAX_SCRIPT_RAW_BYTES + 4096)
-        r_bomb = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", huge)))
+        r_bomb = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", huge)))
         self.assertFalse(r_bomb["ok"])
         self.assertEqual(r_bomb["error"]["code"], "E_BAD_REQUEST")
 
-        cand = self._build_candidate_bytes("1.11.0")
-        params = self._upgrade_params("1.11.0", cand)
+        cand = self._build_candidate_bytes("1.12.0")
+        params = self._upgrade_params("1.12.0", cand)
 
         # 2) 磁盘不足 (< 10 MiB)
         HOST_SCRIPT.DISK_FREE_OVERRIDE = 1024 * 1024
@@ -5132,22 +5287,22 @@ class PeerSelfUpgradeTests(ScriptTestBase):
 
         # 1) 语法错误：py_compile 在替换前拦截，现网文件零改动且无临时残留
         broken = b"def broken(:\n"
-        r_syntax = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", broken)))
+        r_syntax = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", broken)))
         self.assertEqual(r_syntax["error"]["code"], "E_SELF_TEST_FAILED")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
         self.assertEqual(os.listdir(self._bin_dir), ["khc-host"])
 
         # 2) 自检返回错版本号：替换前拦截
-        wrong_ver = self._build_candidate_bytes("1.99.0").replace(b'SCRIPT_VERSION = "1.99.0"', b'SCRIPT_VERSION = "1.11.0"', 1)
-        params_bad_ver = self._upgrade_params("1.12.0", wrong_ver)
+        wrong_ver = self._build_candidate_bytes("1.99.0").replace(b'SCRIPT_VERSION = "1.99.0"', b'SCRIPT_VERSION = "1.12.0"', 1)
+        params_bad_ver = self._upgrade_params("1.13.0", wrong_ver)
         r_bad_ver = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params_bad_ver))
         self.assertEqual(r_bad_ver["error"]["code"], "E_SELF_TEST_FAILED")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
 
         # 3) 替换前自检通过，但替换后对 target_path 的复验失败：必须自动用 .bak 原子回滚
-        cand = self._build_candidate_bytes("1.11.0")
+        cand = self._build_candidate_bytes("1.12.0")
 
         def fail_only_on_target(argv, input_text, timeout):
             if len(argv) >= 3 and argv[1] == self._target_path and argv[2] == "--peer":
@@ -5156,7 +5311,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
             return proc.returncode, proc.stdout or "", proc.stderr or ""
 
         HOST_SCRIPT.UPGRADE_SELF_TEST_RUNNER = fail_only_on_target
-        r_rollback = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.11.0", cand)))
+        r_rollback = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
         self.assertEqual(r_rollback["error"]["code"], "E_UPGRADE_ROLLED_BACK")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
@@ -5180,7 +5335,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         r_self = adapter.action_call(ctx, {"params": {"target": "self", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg})
         self.assertEqual(r_self["error"]["code"], "E_BAD_REQUEST")
 
-        wrong_env = self._sign_payload("1.11.0", hub_bytes)
+        wrong_env = self._sign_payload("1.12.0", hub_bytes)
         r_mismatch = adapter.action_call(ctx, {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": wrong_env}}, "config": cfg})
         self.assertEqual(r_mismatch["error"]["code"], "E_SIGNATURE_INVALID")
         self.assertEqual(runner.calls, [])

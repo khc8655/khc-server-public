@@ -17,7 +17,7 @@
   - `cron.set` 可写任意 crontab 行 → 带外升级为任意命令执行；
   - `fw.apply` 可改动 Peer 防火墙（`E_LOCKOUT` 护栏与 60s 回滚只防误锁死，拦不住故意放行）。
 - **本设计的真实价值**：无守护进程、无交互式 shell、动作全审计、脚本与公钥不可被 Hub 远程覆盖——攻击成本与留痕显著高于 B1（免安装 SSH = 完整 shell）；**不是**把"Hub 失陷"降为无害。
-- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`），直接拒绝 `cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
+- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`、`ssh.set-auth`），直接拒绝 `cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
 - **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。
 - 原「`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件」待办**撤销**（2026-11-30），不再实施。
 
@@ -105,9 +105,10 @@ Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可�
 | `fw.show` | 读 | — | 返回 `table inet khc_fw` 规则、当前模式（`open` / `allowlist`）、`closePublicSsh`、面板受管应用端口与 WireGuard 内网接口信息 |
 | `fw.apply` | 写 | `{ rules, mode?, closePublicSsh?, baseRev }` | 见 §5（含 60 秒未确认自动回滚） |
 | `fw.confirm` | 写 | `{ token }` | 取消 60 秒回滚定时器 |
-| `keys.list` | 读 | `{ user? }` | 目标用户 authorized_keys 的指纹、类型、注释、是否本系统管理 |
-| `keys.add` | 写 | `{ user?, publicKey, label }` | 只写进标记块 |
-| `keys.remove` | 写 | `{ user?, fingerprint }` | 只删标记块内的条目 |
+| `keys.list` | 读 | `{ user? }` | 返回目标用户 authorized_keys（标注 `restricted`/`hubKey`）、`loginKeyCount`、`users`（可登录 + 通道账号）、`defaultLoginUser` 与 `sshd` 状态 |
+| `keys.add` | 写 | `{ user?, publicKey, label }` | 只写进标记块（确保 `.ssh` `0700`、file `0600` 及目标属主；Hub 遇只读沙箱走 `systemd-run`） |
+| `keys.remove` | 写 | `{ user?, fingerprint }` | 只删标记块内条目；禁止删 Hub 运维公钥及关闭密码状态下最后一把登录公钥 |
+| `ssh.set-auth` | 写 | `{ passwordAuthentication, user? }` | 切换 `PasswordAuthentication`/`KbdInteractiveAuthentication` 并固定 `PubkeyAuthentication yes`（含防锁死护栏、自动放行 `root` 密钥与 `sshd -t` 回滚；Hub + Peer 可用） |
 | `cron.list` | 读 | — | 只列 `/etc/cron.d` 下 `khc-*` 受管条目与面板外文件（只读展示） |
 | `cron.set` | 写 | `{ name, content?, enabled?, remove? }` | 只写 `/etc/cron.d/khc-<name>`；内容严格校验（见 §4.2） |
 | `tune.status` | 读 | — | 聚合返回本机 Swap 现状、BBR 内核支持与状态、journald 占用/限额、APT 缓存占用（只读） |
@@ -117,7 +118,7 @@ Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可�
 | `tune.apt-clean` | 写 | — | 仅 Debian/Ubuntu 执行 `apt-get clean` 释放缓存并返回释放字节数 |
 | `self.upgrade` | 写 | `{ signatureEnvelope, scriptGzB64 }` | 仅 `--peer` 模式可用（`stdin ≤ 512 KiB`）：校验离线 Ed25519 签名、防降级、本机自检并原子替换 `/usr/local/sbin/khc-host`（保留 `.bak` 并支持复验失败自动回滚） |
 
-`user` 默认 `root`；仅允许 `/etc/passwd` 中存在且有家目录的用户。
+`user` 默认 `root`（`keys.*` 写操作及读取要求 `/etc/passwd` 存在该用户且家目录可用）。
 
 Peer 放行 `PUBLIC_VERBS` 中除 `WRITE_VERBS` 外的全部只读动词（含 `logs.errors`）与 `PEER_SAFE_WRITE_VERBS`（见 §4.3）；其余写动词在 `target != self` 时返回 `E_PEER_FORBIDDEN`。
 
@@ -155,7 +156,7 @@ Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化
 | 服务 | 看日志 + 重启 | `svc.list` / `svc.logs` / `logs.errors` / `svc.restart` | 无精简、停用/启用、清除失败状态 |
 | 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |
 | 优化 | 写 | `tune.swap` / `tune.bbr` | Swap 开启/关闭走 L2 确认（关闭前 Peer 脚本侧校验可用内存余量，不足 `E_CONFLICT`）；`call_task` 经 SSH 时沿用长任务超时（`tune.swap` 900s，其余 180s） |
-| SSH 公钥 | 增删 | `keys.list` / `keys.add` / `keys.remove` | Hub 运维公钥受保护；风险见 §0.1 |
+| SSH 访问与公钥 | 读 + 写 | `keys.list` / `keys.add` / `keys.remove` / `ssh.set-auth` | 扫描本机可登录用户、管理 `authorized_keys`、受限公钥标注与安全开关密码登录；Hub 运维公钥受保护 |
 | 脚本版本 | 仅 `--peer` 一键签名升级 / 过旧提示 | `snapshot` / `self.upgrade` | `≥ 1.10.0` 抽屉内原地 L2 确认一键升级（旁侧保留「手动命令」兜底）；`< 1.10.0` 给手动更新命令，写按钮禁用 |
 | 防火墙 / 定时任务 / 服务精简 | 不提供 | — | Agent 返回 `E_PEER_FORBIDDEN` |
 
@@ -192,13 +193,15 @@ Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化
 
 Hub 本机（`target=self`）同样走这套流程，确认动作由 Worker 再发一次请求完成——面板能连上 Hub 才算成功。
 
-## 6. SSH 公钥管理
+## 6. SSH 访问与公钥管理
 
-- 只维护 authorized_keys 中 `# >>> khc managed >>>` 与 `# <<< khc managed <<<` 之间的块；块外手工添加的公钥只读展示，不可删除。
-- 写入：临时文件 + `fsync` + 原子 rename，保持原属主与 0600。
-- `keys.remove` 禁止删除 Hub 自己的运维公钥（`khc-hub-<hubId>`）；删除后该用户可用公钥为 0 时拒绝（`E_LAST_KEY`）。
-- 换钥：界面只提供“先添加、确认能登录后再移除”的两步流程。
-- 私钥永不进入系统：界面只接受公钥文本。
+- **用户探测**：`keys.list` 扫描 `/etc/passwd` 返回交互登录账号（`root` 及 shell 可交互的普通账号，排除 `nologin`/`khc-app-*`）及 `khcops` 通道账号，支持直接向任意登录账号写入公钥。
+- **权限与受限识别**：只维护 `# >>> khc managed >>>` 标记块；自动保证 `.ssh` `0700`、文件 `0600` 与目标属主（Hub 受 `ProtectHome=read-only` 拦截时经 `systemd-run` 写入）。前缀含 `command=`/`restrict` 的云镜像陷阱行标记为 `restricted`，不计入可登录公钥数 `loginKeyCount`。
+- **防锁死策略（`ssh.set-auth` 与 `keys.remove`）**：
+  1. 关闭密码登录前校验目标账号 `loginKeyCount >= 1`（否则 `E_LOCKOUT`）；密码关闭期间禁止删该账号最后一把可登录公钥（`E_LAST_KEY`）；
+  2. 目标为 `root` 且当前 `PermitRootLogin` 为 `no` / `forced-commands-only` 时自动改为 `prohibit-password`；
+  3. 有 `sshd_config.d/*.conf` `Include` 时写 `/etc/ssh/sshd_config.d/00-khc-ssh.conf`，否则写 `sshd_config` 顶部受管块；执行 `sshd -t` 与 `systemctl reload ssh/sshd`，失败自动回滚。
+- **密钥对托管**：全局 SSH 密钥库支持生成/导入/AES-256-GCM 加密托管客户端私钥，详见 ADR-0024；本页 `khc-host` 仍只接收公钥写入，节点上不留用户私钥。
 
 ## 7. Hub 端：适配器 `host-ops`
 

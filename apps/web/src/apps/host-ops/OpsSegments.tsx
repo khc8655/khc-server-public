@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SshKey } from '@khc/contracts';
 import { AdvancedSection, ConfirmAction } from '../../patterns';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
-import { fetchSshKeys } from '../../data/sshKeys';
+import { fetchSshKeys, shortFingerprint } from '../../data/sshKeys';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import {
   HOST_OPS_TARGET_SELF,
@@ -33,8 +33,10 @@ import {
 import {
   Banner,
   Button,
+  Card,
   CodeBlock,
   Field,
+  KeyValue,
   Row,
   Segmented,
   Select,
@@ -1099,21 +1101,7 @@ export function ProcessesSegment({
 
 /* ---------------------------------------------------------------- 公钥段 */
 
-/**
- * SSH 公钥段（ui-redesign §4）：列表 + 行内移除（页面级确认）；
- * 添加表单进入页面级唯一抽屉（key-add），添加成功后失效 keys.list 缓存刷新。
- */
-/**
- * SSH 指纹中段省略：保留算法前缀 + 哈希前 8 位与后 6 位（render #7），完整值走复制按钮。
- * 例：SHA256:abcdEFGH…uvwxyz
- */
-export function shortFingerprint(fingerprint: string): string {
-  const sep = fingerprint.indexOf(':');
-  const prefix = sep >= 0 ? fingerprint.slice(0, sep + 1) : '';
-  const hash = sep >= 0 ? fingerprint.slice(sep + 1) : fingerprint;
-  if (hash.length <= 8 + 6 + 1) return fingerprint;
-  return `${prefix}${hash.slice(0, 8)}…${hash.slice(-6)}`;
-}
+export { shortFingerprint };
 
 export function KeysSegment({
   hubId,
@@ -1123,6 +1111,7 @@ export function KeysSegment({
   keysUser,
   userOptions,
   onKeysUserChange,
+  connectHost,
   hideRefresh = false,
   writeDisabledReason,
   confirmInline = false,
@@ -1135,9 +1124,11 @@ export function KeysSegment({
   keysUser?: string;
   userOptions?: Array<{ value: string; label: string }>;
   onKeysUserChange?: (user: string) => void;
+  connectHost?: string | null;
 } & OpsSegmentHostProps) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsKey | null>(null);
+  const [passwordToggleTarget, setPasswordToggleTarget] = useState<boolean | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
   const keyParams = useMemo(() => (keysUser ? { user: keysUser } : {}), [keysUser]);
@@ -1171,6 +1162,19 @@ export function KeysSegment({
   const showSkeleton = keysQuery.isPending && keysQuery.isFetching && keys === undefined;
   const readOnly = version?.root === false;
 
+  const discoveredOptions = useMemo(() => {
+    const list = keysMeta?.users ?? [];
+    if (list.length === 0) return null;
+    return list.map((u) => ({
+      value: u.user,
+      label: u.role === 'channel' ? fmt(zh.hostOps.keys.userChannel, { user: u.user }) : u.user,
+    }));
+  }, [keysMeta?.users]);
+  const effectiveUserOptions = discoveredOptions ?? userOptions;
+  const currentUserRole =
+    keysMeta?.users.find((u) => u.user === effectiveUser)?.role ??
+    (effectiveUser === 'khcops' ? 'channel' : 'login');
+
   const reload = async () => {
     if (disabled) return;
     setActionError(null);
@@ -1190,7 +1194,29 @@ export function KeysSegment({
     setRemoveTarget(null);
     toast.show({ message: zh.hostOps.keys.removed });
     await queryClient.invalidateQueries({
-      queryKey: hostOpsQueryKey(hubId, target, 'keys.list', keyParams),
+      queryKey: ['hubs', hubId, 'host-ops', target, 'keys.list'],
+    });
+    onAfterWrite?.();
+  };
+
+  const togglePasswordAuth = async (nextPasswordAuth: boolean) => {
+    const result = await callHostOps(hubId, target, 'ssh.set-auth', {
+      passwordAuthentication: nextPasswordAuth,
+      user: effectiveUser,
+    });
+    if (!result.ok) {
+      if (result.error) setActionError(result.error);
+      throw new Error(hostOpsErrorTitle(result.error));
+    }
+    setActionError(null);
+    setPasswordToggleTarget(null);
+    toast.show({
+      message: nextPasswordAuth
+        ? zh.hostOps.keys.passwordEnabledToast
+        : zh.hostOps.keys.passwordDisabledToast,
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ['hubs', hubId, 'host-ops', target, 'keys.list'],
     });
     onAfterWrite?.();
   };
@@ -1223,7 +1249,9 @@ export function KeysSegment({
       header: zh.hostOps.keys.source,
       value: (key) => {
         const source = key.managed ? zh.hostOps.keys.managed : zh.hostOps.keys.manual;
-        return key.hubKey ? `${source} · ${zh.hostOps.keys.protected}` : source;
+        if (key.hubKey) return `${source} · ${zh.hostOps.keys.protected}`;
+        if (key.restricted) return `${source} · ${zh.hostOps.keys.restrictedLabel}`;
+        return source;
       },
     },
     { key: 'actions', type: 'actions', header: '' },
@@ -1238,6 +1266,24 @@ export function KeysSegment({
     return undefined;
   };
 
+  const handleUserChange = (next: string) => {
+    setActionError(null);
+    setRemoveTarget(null);
+    setPasswordToggleTarget(null);
+    onKeysUserChange?.(next);
+  };
+
+  const sshd = keysMeta?.sshd ?? null;
+  const loginKeyCount = keysMeta?.loginKeyCount ?? 0;
+  const sshPortSuffix = sshd && sshd.port !== 22 ? ` -p ${sshd.port}` : '';
+  const sshCommand =
+    connectHost && currentUserRole !== 'channel'
+      ? `ssh -i ~/.ssh/<私钥.pem>${sshPortSuffix} ${effectiveUser}@${connectHost}`
+      : null;
+  const canTogglePassword = Boolean(sshd && currentUserRole !== 'channel');
+  const disablePwdBlockedReason =
+    addBlock ?? (loginKeyCount === 0 ? zh.hostOps.keys.needKeyBeforeDisablePwd : undefined);
+
   return (
     <Stack gap={3}>
       {readOnly ? <Banner tone="warn" title={zh.hostOps.keys.noPriv} /> : null}
@@ -1246,19 +1292,137 @@ export function KeysSegment({
         <span className="ui-muted">
           {fmt(zh.hostOps.keys.targetFileHint, { path: effectivePath, user: effectiveUser })}
         </span>
-        {userOptions && userOptions.length > 1 && onKeysUserChange ? (
-          <Segmented
-            value={keysUser ?? userOptions[0]!.value}
-            ariaLabel={zh.hostOps.keys.targetUserAria}
-            options={userOptions}
-            onChange={(next) => {
-              setActionError(null);
-              setRemoveTarget(null);
-              onKeysUserChange(next);
-            }}
-          />
+        {effectiveUserOptions && effectiveUserOptions.length > 1 && onKeysUserChange ? (
+          effectiveUserOptions.length <= 4 ? (
+            <Segmented
+              value={effectiveUserOptions.some((o) => o.value === effectiveUser) ? effectiveUser : effectiveUserOptions[0]!.value}
+              ariaLabel={zh.hostOps.keys.targetUserAria}
+              options={effectiveUserOptions}
+              onChange={handleUserChange}
+            />
+          ) : (
+            <Select
+              id="hostops-key-user"
+              value={effectiveUserOptions.some((o) => o.value === effectiveUser) ? effectiveUser : effectiveUserOptions[0]!.value}
+              ariaLabel={zh.hostOps.keys.targetUserAria}
+              options={effectiveUserOptions}
+              onChange={handleUserChange}
+            />
+          )
         ) : null}
       </Row>
+
+      {keysMeta && sshd ? (
+        <Card
+          title={zh.hostOps.keys.accessCardTitle}
+          action={
+            canTogglePassword ? (
+              sshd.passwordAuthentication ? (
+                <Button
+                  label={zh.hostOps.keys.disablePasswordBtn}
+                  size="sm"
+                  disabled={Boolean(disablePwdBlockedReason)}
+                  disabledReason={disablePwdBlockedReason}
+                  onClick={() => {
+                    setActionError(null);
+                    setPasswordToggleTarget(false);
+                  }}
+                />
+              ) : (
+                <Button
+                  label={zh.hostOps.keys.enablePasswordBtn}
+                  size="sm"
+                  disabled={Boolean(addBlock)}
+                  disabledReason={addBlock}
+                  onClick={() => {
+                    setActionError(null);
+                    setPasswordToggleTarget(true);
+                  }}
+                />
+              )
+            ) : undefined
+          }
+        >
+          <Stack gap={3}>
+            <KeyValue
+              items={[
+                { key: zh.hostOps.keys.kvLoginUser, value: effectiveUser, mono: true },
+                {
+                  key: zh.hostOps.keys.kvPasswordAuth,
+                  value: sshd.passwordAuthentication
+                    ? zh.hostOps.keys.passwordEnabled
+                    : zh.hostOps.keys.passwordDisabled,
+                },
+                {
+                  key: zh.hostOps.keys.kvPubkeyAuth,
+                  value: sshd.pubkeyAuthentication
+                    ? zh.hostOps.keys.pubkeyEnabled
+                    : zh.hostOps.keys.pubkeyDisabled,
+                },
+                {
+                  key: zh.hostOps.keys.kvPort,
+                  value: sshd.ports.length > 1 ? sshd.ports.join(', ') : String(sshd.port),
+                  mono: true,
+                },
+                ...(effectiveUser === 'root' &&
+                (sshd.permitRootLogin === 'no' || sshd.permitRootLogin === 'forced-commands-only')
+                  ? [
+                      {
+                        key: zh.hostOps.keys.kvRootPolicy,
+                        value: zh.hostOps.keys.rootPolicyNoHint,
+                        wrap: true,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+            {loginKeyCount === 0 &&
+            keysMeta.defaultLoginUser &&
+            keysMeta.defaultLoginUser !== effectiveUser ? (
+              <p className="ui-field-help">
+                {fmt(zh.hostOps.keys.recommendUserHint, { user: keysMeta.defaultLoginUser })}
+              </p>
+            ) : null}
+            {sshCommand ? (
+              <CodeBlock label={zh.hostOps.keys.connectCmdLabel} code={sshCommand} />
+            ) : null}
+            {passwordToggleTarget !== null ? (
+              <OpsConfirm
+                inline={confirmInline}
+                action={action('hostOps.sshSetAuth')}
+                danger={false}
+                title={
+                  passwordToggleTarget
+                    ? zh.hostOps.keys.enablePasswordTitle
+                    : zh.hostOps.keys.disablePasswordTitle
+                }
+                body={
+                  passwordToggleTarget
+                    ? zh.hostOps.keys.enablePasswordBody
+                    : fmt(zh.hostOps.keys.disablePasswordBody, { user: effectiveUser })
+                }
+                confirmLabel={
+                  passwordToggleTarget
+                    ? zh.hostOps.keys.enablePasswordBtn
+                    : zh.hostOps.keys.disablePasswordBtn
+                }
+                onCancel={() => setPasswordToggleTarget(null)}
+                onConfirm={() => togglePasswordAuth(passwordToggleTarget)}
+              />
+            ) : null}
+          </Stack>
+        </Card>
+      ) : keysMeta && !sshd ? (
+        <Card title={zh.hostOps.keys.accessCardTitle}>
+          <Stack gap={3}>
+            {sshCommand ? (
+              <CodeBlock label={zh.hostOps.keys.connectCmdLabel} code={sshCommand} />
+            ) : null}
+            <p className="ui-field-help">{zh.hostOps.keys.legacySshdHint}</p>
+          </Stack>
+        </Card>
+      ) : null}
+
       {showSkeleton ? (
         <Stack gap={2}>
           <Skeleton height={10} />
@@ -1406,7 +1570,7 @@ export function KeyAddForm({
       toast.show({ message: zh.hostOps.keys.added });
       // 按 target 失效公钥列表：Peer 抽屉加完公钥回到列表即可见（不依赖宿主再刷新）。
       void queryClient.invalidateQueries({
-        queryKey: hostOpsQueryKey(hubId, target, 'keys.list', keysUser ? { user: keysUser } : {}),
+        queryKey: ['hubs', hubId, 'host-ops', target, 'keys.list'],
       });
       onAdded();
     } finally {

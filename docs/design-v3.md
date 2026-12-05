@@ -112,7 +112,7 @@
 | `GET /cf-dns/zones`，`GET /cf-dns/records?zoneId=`，`POST /cf-dns/records`，`POST /cf-dns/records/:zoneId`，`PATCH/DELETE /cf-dns/records/:zoneId/:recordId`，`DELETE /cf-dns/records/:nodeId` | 跨凭据启用 Zone 汇总；列出现有 A/AAAA/CNAME；全局域名管理可新增/改/删单条记录（设置页）；按 Zone+子域名代建记录并写 `nodes.domain`；按节点联动删除 | `cfDns.ts` |
 | `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文）。面板只存配置，不做 Cloudflare Tunnel CRUD；被节点引用时禁止删除 | `tunnels.ts` |
 | `GET/POST /certs`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`issue-dns01` 默认开启 `autoSync=true`，`sync`/`renew` 覆盖绑定 `tlsCertId` 的节点（热重载控制通道 TLS）、`sourceNodeId` 与引用 `$cert` 的 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
-| `GET/POST /ssh-keys`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 公钥库（0009；只存公钥，Worker 侧规范化并计算 `SHA256:` 指纹，重复指纹 409） | `sshKeys.ts` |
+| `GET/POST /ssh-keys`，`POST /ssh-keys/generate`，`GET /ssh-keys/:id/private-key`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 密钥库（0009 / 0018）：支持生成 Ed25519 密钥对、导入公钥/私钥、可选以 `MASTER_ENC_KEY` AES-256-GCM 加密托管私钥（按需下载，`no-store` + 审计），Worker 规范化与 `SHA256:` 指纹查重 409 | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
 | `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|upgrade` | Agent 生命周期命令与升级（见 `docs/agent-lifecycle.md`）；`bootstrap/tls` 走节点 token HMAC 鉴权、限流与 `no-store`，用于 `install.sh --tls-bootstrap-url` 零 `acme.sh` 拉取控制通道证书 | `agent_lifecycle.ts`（`lib/agent-commands.ts`、`lib/agent-releases.ts`） |
 | `GET /app-manifests`，`GET /app-manifests/:id/secrets` | 只读仓库内置清单目录与凭据配置状态（不回显 value；在线写入口已下线） | `appManifests.ts` |
@@ -208,7 +208,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0006_rate_limit.sql` | `rate_limit` 表（登录限流落 D1，见 ADR-0003 口径） |
 | `0007_rev_epoch.sql` | `nodes` 加 `rev_epoch` 列并为存量节点回填随机纪元（D-2/R-2 rev 纪元，见 §2.2） |
 | `0008_node_domain.sql` | `nodes` 加 `domain` 列（CF DNS 代建记录后写入的域名；未绑定为 NULL，见 `docs/cf-dns.md`） |
-| `0009_ssh_keys.sql` | 新增 `ssh_keys`（全局 SSH 公钥库，只存公钥） |
+| `0009_ssh_keys.sql` | 新增 `ssh_keys`（全局 SSH 公钥库；私钥托管由 `0018` 扩展） |
 | `0010_node_access.sql` | `nodes` 加 `access_mode` / `tunnel_id` / `allow_insecure`；新增 `tunnels`（全局隧道配置） |
 | `0011_cert_acme_meta.sql` | `certificates` 加 ACME 元数据列（provider / 凭据设置键 / CA / 密钥类型），供一键续期 |
 | `0013_app_manifests.sql` | 原 `app_manifests` 表（P-1=A：B3 起代码只读内置签名清单，不再读写此表，库表暂保留不发 `DROP TABLE`） |
@@ -217,6 +217,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0015_cert_auto_sync.sql` | `certificates` 加 `auto_sync` 列（默认开启续期自动同步关联节点与 Caddy） |
 | `0016_node_tls_cert.sql` | `nodes` 加可空 `tls_cert_id`（控制通道绑定的面板证书 ID，用于安装引导拉取与续期同步） |
 | `0017_node_location.sql` | `nodes` 加可空 `location`（主机位置，支持 IP 自动识别回填与手动覆盖） |
+| `0018_ssh_key_private.sql` | `ssh_keys` 加可空 `private_key_enc`（AES-256-GCM 托管私钥，见 ADR-0024） |
 
 **rev 语义（冻结）**：`PUT` 配置时 Worker 将 `rev = max+1`；`apply` 必须带 `expectRev`，Agent 成功返回 `appliedRev`，不匹配返回 `409 conflict`；`rollback` = 用旧 config 生成**新 rev** 再 apply，不直接改 `applied_rev`。节点重建/恢复后 rev 从低重新计数时，由 `rev_epoch` 纪元判定旧纪元并自动重置 Agent 的 `appliedRev` 基线（§2.2），`409 conflict` 不再永久卡死恢复流程。
 

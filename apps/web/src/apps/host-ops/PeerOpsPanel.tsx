@@ -810,6 +810,7 @@ export function PeerOpsPanel({
           keysUser={keysUser}
           userOptions={peerKeyUserOptions}
           onKeysUserChange={setKeysUser}
+          connectHost={host || null}
           onAdd={() => setSub({ kind: 'key-add' })}
         />
       ) : null}
