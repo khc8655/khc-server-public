@@ -1,6 +1,6 @@
 # Peer 运维脚本面板一键签名升级（提案）
 
-> 状态：已拍板 ｜ 最后核验：2026-12-05 ｜ 关联：`docs/host-ops.md`、`ADR-0007`、`docs/security-boundaries.md`
+> 状态：已实施 ｜ 最后核验：2026-12-05 ｜ 关联：`docs/host-ops.md`、`ADR-0007`、`docs/security-boundaries.md`
 
 > 2026-12-05 已拍板：P-1=A（抽屉内原地展开 L2 确认）/ P-2=A（旁侧保留手动命令兜底）；按主人安排暂缓合入 `main`，待下一项任务完成后统一合入发版。
 

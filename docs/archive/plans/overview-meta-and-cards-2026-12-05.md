@@ -1,6 +1,6 @@
 # 概览位置与到期提醒及节点概况卡片重构提案
 
-> 状态：已拍板 ｜ 最后核验：2026-12-05 ｜ 关联：docs/design-v3.md、docs/ui-redesign/page-specs.md、docs/data-layering.md
+> 状态：已实施 ｜ 最后核验：2026-12-05 ｜ 关联：docs/design-v3.md、docs/ui-redesign/page-specs.md、docs/data-layering.md
 
 ## 1. 背景与现状缺口
 
