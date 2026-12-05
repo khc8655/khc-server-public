@@ -311,4 +311,87 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
     expect((await ctx.nodes.get(domainId))?.location).toBeNull();
     expect(geoFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('ipwho.is 限流或失败时自动回退 get.geojs.io 与 api.ip.sb，并输出中文地点与命中缓存', async () => {
+    const geoFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('ipwho.is')) {
+        return new Response(JSON.stringify({ success: false, message: 'rate limit' }), { status: 429 });
+      }
+      if (url.includes('get.geojs.io')) {
+        if (url.includes('140.245.108.105')) {
+          return new Response(
+            JSON.stringify({ country_code: 'SG', country: 'Singapore', city: 'Loyang' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('198.51.100.70')) {
+          return new Response(
+            JSON.stringify({ country_code: 'HK', country: 'Hong Kong', city: 'Central' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('203.0.113.88')) {
+          return new Response('unavailable', { status: 503 });
+        }
+        if (url.includes('203.0.113.99')) {
+          return new Response(
+            JSON.stringify({ country_code: 'CN', country: 'China', region: 'Zhejiang', city: 'Hangzhou' }),
+            { status: 200 },
+          );
+        }
+      }
+      if (url.includes('api.ip.sb') && url.includes('203.0.113.88')) {
+        return new Response(
+          JSON.stringify({ country_code: 'JP', country: 'Japan', city: 'Tokyo' }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
+    const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
+    const cookie = await loginAsAdmin(ctx);
+
+    const sg = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=140.245.108.105',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(sg.status).toBe(200);
+    expect(await sg.json()).toEqual({ ip: '140.245.108.105', location: '新加坡' });
+
+    const hk = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=198.51.100.70',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(hk.status).toBe(200);
+    expect(await hk.json()).toEqual({ ip: '198.51.100.70', location: '香港' });
+
+    const jp = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=203.0.113.88',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(jp.status).toBe(200);
+    expect(await jp.json()).toEqual({ ip: '203.0.113.88', location: '日本 · 东京' });
+
+    const cn = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=203.0.113.99',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(cn.status).toBe(200);
+    expect(await cn.json()).toEqual({ ip: '203.0.113.99', location: '中国 · 杭州' });
+
+    const callsBeforeCache = geoFetch.mock.calls.length;
+    const jpCached = await ctx.app.request(
+      '/api/v1/nodes/geoip?ip=203.0.113.88',
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(jpCached.status).toBe(200);
+    expect(await jpCached.json()).toEqual({ ip: '203.0.113.88', location: '日本 · 东京' });
+    expect(geoFetch).toHaveBeenCalledTimes(callsBeforeCache);
+  });
 });

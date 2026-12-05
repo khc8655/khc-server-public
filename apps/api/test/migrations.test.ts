@@ -38,6 +38,7 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
       '0015_cert_auto_sync.sql',
       '0016_node_tls_cert.sql',
       '0017_node_location.sql',
+      '0018_ssh_key_private.sql',
     ]);
     const raw = openRawDatabase();
     const { applied, skipped } = applyMigrations(raw);
@@ -65,8 +66,10 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
     expect(columnNames(raw, 'nodes')).toContain('rev_epoch');
     // 0008：面板代建 DNS 的域名列存在
     expect(columnNames(raw, 'nodes')).toContain('domain');
-    // 0009：公钥库指纹唯一（同钥匙不可重复入库）
-    expect(columnNames(raw, 'ssh_keys')).toContain('fingerprint');
+    // 0009 / 0018：公钥库指纹唯一 + 可空加密私钥列
+    expect(columnNames(raw, 'ssh_keys')).toEqual(
+      expect.arrayContaining(['fingerprint', 'private_key_enc']),
+    );
     // 0010：接入方式 / 隧道引用 / 明文开关
     expect(columnNames(raw, 'nodes')).toContain('access_mode');
     expect(columnNames(raw, 'nodes')).toContain('tunnel_id');

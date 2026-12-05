@@ -93,7 +93,7 @@ export default function SettingsPage() {
     <Stack gap={4}>
       <PageHeader
         title={zh.nav.settings}
-        summary="管理全局域名与 DNS、证书库、应用管理、隧道与 SSH 公钥"
+        summary="管理全局域名与 DNS、证书库、应用管理、隧道与 SSH 密钥"
         primaryAction={
           activeTab === 'accounts'
             ? action('cfDns.account.create')

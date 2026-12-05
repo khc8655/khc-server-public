@@ -450,7 +450,7 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await screen.findAllByText('backup');
     await userEvent.click(await screen.findByRole('button', { name: '进程' }));
     await screen.findAllByText('caddy run');
-    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
     await screen.findAllByText('SHA256:managed');
     await userEvent.click(await screen.findByRole('button', { name: '服务' }));
     await screen.findAllByText('caddy.service');

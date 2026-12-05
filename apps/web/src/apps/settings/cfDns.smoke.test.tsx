@@ -168,7 +168,7 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     await renderSettings('/settings?tab=cloudflare');
     expect(await screen.findByText('还没有 Cloudflare 凭据')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '添加凭据' }).length).toBeGreaterThan(0);
-    for (const label of ['域名与 DNS', '证书库', '应用管理', '隧道', 'SSH 公钥']) {
+    for (const label of ['域名与 DNS', '证书库', '应用管理', '隧道', 'SSH 密钥']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole('button', { name: '应用目录' })).toBeNull();

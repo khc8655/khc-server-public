@@ -1,10 +1,13 @@
-/** 设置 → SSH 公钥（P4）：全局公钥库，只存公钥；主机运维可从这里取用。 */
+/** 设置 → SSH 密钥（P4 / ADR-0024）：支持生成 Ed25519 密钥对、导入公私钥及加密托管私钥。 */
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { SshKey } from '@khc/contracts';
+import type { GenerateSshKeyResponse, SshKey } from '@khc/contracts';
 import {
   createSshKey,
   deleteSshKey,
+  fetchSshPrivateKey,
+  generateSshKey,
+  shortFingerprint,
   sshKeysQueryOptions,
   updateSshKey,
 } from '../../data/sshKeys';
@@ -13,14 +16,20 @@ import { ConfirmAction } from '../../patterns';
 import {
   Banner,
   Button,
+  CodeBlock,
+  CopyIcon,
   Drawer,
   Field,
   InlineError,
+  KeyValue,
   Row,
+  Segmented,
   Stack,
   Table,
   TextInput,
   Textarea,
+  downloadTextFile,
+  useErrorNotice,
   useToast,
   type ColumnDef,
 } from '../../ui';
@@ -32,11 +41,19 @@ const PUBLIC_KEY_RE =
 
 interface KeyForm {
   mode: 'create' | 'rename';
+  createKind: 'generate' | 'import';
   id?: string;
   name: string;
   publicKey: string;
+  privateKey: string;
+  generated: GenerateSshKeyResponse | null;
   error: string | null;
   busy: boolean;
+}
+
+interface FormFieldErrors {
+  name?: string;
+  publicKey?: string;
 }
 
 function message(error: unknown, fallback: string): string {
@@ -52,16 +69,26 @@ export function SshKeys({
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const errorNotice = useErrorNotice();
   const query = useQuery(sshKeysQueryOptions());
   const [form, setForm] = useState<KeyForm | null>(null);
-  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FormFieldErrors>({});
   const [deleteTarget, setDeleteTarget] = useState<SshKey | null>(null);
 
   const keys = query.data ?? [];
 
   const openCreate = () => {
-    setFieldError(null);
-    setForm({ mode: 'create', name: '', publicKey: '', error: null, busy: false });
+    setFieldErrors({});
+    setForm({
+      mode: 'create',
+      createKind: 'generate',
+      name: '',
+      publicKey: '',
+      privateKey: '',
+      generated: null,
+      error: null,
+      busy: false,
+    });
   };
 
   useEffect(() => {
@@ -71,26 +98,57 @@ export function SshKeys({
   }, [createSignal]);
 
   const openRename = (key: SshKey) => {
-    setFieldError(null);
-    setForm({ mode: 'rename', id: key.id, name: key.name, publicKey: key.publicKey, error: null, busy: false });
+    setFieldErrors({});
+    setForm({
+      mode: 'rename',
+      createKind: 'import',
+      id: key.id,
+      name: key.name,
+      publicKey: key.publicKey,
+      privateKey: '',
+      generated: null,
+      error: null,
+      busy: false,
+    });
   };
 
   const save = async () => {
-    if (!form) return;
+    if (!form || form.generated) return;
     const name = form.name.trim();
     if (!name) {
-      setFieldError(zh.sshKeys.nameRequired);
+      setFieldErrors({ name: zh.sshKeys.nameRequired });
       return;
     }
-    if (form.mode === 'create' && !PUBLIC_KEY_RE.test(form.publicKey.trim())) {
-      setFieldError(zh.sshKeys.invalidPublicKey);
-      return;
+    const pub = form.publicKey.trim();
+    const priv = form.privateKey.trim();
+    if (form.mode === 'create' && form.createKind === 'import') {
+      if (!pub && !priv) {
+        setFieldErrors({ publicKey: zh.sshKeys.importMissingKey });
+        return;
+      }
+      if (pub && !PUBLIC_KEY_RE.test(pub)) {
+        setFieldErrors({ publicKey: zh.sshKeys.invalidPublicKey });
+        return;
+      }
     }
+
     setForm((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
-    setFieldError(null);
+    setFieldErrors({});
     try {
+      if (form.mode === 'create' && form.createKind === 'generate') {
+        const result = await generateSshKey({ name });
+        queryClient.setQueryData<SshKey[]>(['sshKeys'], (old) => [...(old ?? []), result.sshKey]);
+        toast.show({ message: zh.sshKeys.generatedToast });
+        await queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
+        setForm((prev) => (prev ? { ...prev, busy: false, error: null, generated: result } : prev));
+        return;
+      }
       if (form.mode === 'create') {
-        const created = await createSshKey({ name, publicKey: form.publicKey.trim() });
+        const created = await createSshKey({
+          name,
+          ...(pub ? { publicKey: pub } : {}),
+          ...(priv ? { privateKey: priv } : {}),
+        });
         // D1 读可能在写入后短暂滞后；先用返回值更新本地缓存，保证列表立即出现。
         queryClient.setQueryData<SshKey[]>(['sshKeys'], (old) => [...(old ?? []), created]);
         toast.show({ message: zh.sshKeys.createdToast });
@@ -107,6 +165,16 @@ export function SshKeys({
       setForm((prev) =>
         prev ? { ...prev, busy: false, error: message(error, zh.sshKeys.saveError) } : prev,
       );
+    }
+  };
+
+  const downloadPrivateKey = async (key: SshKey) => {
+    try {
+      const material = await fetchSshPrivateKey(key.id);
+      downloadTextFile(material.privateKey, material.filename);
+      toast.show({ message: fmt(zh.sshKeys.downloadedToast, { filename: material.filename }) });
+    } catch (error) {
+      errorNotice.showError(error, zh.sshKeys.downloadError);
     }
   };
 
@@ -127,20 +195,45 @@ export function SshKeys({
   const columns: ColumnDef<SshKey>[] = [
     { key: 'name', type: 'name', header: zh.sshKeys.colName, value: (key) => key.name },
     {
+      key: 'privateKey',
+      type: 'status',
+      header: zh.sshKeys.colPrivateKey,
+      status: (key) =>
+        key.hasPrivateKey
+          ? { tone: 'ok', label: zh.sshKeys.privateKeyHosted }
+          : { tone: 'neutral', label: zh.sshKeys.privateKeyNone },
+    },
+    {
       key: 'fingerprint',
-      type: 'text',
+      type: 'mono',
       header: zh.sshKeys.colFingerprint,
-      value: (key) => key.fingerprint,
+      value: (key) => shortFingerprint(key.fingerprint),
+      render: (key) => (
+        <span className="ui-cell-main">
+          <span className="ui-cell-mono mono">{shortFingerprint(key.fingerprint)}</span>
+          <span
+            className="ui-cell-copy"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            }}
+          >
+            <CopyIcon value={key.fingerprint} />
+          </span>
+        </span>
+      ),
     },
     {
       key: 'comment',
       type: 'text',
+      priority: 'low',
       header: zh.sshKeys.colComment,
       value: (key) => key.comment || '—',
     },
     {
       key: 'updatedAt',
       type: 'time',
+      priority: 'low',
       header: zh.sshKeys.colUpdated,
       value: (key) => key.updatedAt,
     },
@@ -148,8 +241,16 @@ export function SshKeys({
   ];
 
   const handleRowAction = (ref: ActionRef, key?: SshKey) => {
-    if (ref.id === 'sshKey.update' && key) openRename(key);
-    if (ref.id === 'sshKey.delete' && key) setDeleteTarget(key);
+    if (!key) return;
+    if (ref.id === 'sshKey.downloadPrivateKey') void downloadPrivateKey(key);
+    if (ref.id === 'sshKey.copyPublicKey') {
+      void navigator.clipboard?.writeText(key.publicKey).then(
+        () => toast.show({ message: zh.sshKeys.copiedPublicToast }),
+        () => undefined,
+      );
+    }
+    if (ref.id === 'sshKey.update') openRename(key);
+    if (ref.id === 'sshKey.delete') setDeleteTarget(key);
   };
 
   return (
@@ -172,7 +273,17 @@ export function SshKeys({
         columns={columns}
         rowKey={(key) => key.id}
         objectLabel={zh.sshKeys.objectLabel}
-        rowActions={() => [action('sshKey.update'), action('sshKey.delete')]}
+        rowActions={() => [
+          action('sshKey.downloadPrivateKey'),
+          action('sshKey.copyPublicKey'),
+          action('sshKey.update'),
+          action('sshKey.delete'),
+        ]}
+        rowActionDisabled={(ref, key) =>
+          ref.id === 'sshKey.downloadPrivateKey' && !key.hasPrivateKey
+            ? zh.sshKeys.privateKeyMissingReason
+            : undefined
+        }
         onRowAction={handleRowAction}
         onRowOpen={openRename}
         empty={{
@@ -199,48 +310,164 @@ export function SshKeys({
           open
           title={form.mode === 'create' ? zh.sshKeys.addTitle : zh.sshKeys.renameTitle}
           context={zh.sshKeys.context}
-          dirty={form.name.trim().length > 0}
+          dirty={
+            !form.generated &&
+            (form.name.trim().length > 0 ||
+              form.publicKey.trim().length > 0 ||
+              form.privateKey.trim().length > 0)
+          }
           onClose={() => setForm(null)}
           footer={
-            <Row gap={2}>
-              <Button label={zh.common.cancel} onClick={() => setForm(null)} />
-              <Button
-                label={zh.common.save}
-                variant="primary"
-                loading={form.busy}
-                onClick={() => void save()}
-              />
-            </Row>
+            form.generated ? (
+              <Button label={zh.common.finish} variant="primary" onClick={() => setForm(null)} />
+            ) : (
+              <Row gap={2}>
+                <Button label={zh.common.cancel} onClick={() => setForm(null)} />
+                <Button
+                  label={
+                    form.mode === 'create' && form.createKind === 'generate'
+                      ? zh.sshKeys.generateSubmit
+                      : zh.common.save
+                  }
+                  variant="primary"
+                  loading={form.busy}
+                  onClick={() => void save()}
+                />
+              </Row>
+            )
           }
         >
-          <Stack gap={4}>
-            <Field id="ssh-key-name" label={zh.sshKeys.name} help={zh.sshKeys.nameHelp} error={fieldError ?? undefined}>
-              <TextInput
-                id="ssh-key-name"
-                value={form.name}
-                onChange={(value) => setForm((prev) => (prev ? { ...prev, name: value } : prev))}
+          {form.generated ? (
+            <Stack gap={4}>
+              <Banner
+                tone="ok"
+                title={zh.sshKeys.generatedTitle}
+                description={zh.sshKeys.generatedDesc}
               />
-            </Field>
-            {form.mode === 'create' ? (
-              <Field id="ssh-key-public" label={zh.sshKeys.publicKey} help={zh.sshKeys.publicKeyHelp}>
-                <Textarea
-                  id="ssh-key-public"
-                  value={form.publicKey}
-                  mono
-                  rows={5}
-                  placeholder="ssh-ed25519 AAAA..."
-                  onChange={(value) =>
-                    setForm((prev) => (prev ? { ...prev, publicKey: value } : prev))
-                  }
+              <KeyValue
+                items={[
+                  { key: zh.sshKeys.colName, value: form.generated.sshKey.name },
+                  {
+                    key: zh.sshKeys.colFingerprint,
+                    value: form.generated.sshKey.fingerprint,
+                    mono: true,
+                    mode: 'middle',
+                    copyValue: form.generated.sshKey.fingerprint,
+                  },
+                ]}
+              />
+              <Row gap={2}>
+                <Button
+                  label={fmt(zh.sshKeys.downloadPemLabel, { filename: form.generated.filename })}
+                  variant="primary"
+                  icon="download"
+                  onClick={() => {
+                    if (!form.generated) return;
+                    downloadTextFile(form.generated.privateKey, form.generated.filename);
+                    toast.show({
+                      message: fmt(zh.sshKeys.downloadedToast, {
+                        filename: form.generated.filename,
+                      }),
+                    });
+                  }}
+                />
+              </Row>
+              <CodeBlock
+                label={zh.sshKeys.chmodLabel}
+                code={`chmod 600 ~/Downloads/${form.generated.filename}`}
+              />
+              <CodeBlock label={zh.sshKeys.publicKey} code={form.generated.sshKey.publicKey} />
+            </Stack>
+          ) : (
+            <Stack gap={4}>
+              {form.mode === 'create' ? (
+                <Segmented
+                  value={form.createKind}
+                  ariaLabel={zh.sshKeys.modeLabel}
+                  options={[
+                    { value: 'generate', label: zh.sshKeys.modeGenerate },
+                    { value: 'import', label: zh.sshKeys.modeImport },
+                  ]}
+                  onChange={(val) => {
+                    setFieldErrors({});
+                    setForm((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            createKind: val === 'import' ? 'import' : 'generate',
+                            error: null,
+                          }
+                        : prev,
+                    );
+                  }}
+                />
+              ) : null}
+
+              <Field
+                id="ssh-key-name"
+                label={zh.sshKeys.name}
+                help={zh.sshKeys.nameHelp}
+                error={fieldErrors.name}
+              >
+                <TextInput
+                  id="ssh-key-name"
+                  value={form.name}
+                  onChange={(value) => setForm((prev) => (prev ? { ...prev, name: value } : prev))}
                 />
               </Field>
-            ) : (
-              <Field id="ssh-key-public" label={zh.sshKeys.publicKey} help={zh.sshKeys.publicKeyHelp}>
-                <Textarea id="ssh-key-public" value={form.publicKey} mono rows={3} readOnly onChange={() => {}} />
-              </Field>
-            )}
-            {form.error ? <InlineError message={form.error} /> : null}
-          </Stack>
+
+              {form.mode === 'create' && form.createKind === 'import' ? (
+                <>
+                  <Field
+                    id="ssh-key-public"
+                    label={zh.sshKeys.publicKey}
+                    help={zh.sshKeys.publicKeyImportHelp}
+                    error={fieldErrors.publicKey}
+                  >
+                    <Textarea
+                      id="ssh-key-public"
+                      value={form.publicKey}
+                      mono
+                      rows={4}
+                      placeholder="ssh-ed25519 AAAA..."
+                      onChange={(value) =>
+                        setForm((prev) => (prev ? { ...prev, publicKey: value } : prev))
+                      }
+                    />
+                  </Field>
+                  <Field
+                    id="ssh-key-private"
+                    label={zh.sshKeys.privateKey}
+                    help={zh.sshKeys.privateKeyHelp}
+                  >
+                    <Textarea
+                      id="ssh-key-private"
+                      value={form.privateKey}
+                      mono
+                      rows={5}
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                      onChange={(value) =>
+                        setForm((prev) => (prev ? { ...prev, privateKey: value } : prev))
+                      }
+                    />
+                  </Field>
+                </>
+              ) : form.mode === 'rename' ? (
+                <Field id="ssh-key-public" label={zh.sshKeys.publicKey} help={zh.sshKeys.publicKeyHelp}>
+                  <Textarea
+                    id="ssh-key-public"
+                    value={form.publicKey}
+                    mono
+                    rows={3}
+                    readOnly
+                    onChange={() => {}}
+                  />
+                </Field>
+              ) : null}
+
+              {form.error ? <InlineError message={form.error} /> : null}
+            </Stack>
+          )}
         </Drawer>
       ) : null}
 

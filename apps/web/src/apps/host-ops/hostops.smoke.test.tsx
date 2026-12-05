@@ -98,6 +98,9 @@ let hostOpsConfig: Record<string, unknown> = { peers: {} };
 let hostOpsConfigExists = false;
 let taskState: 'done' | 'error' | 'running' = 'done';
 let removedManagedKey = false;
+let sshAccessPolicyMode = false;
+let sshPasswordAuth = true;
+let sshZeroLoginKeys = false;
 /** 模拟发行版自带单元失败（真机 aws-hui-us 上的 fwupd / apt-daily-upgrade 就是这个形态）。 */
 let systemUnitFailed = false;
 let userAppServiceIncluded = false;
@@ -242,6 +245,10 @@ const emptyOverview = {
 };
 
 function mockApi() {
+  removedManagedKey = false;
+  sshAccessPolicyMode = false;
+  sshPasswordAuth = true;
+  sshZeroLoginKeys = false;
   hostOpsConfig = { peers: {} };
   hostOpsConfigExists = false;
   taskState = 'done';
@@ -376,6 +383,7 @@ function mockApi() {
           installCommand: 'curl -fsSL https://hub.example/onboard.sh | sudo sh',
           uninstallCommand: 'curl -fsSL https://hub.example/uninstall.sh | sudo sh',
           publicKey: 'ssh-ed25519 HUBKEY',
+          fingerprint: 'SHA256:hubkey',
           hubWgIp: '10.8.0.1',
           scriptVersion: '1.4.0',
         });
@@ -669,6 +677,57 @@ function mockApi() {
           return json({ ok: true, data: { confirmed: true } });
         }
         if (verb === 'keys.list') {
+          if (sshAccessPolicyMode) {
+            const reqUser = String(body.params.params.user ?? 'root');
+            const loginKeys = sshZeroLoginKeys
+              ? []
+              : [{ fingerprint: 'SHA256:managed', type: 'ssh-ed25519', comment: 'pc', managed: true }];
+            const listKeys =
+              reqUser === 'root' && sshZeroLoginKeys
+                ? [
+                    {
+                      fingerprint: 'SHA256:trap',
+                      type: 'ssh-rsa',
+                      comment: 'oracle-trap',
+                      managed: false,
+                      restricted: true,
+                    },
+                  ]
+                : [
+                    ...loginKeys,
+                    {
+                      fingerprint: 'SHA256:hub',
+                      type: 'ssh-ed25519',
+                      comment: 'khc-hub-hub1',
+                      managed: true,
+                      hubKey: true,
+                      restricted: true,
+                    },
+                  ];
+            return json({
+              ok: true,
+              data: {
+                user: reqUser,
+                path: reqUser === 'root' ? '/root/.ssh/authorized_keys' : `/home/${reqUser}/.ssh/authorized_keys`,
+                loginKeyCount: reqUser === 'root' && sshZeroLoginKeys ? 0 : loginKeys.length,
+                defaultLoginUser: sshZeroLoginKeys ? 'ubuntu' : 'root',
+                users: [
+                  { user: 'root', uid: 0, home: '/root', role: 'login' },
+                  { user: 'ubuntu', uid: 1000, home: '/home/ubuntu', role: 'login' },
+                  { user: 'khcops', uid: 999, home: '/home/khcops', role: 'channel' },
+                ],
+                sshd: {
+                  port: 2222,
+                  ports: [2222],
+                  pubkeyAuthentication: true,
+                  passwordAuthentication: sshPasswordAuth,
+                  permitRootLogin: sshZeroLoginKeys ? 'no' : 'prohibit-password',
+                  managed: true,
+                },
+                keys: listKeys,
+              },
+            });
+          }
           return json({
             ok: true,
             data: {
@@ -678,6 +737,22 @@ function mockApi() {
                   : [{ fingerprint: 'SHA256:managed', type: 'ssh-ed25519', comment: 'pc', managed: true }]),
                 { fingerprint: 'SHA256:hub', type: 'ssh-ed25519', comment: 'khc-hub-hub1', managed: true, hubKey: true },
               ],
+            },
+          });
+        }
+        if (verb === 'ssh.set-auth') {
+          sshPasswordAuth = Boolean(body.params.params.passwordAuthentication);
+          return json({
+            ok: true,
+            data: {
+              sshd: {
+                port: 2222,
+                ports: [2222],
+                pubkeyAuthentication: true,
+                passwordAuthentication: sshPasswordAuth,
+                permitRootLogin: 'prohibit-password',
+                managed: true,
+              },
             },
           });
         }
@@ -1057,9 +1132,9 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     }
   });
 
-  it('SSH 公钥段：添加表单进抽屉，Hub 运维公钥受保护', async () => {
+  it('SSH 访问段：添加表单进抽屉，Hub 运维公钥受保护', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
     expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
 
     const hubRow = (await screen.findAllByText(/Hub 运维公钥不可移除|SHA256:hub/))
@@ -1074,9 +1149,9 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
     expect(await screen.findByText('只接受公钥文本；私钥不要粘贴到面板。')).toBeTruthy();
   });
 
-  it('SSH 公钥段：移除成功后列表立即刷新（不需要手动重载）', async () => {
+  it('SSH 访问段：移除成功后列表立即刷新（不需要手动重载）', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
     expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
 
     const row = (await screen.findAllByText('SHA256:managed'))
@@ -1090,6 +1165,47 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
 
     await waitFor(() => expect(screen.queryByText('SHA256:managed')).toBeNull());
     expect(screen.getAllByText('SHA256:hub').length).toBeGreaterThan(0);
+  });
+
+  it('SSH 访问段：多系统账号、受限公钥不计入可登录公钥，无可用公钥时禁用关闭密码登录', async () => {
+    sshAccessPolicyMode = true;
+    sshZeroLoginKeys = true;
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
+
+    expect(await screen.findByText('SSH 登录策略')).toBeTruthy();
+    expect((await screen.findAllByText(/受限命令 · 不可登录/)).length).toBeGreaterThan(0);
+    expect(screen.getByText(/检测到 ubuntu 更适合作为登录账号/)).toBeTruthy();
+
+    const disableBtn = screen.getByRole('button', { name: '关闭密码登录' }) as HTMLButtonElement;
+    expect(disableBtn.disabled).toBe(true);
+    expect(disableBtn.getAttribute('title')).toContain('没有可用的登录公钥');
+
+    await userEvent.click(screen.getByRole('button', { name: 'ubuntu' }));
+    await waitFor(() => expect(hostOpsCalls('keys.list', 'self').length).toBeGreaterThanOrEqual(2));
+    expect(await screen.findByText('当前管理：/home/ubuntu/.ssh/authorized_keys（用户 ubuntu）')).toBeTruthy();
+  });
+
+  it('SSH 访问段：有可用公钥时支持 L2 确认关闭密码登录并刷新策略卡', async () => {
+    sshAccessPolicyMode = true;
+    sshZeroLoginKeys = false;
+    sshPasswordAuth = true;
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
+
+    expect(await screen.findByText(/ssh -i ~\/\.ssh\/<私钥\.pem> -p 2222 root@/)).toBeTruthy();
+    const disableBtn = screen.getByRole('button', { name: '关闭密码登录' }) as HTMLButtonElement;
+    expect(disableBtn.disabled).toBe(false);
+    await userEvent.click(disableBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '关闭密码登录' }));
+    await waitFor(() => expect(hostOpsCalls('ssh.set-auth', 'self')).toHaveLength(1));
+    expect(hostOpsCalls('ssh.set-auth', 'self')[0]?.params).toEqual({
+      passwordAuthentication: false,
+      user: 'root',
+    });
+    expect(await screen.findByText('已关闭（仅密钥）')).toBeTruthy();
   });
 });
 
@@ -1236,8 +1352,18 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await openPeerOps();
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
+    expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '生成接入命令' }));
     expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
+    expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
+    expect(requests.some((item) => item.url.endsWith('/apps/host-ops/hub_pubkey'))).toBe(false);
+    expect(
+      requests.some(
+        (item) => item.url.endsWith('/apps/host-ops') && item.init?.method === 'PUT',
+      ),
+    ).toBe(false);
+    expect(screen.getByText('SHA256:hubkey')).toBeTruthy();
+    expect(screen.getByText(/ssh-ed25519 HUBKEY/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: '检查连接' }));
     expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
@@ -1255,7 +1381,7 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await openPeerOps();
 
     await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
-    for (const name of ['服务', '进程', '清理与优化', 'SSH 公钥']) {
+    for (const name of ['服务', '进程', '清理与优化', 'SSH 访问']) {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
     expect(screen.queryByRole('button', { name: '防火墙' })).toBeNull();
@@ -1318,19 +1444,47 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await waitFor(() => expect(hostOpsCalls('tune.swap', 'peer-1')).toHaveLength(1));
   });
 
-  it('SSH 公钥：添加后按 Peer target 刷新公钥列表', async () => {
+  it('SSH 访问：默认管理 root 并支持切换运维通道，添加后按 Peer target 刷新公钥列表', async () => {
     onboardPeer();
     await openPeerOps();
-    await userEvent.click(await screen.findByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
     expect((await screen.findAllByText('SHA256:managed')).length).toBeGreaterThan(0);
+    expect(screen.getByText('当前管理：/root/.ssh/authorized_keys（用户 root）')).toBeTruthy();
     expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(1);
+    expect(hostOpsCalls('keys.list', 'peer-1')[0]?.params).toEqual({ user: 'root' });
+
     await userEvent.click(screen.getByRole('button', { name: '添加公钥' }));
+    expect(screen.getByText('将写入用户 root 的 /root/.ssh/authorized_keys')).toBeTruthy();
     const field = await screen.findByLabelText('公钥');
     await userEvent.type(field, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeer peer@pc');
     const buttons = screen.getAllByRole('button', { name: '添加公钥' });
     await userEvent.click(buttons[buttons.length - 1]!);
     await waitFor(() => expect(hostOpsCalls('keys.add', 'peer-1')).toHaveLength(1));
+    expect(hostOpsCalls('keys.add', 'peer-1')[0]?.params).toMatchObject({ user: 'root' });
     await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(2));
+
+    await userEvent.click(screen.getByRole('button', { name: 'khcops（运维通道）' }));
+    await waitFor(() => expect(hostOpsCalls('keys.list', 'peer-1')).toHaveLength(3));
+    expect(hostOpsCalls('keys.list', 'peer-1')[2]?.params).toEqual({ user: 'khcops' });
+    expect(await screen.findByText('当前管理：~khcops/.ssh/authorized_keys（用户 khcops）')).toBeTruthy();
+  });
+
+  it('Peer 抽屉 SSH 访问：关闭密码登录在抽屉内原地 L2 确认（不叠二级 Dialog）', async () => {
+    sshAccessPolicyMode = true;
+    sshZeroLoginKeys = false;
+    sshPasswordAuth = true;
+    onboardPeer();
+    await openPeerOps();
+    await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));
+
+    expect(await screen.findByText(/ssh -i ~\/\.ssh\/<私钥\.pem> -p 2222 root@10\.99\.0\.2/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '关闭密码登录' }));
+
+    const confirm = await screen.findByRole('group', { name: '关闭密码登录（仅允许公钥连接）？' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(confirm).getByRole('button', { name: '关闭密码登录' }));
+    await waitFor(() => expect(hostOpsCalls('ssh.set-auth', 'peer-1')).toHaveLength(1));
+    expect(await screen.findByText('已关闭（仅密钥）')).toBeTruthy();
   });
 
   it('无 root 权限时四段写按钮全部禁用并给出原因，读查询照常', async () => {
@@ -1353,7 +1507,7 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     expect((enable2g as HTMLButtonElement).disabled).toBe(true);
     expect(enable2g.getAttribute('title')).toBe('该主机没有管理员权限，仅可查看。');
 
-    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 访问' }));
     const add = await screen.findByRole('button', { name: '添加公钥' });
     expect((add as HTMLButtonElement).disabled).toBe(true);
   });
@@ -1366,7 +1520,7 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     expect(banners.length).toBeGreaterThan(0);
     const refresh = screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement;
     expect(refresh.disabled).toBe(true);
-    await userEvent.click(screen.getByRole('button', { name: 'SSH 公钥' }));
+    await userEvent.click(screen.getByRole('button', { name: 'SSH 访问' }));
     const add = screen.getByRole('button', { name: '添加公钥' }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     expect(add.getAttribute('title')).toBe('节点离线，暂时不能执行该操作');

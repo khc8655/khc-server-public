@@ -239,7 +239,7 @@ export interface SettingsRepo {
 }
 
 // ---------------------------------------------------------------------------
-// P4：全局 SSH 公钥库（只存公钥）
+// P4 / ADR-0024：全局 SSH 密钥库（支持生成密钥对与可选托管加密私钥）
 // ---------------------------------------------------------------------------
 
 export interface NewSshKey {
@@ -247,6 +247,7 @@ export interface NewSshKey {
   publicKey: string;
   fingerprint: string;
   comment: string | null;
+  privateKey?: string | null;
 }
 
 export interface SshKeyRepo {
@@ -254,6 +255,7 @@ export interface SshKeyRepo {
   get(id: string): Promise<SshKey | null>;
   findByFingerprint(fingerprint: string): Promise<SshKey | null>;
   create(input: NewSshKey): Promise<SshKey>;
+  getPrivateKey(id: string): Promise<{ sshKey: SshKey; privateKey: string } | null>;
   rename(id: string, name: string): Promise<SshKey | null>;
   remove(id: string): Promise<boolean>;
 }

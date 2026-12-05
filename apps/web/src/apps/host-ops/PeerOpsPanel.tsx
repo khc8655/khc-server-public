@@ -13,7 +13,6 @@ import {
   compareVersions,
   hostOpsConfigQueryOptions,
   hostOpsQueryKey,
-  hubPubKeyHostOps,
   normalizeHubKey,
   normalizeOnboard,
   normalizeProbe,
@@ -22,7 +21,6 @@ import {
   onboardHostOps,
   peerHostAddress,
   probeHostOps,
-  saveHostOpsConfig,
   upgradePeerScript,
   type HostOpsError,
   type HostOpsHubKey,
@@ -160,6 +158,17 @@ export function PeerOpsPanel({
 
   type PeerSeg = 'services' | 'processes' | 'tune' | 'keys';
   const [segment, setSegment] = useState<PeerSeg>('services');
+  const [keysUser, setKeysUser] = useState<string>('root');
+  const peerKeyUserOptions = useMemo(
+    () =>
+      user && user !== 'root'
+        ? [
+            { value: 'root', label: zh.hostOps.keys.userRoot },
+            { value: user, label: fmt(zh.hostOps.keys.userChannel, { user }) },
+          ]
+        : undefined,
+    [user],
+  );
   const [showAccess, setShowAccess] = useState(false);
   const [sub, setSub] = useState<
     | null
@@ -232,23 +241,7 @@ export function PeerOpsPanel({
     setOnboardLoading(true);
     setOnboardError(null);
     try {
-      // onboard 动作从 Worker 下发的已保存配置里取 hubWgIp/peer；首次接入先落一份空 peers 配置。
-      if (!configQuery.data?.exists) {
-        try {
-          await saveHostOpsConfig(hubId, { peers: config.peers });
-        } catch (error) {
-          setOnboardError({
-            code: 'E_BAD_REQUEST',
-            message: error instanceof Error ? error.message : zh.hostOps.onboardFailed,
-            details: null,
-          });
-          return false;
-        }
-      }
-      const [onboardResult, hubKeyResult] = await Promise.all([
-        onboardHostOps(hubId, { host, port, user }),
-        hubPubKeyHostOps(hubId),
-      ]);
+      const onboardResult = await onboardHostOps(hubId, { host, port, user });
       if (!onboardResult.ok) {
         setOnboardError(onboardResult.error);
         return false;
@@ -263,7 +256,7 @@ export function PeerOpsPanel({
         return false;
       }
       setOnboard(normalized);
-      if (hubKeyResult.ok) setHubKey(normalizeHubKey(hubKeyResult.data));
+      setHubKey(normalizeHubKey(onboardResult.data));
       return true;
     } finally {
       setOnboardLoading(false);
@@ -400,9 +393,18 @@ export function PeerOpsPanel({
 
   if (!onboarded) {
     const stepItems: StepItem[] = [
-      { label: zh.hostOps.generateCommand, state: onboard ? 'done' : 'running' },
-      { label: zh.hostOps.stepRun, state: onboard ? (probe ? 'done' : 'running') : 'todo' },
-      { label: zh.hostOps.stepCheck, state: probe ? 'running' : 'todo' },
+      {
+        label: zh.hostOps.generateCommand,
+        state: onboard ? 'done' : onboardLoading ? 'running' : 'todo',
+      },
+      {
+        label: zh.hostOps.stepRun,
+        state: probe ? 'done' : 'todo',
+      },
+      {
+        label: zh.hostOps.stepCheck,
+        state: probeLoading || confirming ? 'running' : 'todo',
+      },
     ];
     return (
       <Stack gap={4}>
@@ -803,7 +805,14 @@ export function PeerOpsPanel({
         <TuneSegment {...segmentHost} onOpenSwapDrawer={() => setSub({ kind: 'swap' })} />
       ) : null}
       {segment === 'keys' ? (
-        <KeysSegment {...segmentHost} onAdd={() => setSub({ kind: 'key-add' })} />
+        <KeysSegment
+          {...segmentHost}
+          keysUser={keysUser}
+          userOptions={peerKeyUserOptions}
+          onKeysUserChange={setKeysUser}
+          connectHost={host || null}
+          onAdd={() => setSub({ kind: 'key-add' })}
+        />
       ) : null}
 
       {sub?.kind === 'logs' ? (
@@ -853,7 +862,12 @@ export function PeerOpsPanel({
       {sub?.kind === 'key-add' ? (
         <Drawer open title={zh.hostOps.keys.addTitle} context={context} onClose={() => setSub(null)}
           footer={<Button label={zh.common.close} onClick={() => setSub(null)} />}>
-          <KeyAddForm hubId={hubId} target={peer.name} onAdded={() => setSub(null)} />
+          <KeyAddForm
+            hubId={hubId}
+            target={peer.name}
+            keysUser={keysUser}
+            onAdded={() => setSub(null)}
+          />
         </Drawer>
       ) : null}
       {sub?.kind === 'swap' ? (

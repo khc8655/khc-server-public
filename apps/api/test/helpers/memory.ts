@@ -336,40 +336,48 @@ export class MemorySettingsRepo implements SettingsRepo {
 }
 
 export class MemorySshKeyRepo implements SshKeyRepo {
-  readonly rows = new Map<string, SshKey>();
+  readonly rows = new Map<string, { key: SshKey; privateKey: string | null }>();
 
   async list(): Promise<SshKey[]> {
-    return [...this.rows.values()].sort((a, b) => b.createdAt - a.createdAt);
+    return [...this.rows.values()].map((item) => item.key).sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async get(id: string): Promise<SshKey | null> {
-    return this.rows.get(id) ?? null;
+    return this.rows.get(id)?.key ?? null;
   }
 
   async findByFingerprint(fingerprint: string): Promise<SshKey | null> {
-    return [...this.rows.values()].find((key) => key.fingerprint === fingerprint) ?? null;
+    return [...this.rows.values()].find((item) => item.key.fingerprint === fingerprint)?.key ?? null;
   }
 
   async create(input: NewSshKey): Promise<SshKey> {
     const ts = now();
+    const privateKey = input.privateKey?.trim() ? input.privateKey : null;
     const key: SshKey = {
       id: nextId('sshkey'),
       name: input.name,
       publicKey: input.publicKey,
       fingerprint: input.fingerprint,
       comment: input.comment,
+      hasPrivateKey: Boolean(privateKey),
       createdAt: ts,
       updatedAt: ts,
     };
-    this.rows.set(key.id, key);
+    this.rows.set(key.id, { key, privateKey });
     return key;
   }
 
+  async getPrivateKey(id: string): Promise<{ sshKey: SshKey; privateKey: string } | null> {
+    const item = this.rows.get(id);
+    if (!item || !item.privateKey) return null;
+    return { sshKey: item.key, privateKey: item.privateKey };
+  }
+
   async rename(id: string, name: string): Promise<SshKey | null> {
-    const current = this.rows.get(id);
-    if (!current) return null;
-    const updated = { ...current, name, updatedAt: now() };
-    this.rows.set(id, updated);
+    const item = this.rows.get(id);
+    if (!item) return null;
+    const updated = { ...item.key, name, updatedAt: now() };
+    this.rows.set(id, { key: updated, privateKey: item.privateKey });
     return updated;
   }
 

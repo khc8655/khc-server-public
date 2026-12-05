@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Node } from '@khc/contracts';
+import type { Node, NodeOverviewResponse } from '@khc/contracts';
 import { bindCertificate, certificatesQueryOptions } from '../../data/certs';
 import { updateHub } from '../../data/hubs';
 import { listTunnels } from '../../data/tunnels';
@@ -55,8 +55,21 @@ interface ReinstallState {
  * 徽章按 node.accessMode 显示域名 / Tunnel / IP 直连；点「修改接入方式」打开唯一抽屉，
  * 复用与添加节点相同的 AccessForm；仅在线更换控制通道证书时直接热重载，其余接入或离线改证留在抽屉生成重装命令。
  */
-export function AccessCard({ hub, online = false }: { hub: Node; online?: boolean }) {
+export function AccessCard({
+  hub,
+  online = false,
+  probedIp,
+}: {
+  hub: Node;
+  online?: boolean;
+  probedIp?: string | null;
+}) {
   const queryClient = useQueryClient();
+  const effectiveProbedIp =
+    probedIp !== undefined
+      ? probedIp
+      : (queryClient.getQueryData<NodeOverviewResponse>(['hubs', hub.id, 'overview'])?.overview
+          .publicIp ?? null);
   const toast = useToast();
   const base = initialAccessDraft(hub);
   const [form, setForm] = useState<NodeAccessDraft | null>(null);
@@ -279,7 +292,12 @@ export function AccessCard({ hub, online = false }: { hub: Node; online?: boolea
                 title={zh.nodeSettings.accessWarningTitle}
                 description={zh.nodeSettings.accessWarning}
               />
-              <AccessForm draft={form} onChange={setForm} mode="edit" />
+              <AccessForm
+                draft={form}
+                onChange={setForm}
+                mode="edit"
+                probedIp={effectiveProbedIp}
+              />
               {error ? <InlineError message={error} /> : null}
             </Stack>
           ) : null}

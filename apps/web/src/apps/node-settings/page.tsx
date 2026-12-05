@@ -82,7 +82,7 @@ export default function HubSettingsPage() {
   const hubQuery = useQuery(hubQueryOptions(hubId));
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const hubName = hubQuery.data?.name ?? hubId;
-  const { channels } = useHubChannelsContext();
+  const { channels, overviewQuery } = useHubChannelsContext();
   const offline = channels.presence === 'offline';
 
   const existingApps = new Set((appsQuery.data?.apps ?? []).map((item) => item.app));
@@ -254,7 +254,11 @@ export default function HubSettingsPage() {
       {segment === 'agent' ? (
         <>
           {hubQuery.data ? (
-            <AccessCard hub={hubQuery.data} online={channels.presence === 'managed-online'} />
+            <AccessCard
+              hub={hubQuery.data}
+              online={channels.presence === 'managed-online'}
+              probedIp={overviewQuery.data?.overview.publicIp ?? null}
+            />
           ) : null}
           <AgentCard
             hubId={hubId}

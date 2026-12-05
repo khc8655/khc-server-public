@@ -9,6 +9,7 @@ import {
   normalizeFirewallShow,
   normalizeHostOpsConfig,
   normalizeKeys,
+  normalizeKeysList,
   normalizeOnboard,
   normalizeProbe,
   normalizeProcesses,
@@ -462,5 +463,67 @@ describe('host-ops 异步任务 call_task', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('host-ops normalizeKeysList', () => {
+  it('解析登录账号列表、受限命令公钥、sshd 策略与防锁死计数', () => {
+    const parsed = normalizeKeysList({
+      user: 'root',
+      path: '/root/.ssh/authorized_keys',
+      loginKeyCount: 0,
+      defaultLoginUser: 'ubuntu',
+      users: [
+        { user: 'root', uid: 0, home: '/root', role: 'login' },
+        { user: 'ubuntu', uid: 1000, home: '/home/ubuntu', role: 'login' },
+        { user: 'khcops', uid: 999, home: '/home/khcops', role: 'channel' },
+      ],
+      sshd: {
+        port: 2222,
+        ports: [2222],
+        pubkeyAuthentication: true,
+        passwordAuthentication: true,
+        permitRootLogin: 'no',
+        managed: false,
+      },
+      keys: [
+        {
+          fingerprint: 'SHA256:trap',
+          type: 'ssh-rsa',
+          comment: 'oracle-trap',
+          managed: false,
+          hubKey: false,
+          restricted: true,
+        },
+      ],
+    });
+    expect(parsed.user).toBe('root');
+    expect(parsed.defaultLoginUser).toBe('ubuntu');
+    expect(parsed.loginKeyCount).toBe(0);
+    expect(parsed.users).toHaveLength(3);
+    expect(parsed.users[2]).toEqual({ user: 'khcops', uid: 999, home: '/home/khcops', role: 'channel' });
+    expect(parsed.sshd).toEqual({
+      port: 2222,
+      ports: [2222],
+      pubkeyAuthentication: true,
+      passwordAuthentication: true,
+      permitRootLogin: 'no',
+      managed: false,
+    });
+    expect(parsed.keys[0]?.restricted).toBe(true);
+  });
+
+  it('旧版脚本缺少 sshd/users 时安全退化（sshd 为 null，按 key 计算 loginKeyCount）', () => {
+    const legacy = normalizeKeysList({
+      keys: [
+        { fingerprint: 'SHA256:user1', type: 'ssh-ed25519', comment: 'pc', managed: true },
+        { fingerprint: 'SHA256:hub1', type: 'ssh-ed25519', comment: 'khc-hub-1', managed: true, hubKey: true },
+      ],
+    });
+    expect(legacy.sshd).toBeNull();
+    expect(legacy.users).toEqual([]);
+    expect(legacy.defaultLoginUser).toBeNull();
+    expect(legacy.loginKeyCount).toBe(1);
+    expect(legacy.keys[1]?.restricted).toBe(true);
   });
 });

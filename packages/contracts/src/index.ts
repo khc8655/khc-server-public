@@ -1225,7 +1225,7 @@ export const certificateMaterialResponseSchema = z.object({
 export type CertificateMaterialResponse = z.infer<typeof certificateMaterialResponseSchema>;
 
 // ---------------------------------------------------------------------------
-// P4：全局 SSH 公钥库（只存公钥，绝不存私钥）
+// P4 / ADR-0024：全局 SSH 密钥库（支持生成密钥对、导入公钥/私钥及加密托管私钥）
 // ---------------------------------------------------------------------------
 
 export const sshKeySchema = z.object({
@@ -1234,16 +1234,27 @@ export const sshKeySchema = z.object({
   publicKey: z.string().min(1),
   fingerprint: z.string().min(1),
   comment: z.string().nullable(),
+  hasPrivateKey: z.boolean().default(false),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });
 export type SshKey = z.infer<typeof sshKeySchema>;
 
-export const createSshKeyRequestSchema = z.object({
-  name: z.string().trim().min(1).max(128),
-  publicKey: z.string().trim().min(1).max(8 * 1024),
-});
+export const createSshKeyRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(128),
+    publicKey: z.string().trim().max(8 * 1024).optional(),
+    privateKey: z.string().trim().max(32 * 1024).optional(),
+  })
+  .refine((val) => (val.publicKey ?? '').length > 0 || (val.privateKey ?? '').length > 0, {
+    message: '请填写公钥或私钥',
+  });
 export type CreateSshKeyRequest = z.infer<typeof createSshKeyRequestSchema>;
+
+export const generateSshKeyRequestSchema = z.object({
+  name: z.string().trim().min(1).max(128),
+});
+export type GenerateSshKeyRequest = z.infer<typeof generateSshKeyRequestSchema>;
 
 export const updateSshKeyRequestSchema = z.object({
   name: z.string().trim().min(1).max(128),
@@ -1252,6 +1263,21 @@ export type UpdateSshKeyRequest = z.infer<typeof updateSshKeyRequestSchema>;
 
 export const sshKeyResponseSchema = z.object({ sshKey: sshKeySchema });
 export type SshKeyResponse = z.infer<typeof sshKeyResponseSchema>;
+export const generateSshKeyResponseSchema = z.object({
+  sshKey: sshKeySchema,
+  privateKey: z.string().min(1),
+  filename: z.string().min(1),
+});
+export type GenerateSshKeyResponse = z.infer<typeof generateSshKeyResponseSchema>;
+export const sshKeyMaterialResponseSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  filename: z.string().min(1),
+  publicKey: z.string().min(1),
+  privateKey: z.string().min(1),
+  fingerprint: z.string().min(1),
+});
+export type SshKeyMaterialResponse = z.infer<typeof sshKeyMaterialResponseSchema>;
 export const sshKeyListResponseSchema = z.object({ sshKeys: z.array(sshKeySchema) });
 export type SshKeyListResponse = z.infer<typeof sshKeyListResponseSchema>;
 

@@ -1,6 +1,6 @@
 # D1 迁移 runbook
 
-> 状态：现行 ｜ 最后核验：2026-11-21 ｜ 关联：`docs/engineering/release.md`、ADR-0008
+> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：`docs/engineering/adr/ADR-0024-ssh-keypair-and-access-policy.md`
 > 范围：`migrations/` 到任意环境的执行顺序、命令与核对
 
 ## 原则
@@ -9,7 +9,7 @@
 - 生产与"staging"是同一个 D1（`<d1-name>`，见 ADR-0008）——**对 remote 执行迁移就是直接改生产库**，由 CI `deploy` job 自动记录 Time Travel 书签后再执行迁移。
 - 全量迁移使用 `wrangler d1 migrations apply DB`（读取 `wrangler.toml` 的 `migrations_dir = "migrations"`）；存量环境先由 `scripts/d1-baseline.mjs` 校验 0001–0013 并登记 `d1_migrations`（已有则跳过）。
 
-## 迁移清单（0001–0015，0001–0013 为存量基线）
+## 迁移清单（0001–0018，0001–0013 为存量基线）
 
 | # | 文件 | 内容 | 备注 |
 |---|---|---|---|
@@ -21,13 +21,16 @@
 | 0006 | `0006_rate_limit.sql` | 新增 `rate_limit` 表 | 登录限流 D1 计数 |
 | 0007 | `0007_rev_epoch.sql` | `nodes` 加 `rev_epoch` 列 | 配置版本 epoch（D-2/T2.2） |
 | 0008 | `0008_node_domain.sql` | `nodes` 加 `domain` 列 | CF DNS 代建记录后写入节点域名 |
-| 0009 | `0009_ssh_keys.sql` | 新增 `ssh_keys` 表 | 全局 SSH 公钥库（只存公钥） |
+| 0009 | `0009_ssh_keys.sql` | 新增 `ssh_keys` 表 | 全局 SSH 密钥库 |
 | 0010 | `0010_node_access.sql` | `nodes` 加 `access_mode` / `tunnel_id` / `allow_insecure` 列；新增 `tunnels` 表 | 全局接入配置（域名/Tunnel/IP 直连）与隧道配置（Token 密文） |
 | 0011 | `0011_cert_acme_meta.sql` | `certificates` 加 `acme_provider` / `acme_credential_key` / `acme_ca` / `acme_key_type` 列 | 证书一键续期的 ACME 元数据 |
 | 0012 | `0012_app_configs_summary.sql` | `app_configs` 加可空 `summary_json` 列 | 明文摘要（只含模式与计数）供 `GET /nodes` 零解密派生 |
 | 0013 | `0013_app_manifests.sql` | 新增 `app_manifests` 表 | 全局应用清单（脚本正文 + 元数据，只存配置） |
 | 0014 | `0014_node_expires_at.sql` | `nodes` 加 `expires_at` 列（TEXT） | 节点固定到期公历日期（YYYY-MM-DD，手动维护、不自动顺延；由 CI 部署 job 自动应用） |
 | 0015 | `0015_cert_auto_sync.sql` | `certificates` 加 `auto_sync` 列（INTEGER DEFAULT 0） | 证书续期/更新后自动同步到关联 Hub 开关（默认关闭；由 CI 部署 job 自动应用） |
+| 0016 | `0016_node_tls_cert.sql` | `nodes` 加 `tls_cert_id` 列（TEXT） | 控制通道绑定的面板证书 ID（由 CI 部署 job 自动应用） |
+| 0017 | `0017_node_location.sql` | `nodes` 加 `location` 列（TEXT） | 主机位置（由 CI 部署 job 自动应用） |
+| 0018 | `0018_ssh_key_private.sql` | `ssh_keys` 加 `private_key_enc` 列（TEXT） | AES-256-GCM 加密托管 SSH 私钥（仅存公钥时为 NULL，ADR-0024） |
 
 ## 执行命令
 

@@ -32,6 +32,7 @@ export type HostOpsVerb =
   | 'keys.list'
   | 'keys.add'
   | 'keys.remove'
+  | 'ssh.set-auth'
   | 'svc.list'
   | 'svc.slim-list'
   | 'svc.logs'
@@ -188,12 +189,40 @@ export interface HostOpsKey {
   managed: boolean;
   removable: boolean;
   hubKey: boolean;
+  restricted: boolean;
+}
+
+export interface HostOpsSshUser {
+  user: string;
+  uid: number;
+  home: string;
+  role: 'login' | 'channel';
+}
+
+export interface HostOpsSshdStatus {
+  port: number;
+  ports: number[];
+  pubkeyAuthentication: boolean;
+  passwordAuthentication: boolean;
+  permitRootLogin: string;
+  managed: boolean;
+}
+
+export interface HostOpsKeysList {
+  user: string | null;
+  path: string | null;
+  keys: HostOpsKey[];
+  loginKeyCount: number;
+  defaultLoginUser: string | null;
+  users: HostOpsSshUser[];
+  sshd: HostOpsSshdStatus | null;
 }
 
 export interface HostOpsOnboard {
   installCommand: string;
   uninstallCommand: string;
   publicKey: string;
+  fingerprint?: string;
   hubWgIp: string;
   scriptVersion: string;
 }
@@ -991,6 +1020,7 @@ export function normalizeKeys(data: unknown): HostOpsKey[] {
       comment.startsWith('khc-hub-');
     const managed = asBoolean(key.managed) ?? false;
     const removable = asBoolean(key.removable) ?? (managed && !hubKey);
+    const restricted = asBoolean(key.restricted) === true || hubKey;
     return [
       {
         fingerprint,
@@ -999,9 +1029,64 @@ export function normalizeKeys(data: unknown): HostOpsKey[] {
         managed,
         removable,
         hubKey,
+        restricted,
       },
     ];
   });
+}
+
+function normalizeSshUsers(value: unknown): HostOpsSshUser[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const rec = asRecord(item);
+    const user = asString(rec.user);
+    if (!user) return [];
+    return [
+      {
+        user,
+        uid: asNumber(rec.uid) ?? 0,
+        home: asString(rec.home),
+        role: rec.role === 'channel' ? ('channel' as const) : ('login' as const),
+      },
+    ];
+  });
+}
+
+function normalizeSshdStatus(value: unknown): HostOpsSshdStatus | null {
+  const raw = asRecord(value);
+  const pwdAuth = asBoolean(raw.passwordAuthentication);
+  if (pwdAuth === null) return null;
+  const rawPorts = Array.isArray(raw.ports)
+    ? raw.ports
+        .map((item) => asNumber(item))
+        .filter((n): n is number => n !== null && n >= 1 && n <= 65535)
+    : [];
+  const port = asNumber(raw.port) ?? rawPorts[0] ?? 22;
+  const ports = rawPorts.length > 0 ? rawPorts : [port];
+  return {
+    port: Math.floor(port),
+    ports: ports.map((p) => Math.floor(p)),
+    pubkeyAuthentication: asBoolean(raw.pubkeyAuthentication) ?? true,
+    passwordAuthentication: pwdAuth,
+    permitRootLogin: asString(raw.permitRootLogin) || 'unknown',
+    managed: asBoolean(raw.managed) === true,
+  };
+}
+
+export function normalizeKeysList(data: unknown): HostOpsKeysList {
+  const record = asRecord(data);
+  const keys = normalizeKeys(data);
+  const loginKeyCount =
+    asNumber(record.loginKeyCount) ?? keys.filter((k) => !k.hubKey && !k.restricted).length;
+  return {
+    user: asString(record.user) || null,
+    path: asString(record.path) || null,
+    keys,
+    loginKeyCount,
+    defaultLoginUser: asString(record.defaultLoginUser) || null,
+    users: normalizeSshUsers(record.users),
+    sshd: normalizeSshdStatus(record.sshd),
+  };
 }
 
 /* ------------------------------------------------------------------ svc / cron */
@@ -1221,6 +1306,7 @@ export function normalizeOnboard(data: unknown): HostOpsOnboard | null {
     uninstallCommand:
       asString(record.uninstallCommand) || asString(record.uninstall),
     publicKey: asString(record.publicKey),
+    fingerprint: asString(record.fingerprint),
     hubWgIp: asString(record.hubWgIp),
     scriptVersion: asString(record.scriptVersion) || asString(record.version),
   };
