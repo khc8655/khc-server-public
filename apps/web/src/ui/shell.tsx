@@ -438,6 +438,7 @@ export interface PageHeaderProps {
   actions?: ReactNode;
   actionsDisabled?: boolean;
   actionsDisabledReason?: string;
+  actionDisabled?: (action: ActionRef) => string | null | undefined;
   onAction?: (action: ActionRef) => void;
   children?: ReactNode;
 }
@@ -565,10 +566,16 @@ export function PageHeader({
   actions,
   actionsDisabled = false,
   actionsDisabledReason,
+  actionDisabled,
   onAction,
   children,
 }: PageHeaderProps) {
   const dispatch = (action: ActionRef) => onAction?.(action);
+  const resolvedDisabled = (action: ActionRef): { disabled: boolean; reason?: string } => {
+    if (actionsDisabled) return { disabled: true, reason: actionsDisabledReason };
+    const reason = actionDisabled?.(action);
+    return { disabled: Boolean(reason), reason: reason ?? actionsDisabledReason };
+  };
 
   return (
     <div className="ui-page-head">
@@ -592,19 +599,22 @@ export function PageHeader({
       {actions || primaryAction || (secondaryActions && secondaryActions.length > 0) || (moreActions && moreActions.length > 0) ? (
         <div className="ui-page-actions">
           {actions}
-          {secondaryActions?.map((action) => (
-            <Button
-              key={action.id}
-              label={actionLabel(action)}
-              icon={actionMeta(action).icon}
-              variant="default"
-              size="sm"
-              loading={pendingAction === action.id}
-              disabled={actionsDisabled}
-              disabledReason={actionsDisabledReason}
-              onClick={() => dispatch(action)}
-            />
-          ))}
+          {secondaryActions?.map((action) => {
+            const state = resolvedDisabled(action);
+            return (
+              <Button
+                key={action.id}
+                label={actionLabel(action)}
+                icon={actionMeta(action).icon}
+                variant="default"
+                size="sm"
+                loading={pendingAction === action.id}
+                disabled={state.disabled}
+                disabledReason={state.reason}
+                onClick={() => dispatch(action)}
+              />
+            );
+          })}
           {moreActions && moreActions.length > 0 ? (
             <MenuButton
               label={zh.common.more}
@@ -622,17 +632,20 @@ export function PageHeader({
               }}
             />
           ) : null}
-          {primaryAction ? (
-            <Button
-              label={actionLabel(primaryAction)}
-              icon={actionMeta(primaryAction).icon}
-              variant="primary"
-              loading={pendingAction === primaryAction.id}
-              disabled={actionsDisabled}
-              disabledReason={actionsDisabledReason}
-              onClick={() => dispatch(primaryAction)}
-            />
-          ) : null}
+          {primaryAction ? (() => {
+            const state = resolvedDisabled(primaryAction);
+            return (
+              <Button
+                label={actionLabel(primaryAction)}
+                icon={actionMeta(primaryAction).icon}
+                variant="primary"
+                loading={pendingAction === primaryAction.id}
+                disabled={state.disabled}
+                disabledReason={state.reason}
+                onClick={() => dispatch(primaryAction)}
+              />
+            );
+          })() : null}
         </div>
       ) : null}
     </div>

@@ -260,6 +260,21 @@ function mockApi() {
       if (url.endsWith('/apps/port-forward/apply')) {
         return json({ ok: true, rev: currentApp.rev, appliedRev: currentApp.rev });
       }
+      if (url.endsWith('/apps/port-forward/install')) {
+        return json({ ok: true, taskId: 'tsk-socat' });
+      }
+      if (url.endsWith('/tasks/tsk-socat')) {
+        const pollCount = requests.filter((r) => r.url.endsWith('/tasks/tsk-socat')).length;
+        if (pollCount >= 2) {
+          socatOk = true;
+          return json({
+            task: { id: 'tsk-socat', state: 'done', progress: 100, logs: ['installed socat'], result: null, error: null },
+          });
+        }
+        return json({
+          task: { id: 'tsk-socat', state: 'running', progress: 40, logs: ['installing socat'], result: null, error: null },
+        });
+      }
       return json({});
     }),
   );
@@ -465,5 +480,36 @@ describe('网络页 · 端口转发卡', () => {
       expect(requests.some((item) => item.url.endsWith('/apps/port-forward/apply'))).toBe(true);
     });
     expect(currentApp.config.forwards[0]?.enabled).toBe(false);
+  });
+
+  it('无规则且缺 socat 时隐藏添加转发与空表格，点击安装 socat 自动轮询完成后解锁', async () => {
+    socatOk = false;
+    emptyMode = true;
+    currentApp = app(true);
+    await renderWireGuard();
+    expect(await screen.findByText('节点上还没有 socat')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '添加转发' })).toBeNull();
+    expect(screen.queryByText('还没有转发规则')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: '安装 socat' }));
+    await waitFor(
+      () => {
+        expect(screen.queryByText('节点上还没有 socat')).toBeNull();
+        expect(screen.getByText('还没有转发规则')).toBeTruthy();
+        expect((screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLButtonElement).disabled).toBe(false);
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it('有历史转发规则但缺 socat 时保留列表但禁用添加转发按钮', async () => {
+    socatOk = false;
+    emptyMode = false;
+    currentApp = app(false);
+    await renderWireGuard();
+    expect((await screen.findAllByText('ssh')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('节点上还没有 socat')).toBeTruthy();
+    const addBtn = screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(true);
   });
 });

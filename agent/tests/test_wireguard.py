@@ -3065,3 +3065,37 @@ class IptablesAutoHealAndJournalTests(WireGuardTestBase):
         with self.assertRaises(ApplyFailed) as caught:
             self.apply()
         self.assertIn("iptables: command not found", caught.exception.message)
+
+    def test_status_reports_installed_false_when_iptables_missing(self) -> None:
+        self.apply()
+        self.runner.iface_up = False
+        self.runner.unit_active = False
+        self.runner.overrides.append(
+            lambda cmd: RunResult(cmd=cmd, rc=127, stderr="iptables: command not found\n")
+            if cmd[:2] == ["iptables", "--version"]
+            else None
+        )
+        with mock.patch("adapters.wireguard.shutil.which", return_value=None):
+            status = self.adapter.status(self.ctx())
+        self.assertFalse(status["installed"])
+        self.assertEqual(status["missingDeps"], ["iptables"])
+        problems = {item["code"]: item for item in status.get("problems") or []}
+        self.assertIn("missing_deps", problems)
+        self.assertIn("iptables", problems["missing_deps"]["hint"])
+
+    def test_uninstall_cleans_failed_systemd_unit_without_conf(self) -> None:
+        self.runner.overrides.append(
+            lambda cmd: RunResult(
+                cmd=cmd,
+                rc=0,
+                stdout="wg-quick@khc0.service loaded failed failed WireGuard via wg-quick(8) for khc0\n",
+            )
+            if cmd[:2] == ["systemctl", "list-units"] and "--all" in cmd
+            else None
+        )
+        result = self.adapter.uninstall(self.ctx(), purge=True)
+        self.assertEqual(result["interfaces"], ["khc0"])
+        self.assertTrue(result["purged"])
+        self.assertTrue(self.runner.called("systemctl", "stop", "wg-quick@khc0.service"))
+        self.assertTrue(self.runner.called("systemctl", "disable", "wg-quick@khc0.service"))
+        self.assertTrue(self.runner.called("systemctl", "reset-failed", "wg-quick@khc0.service"))

@@ -81,7 +81,7 @@ type OpsDrawer =
 export default function HubOpsPage() {
   const { hubId } = useParams({ from: '/hubs/$hubId/ops' });
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { unit?: string; user?: string };
+  const search = useSearch({ strict: false }) as { unit?: string; user?: string; seg?: string };
   const queryClient = useQueryClient();
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   const { live, channels, stateQuery, overviewQuery } = useHubChannelsContext();
@@ -107,16 +107,31 @@ export default function HubOpsPage() {
     null;
   useEffect(() => {
     const unit = search.unit?.trim();
-    if (!unit) return;
-    const validUnit = /^[a-zA-Z0-9@_.:-]{1,128}$/.test(unit) ? unit : null;
-    const rawUser = search.user?.trim();
-    const validUser = rawUser && /^[a-z_][a-z0-9_-]{0,31}$/i.test(rawUser) ? rawUser : null;
-    if (validUnit) {
-      setSegment('services');
-      setDrawer({ kind: 'svc-logs', unit: validUnit, user: validUser });
+    if (unit) {
+      const validUnit = /^[a-zA-Z0-9@_.:-]{1,128}$/.test(unit) ? unit : null;
+      const rawUser = search.user?.trim();
+      const validUser = rawUser && /^[a-z_][a-z0-9_-]{0,31}$/i.test(rawUser) ? rawUser : null;
+      if (validUnit) {
+        setSegment('services');
+        setDrawer({ kind: 'svc-logs', unit: validUnit, user: validUser });
+      }
+      void navigate({ to: '/hubs/$hubId/ops', params: { hubId }, search: {}, replace: true });
+      return;
     }
-    void navigate({ to: '/hubs/$hubId/ops', params: { hubId }, search: {}, replace: true });
-  }, [search.unit, search.user, hubId, navigate]);
+    const seg = search.seg?.trim();
+    if (
+      seg === 'services' ||
+      seg === 'processes' ||
+      seg === 'firewall' ||
+      seg === 'keys' ||
+      seg === 'cron' ||
+      seg === 'tune'
+    ) {
+      setSegment(seg);
+      setDrawer(null);
+      void navigate({ to: '/hubs/$hubId/ops', params: { hubId }, search: {}, replace: true });
+    }
+  }, [search.unit, search.user, search.seg, hubId, navigate]);
   const fw = useFirewallState(hubId, opsDisabled, segment === 'firewall');
   // allowlist 影响预览（#06）：最近快照里的监听端口；快照没上报 listening 时为 null（无法估算）。
   const listening = useMemo(() => {

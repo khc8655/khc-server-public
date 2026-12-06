@@ -1100,9 +1100,23 @@ def _config_needs_iptables(config: Mapping[str, Any]) -> bool:
     return "iptables" in provided_up or "iptables" in provided_down
 
 
+def _runtime_deps_status(
+    ctx: Ctx,
+    config: Optional[Mapping[str, Any]] = None,
+) -> tuple[bool, list[str]]:
+    """检查节点运行 WireGuard 所需的工具与 iptables 是否就绪。"""
+
+    missing: list[str] = []
+    if not _tools_installed(ctx):
+        missing.append("wireguard-tools")
+    if _config_needs_iptables(config or {}) and not _iptables_present(ctx):
+        missing.append("iptables")
+    return (len(missing) == 0), missing
+
+
 class WireGuard(Adapter):
     name = APP_NAME
-    version = "1.1.0"
+    version = "1.2.0"
     api = 1
     requires_root = True
     description = "WireGuard 组网（接口 + peers + 无损换钥，支持 enabled 双模式）"
@@ -1661,11 +1675,14 @@ class WireGuard(Adapter):
         ctx: Ctx,
         config: Optional[Mapping[str, Any]] = None,
     ) -> None:
-        """apply 前自愈缺失的运行时依赖（仅 system 模式：wireguard-tools 与 PostUp 所需 iptables）。"""
+        """apply 前自愈缺失的运行时依赖，并重置残留 failed 计数避免阻塞重启。"""
 
         merged, errors = validate_config(self.schema, dict(config or {}) if isinstance(config, Mapping) else {})
         if errors or not bool(merged.get("enabled", True)) or not ctx.paths.is_system:
             return
+        raw_interface = merged.get("interface")
+        name = _text(raw_interface.get("name")) if isinstance(raw_interface, Mapping) else ""
+        ctx.systemctl("reset-failed", self.unit_name(name or DEFAULT_INTERFACE), check=False)
         needed: list[str] = []
         if not _tools_installed(ctx):
             needed.append("wireguard-tools")
@@ -1817,6 +1834,7 @@ class WireGuard(Adapter):
         if was_disabled and not changes:
             # 快速路径（conf 未变）：内核不会处理 Unit，这里补 enable + start。
             ctx.unit_enable(unit, check=False)
+            ctx.systemctl("reset-failed", unit, check=False)
             ctx.unit_start(unit)
             ctx.log(f"wireguard: 重新启用 {unit}（快速路径）")
 
@@ -1833,9 +1851,11 @@ class WireGuard(Adapter):
             # 首次纳管：若节点上已有运行中的旧接口且内核端口/地址与新配置不一致，必须 restart 生效
             if ctx.unit_active(unit) and self._kernel_interface_mismatch(ctx, name, interface):
                 ctx.log(f"wireguard: 首次纳管检测到内核接口与新配置不一致，restart {unit}")
+                ctx.systemctl("reset-failed", unit, check=False)
                 ctx.unit_restart(unit)
         elif interface_signature((previous_state or {}).get("interface") or {}) != interface_signature(interface):
             ctx.log(f"wireguard: 接口级变更，restart {unit}")
+            ctx.systemctl("reset-failed", unit, check=False)
             ctx.unit_restart(unit)
         elif ctx.unit_active(unit):
             ctx.log(f"wireguard: peer-only 变更，wg syncconf {name}（不闪断）")
@@ -1851,6 +1871,7 @@ class WireGuard(Adapter):
     def _start_unit_with_hint(self, ctx: Ctx, unit: str) -> None:
         """尝试启动 wg unit；失败转为带"下一步做什么"与 journalctl 摘要的 wg_verify_failed。"""
         try:
+            ctx.systemctl("reset-failed", unit, check=False)
             ctx.unit_start(unit)
         except CommandFailed as exc:
             journal_tail = unit_journal_tail(ctx, unit)
@@ -2238,6 +2259,21 @@ class WireGuard(Adapter):
                     "evidence": {"units": orphans},
                 }
             )
+        missing_deps = [item for item in status.get("missingDeps") or [] if isinstance(item, str)]
+        if missing_deps and (status.get("enabled") or status.get("interface")):
+            problems.append(
+                {
+                    "code": "missing_deps",
+                    "severity": "error",
+                    "title": "WireGuard 缺少运行依赖",
+                    "hint": (
+                        f"节点缺少 {'、'.join(missing_deps)}，接口无法启动；"
+                        "点击「重新应用」或在网络页执行「安装 / 修复运行环境」可自动补装。"
+                    ),
+                    "action": {"id": "app.apply", "label": "重新应用"},
+                    "evidence": {"missing": ",".join(missing_deps)},
+                }
+            )
         if status.get("installed") and status.get("enabled", True) and not status.get("running"):
             name = _text(status.get("interface")) or DEFAULT_INTERFACE
             problems.append(
@@ -2304,10 +2340,12 @@ class WireGuard(Adapter):
             scanned = self._scan_conf_interfaces(ctx)
             rotations = self._rotation_view(ctx, {})
             if not scanned:
+                deps_ok, missing_deps = _runtime_deps_status(ctx, None)
                 return {
-                    # installed 表示工具链已安装（决定是否展示「安装」按钮）；
+                    # installed 表示工具链与运行依赖已安装（决定是否展示「安装」按钮）；
                     # 无配置时由前端 config.exists=false 显示「尚未配置」。
-                    "installed": _tools_installed(ctx),
+                    "installed": deps_ok,
+                    "missingDeps": missing_deps,
                     "enabled": False,
                     "running": False,
                     "interface": None,
@@ -2323,12 +2361,14 @@ class WireGuard(Adapter):
                     ),
                 }
             name = scanned[0]
+            deps_ok, missing_deps = _runtime_deps_status(ctx, None)
             dump = ctx.run(["wg", "show", name, "dump"], check=False, timeout=STATUS_PROBE_TIMEOUT)
             running = os.path.isfile(self.conf_path(ctx, name)) and (
                 ctx.unit_active(self.unit_name(name)) or dump.rc == 0
             )
             return {
-                "installed": True,
+                "installed": deps_ok,
+                "missingDeps": missing_deps,
                 "enabled": True,
                 "running": running,
                 "interface": name,
@@ -2353,8 +2393,10 @@ class WireGuard(Adapter):
         if effective.get("enabled") is False:
             # 关闭态：明确 enabled=false / running=false，peers 不外报（避免“全部离线”误报）。
             rotations = self._rotation_view(ctx, {})
+            deps_ok, missing_deps = _runtime_deps_status(ctx, effective)
             return {
-                "installed": True,
+                "installed": deps_ok,
+                "missingDeps": missing_deps,
                 "enabled": False,
                 "running": False,
                 "interface": name,
@@ -2409,14 +2451,15 @@ class WireGuard(Adapter):
             )
 
         rotations = self._rotation_view(ctx, self._rotation_handshakes(parsed, handshakes))
-        # installed 只表示「工具链已安装」，不能拿「conf 存在 / 接口已起」代替：
+        # installed 只表示「工具链与运行依赖已安装」，不能拿「conf 存在 / 接口已起」代替：
         # 有配置但还没 Apply（appliedRev 落后于 rev）是常态，若这里把 installed 算成 False，
         # 面板会一边显示「已装好」的任务成功、一边继续弹「尚未安装 WireGuard + 安装按钮」，
         # 诱导用户重复点安装（2026-11-20 aws-hui-us 实测踩到）。
-        installed = _tools_installed(ctx)
+        installed, missing_deps = _runtime_deps_status(ctx, effective)
         running = dump_ok or (os.path.isfile(conf_path) and ctx.unit_active(unit))
         return {
             "installed": installed,
+            "missingDeps": missing_deps,
             "enabled": True,
             "running": running,
             "interface": name,
@@ -2625,16 +2668,60 @@ class WireGuard(Adapter):
                 names.append(name)
         return names
 
+    def _systemd_wg_interfaces(self, ctx: Ctx) -> list[str]:
+        """列出 systemd 里已加载（含 active/failed）的 ``wg-quick@*`` 接口名。"""
+
+        result = ctx.run(
+            [
+                "systemctl",
+                "list-units",
+                "--all",
+                "--plain",
+                "--type=service",
+                "--no-legend",
+                "--no-pager",
+                "wg-quick@*.service",
+            ],
+            check=False,
+            timeout=STATUS_PROBE_TIMEOUT,
+        )
+        names: list[str] = []
+        for line in (result.stdout or "").splitlines():
+            for token in line.split():
+                if token.startswith("wg-quick@") and token.endswith(".service"):
+                    iface = token[len("wg-quick@") : -len(".service")]
+                    if iface and iface not in names:
+                        names.append(iface)
+                    break
+        return names
+
     def uninstall(self, ctx: Ctx, purge: bool = False) -> dict[str, Any]:
-        interfaces = self._known_interfaces(ctx)
+        interfaces: list[str] = []
+        for name in [*self._known_interfaces(ctx), *self._systemd_wg_interfaces(ctx)]:
+            if name and name not in interfaces:
+                interfaces.append(name)
         removed: list[str] = []
         for name in interfaces:
             unit = self.unit_name(name)
             ctx.unit_stop(unit, check=False)
             ctx.unit_disable(unit, check=False)
+            ctx.systemctl("reset-failed", unit, check=False)
             conf_path = self.conf_path(ctx, name)
             if ctx.remove(conf_path):
                 removed.append(conf_path)
+        if DEFAULT_INTERFACE not in interfaces:
+            default_unit = self.unit_name(DEFAULT_INTERFACE)
+            if purge:
+                ctx.unit_stop(default_unit, check=False)
+                ctx.unit_disable(default_unit, check=False)
+            ctx.systemctl("reset-failed", default_unit, check=False)
+        if _iptables_present(ctx):
+            for rule in (
+                ["iptables", "-D", "FORWARD", "-j", WG_POLICY_CHAIN],
+                ["iptables", "-F", WG_POLICY_CHAIN],
+                ["iptables", "-X", WG_POLICY_CHAIN],
+            ):
+                ctx.run(rule, check=False)
         purged = False
         if purge:
             for path in (self.keystore_path(ctx), self.runtime_path(ctx), self.rotation_path(ctx)):

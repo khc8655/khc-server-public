@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import unittest
 from unittest import mock
 
@@ -56,12 +57,14 @@ class PkgRunner:
         self.install_stderr = install_stderr
         self.timeout_install = timeout_install
         self.calls: list[list[str]] = []
+        self.timeouts: list = []
         self.envs: list = []
         self.installs: list[str] = []
 
     def __call__(self, cmd, *, timeout=None, input=None, env=None, cwd=None):
         argv = [str(part) for part in cmd]
         self.calls.append(argv)
+        self.timeouts.append(timeout)
         self.envs.append(env)
         inner = unwrap(argv)
         head = inner[0] if inner else ""
@@ -317,6 +320,22 @@ class PkgTests(unittest.TestCase):
                 ensure_packages(ctx, ["caddy"])
         self.assertEqual(raised.exception.code, "pkg_manager_missing")
         self.assertEqual(runner.systemd_calls(), [])
+
+    def test_systemd_run_ignores_sync_deadline_when_installing_packages(self):
+        runner = PkgRunner(present=set())
+        paths = make_paths(profile="system")
+        # 模拟同步 apply 传入的短 deadline：若 _run_systemd 不脱离 deadline，
+        # 下游 Ctx.run() 会把 180s/300s 截断甚至直接抛 sync_deadline_exceeded。
+        ctx = Ctx(paths, command_runner=runner, deadline=time.monotonic() + 0.5)
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            result = ensure_packages(ctx, ["iptables"])
+        self.assertEqual(result, {"iptables": "apt-get"})
+        self.assertEqual(runner.installs, ["iptables"])
+        systemd_timeouts = [
+            timeout for call, timeout in zip(runner.calls, runner.timeouts) if call and call[0] == "systemd-run"
+        ]
+        self.assertEqual(systemd_timeouts, [190.0, 310.0])
+        self.assertIsNotNone(ctx.deadline)
 
 
 if __name__ == "__main__":

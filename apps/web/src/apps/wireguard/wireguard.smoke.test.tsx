@@ -9,9 +9,9 @@ import { createAppRouter } from '../../app/router';
 const NOW = Math.floor(Date.now() / 1000);
 const PEER_KEY = 'A'.repeat(43) + '=';
 
-function json(body: unknown): Response {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'content-type': 'application/json' },
   });
 }
@@ -132,14 +132,19 @@ function mockApi(options: {
     domain?: string | null;
   };
   publicIp?: string | null;
+  pkgInstall?: boolean;
+  onTaskPoll?: (taskId: string, pollCount: number) => 'pending' | 'running' | 'done' | 'error';
 }) {
   const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+  let taskPolls = 0;
   // 有状态配置：PUT 保存后，后续 GET 返回最新 rev/peers（模拟 D1 写后读）
   const store = {
     peers: [...options.peers],
     rev: options.rev,
     appliedRev: options.appliedRev,
     publicEndpoint: options.publicEndpoint,
+    deleted: false,
+    enabled: true,
   };
   const tyoNode = {
     id: 'tyo-1',
@@ -163,9 +168,10 @@ function mockApi(options: {
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       if (url.endsWith('/apps/wireguard') && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as {
-          config?: { peers?: unknown[]; interface?: { publicEndpoint?: string } };
+          config?: { peers?: unknown[]; interface?: { publicEndpoint?: string }; enabled?: boolean };
         };
         if (body.config?.peers) store.peers = body.config.peers;
+        if (typeof body.config?.enabled === 'boolean') store.enabled = body.config.enabled;
         if (typeof body.config?.interface?.publicEndpoint === 'string') {
           store.publicEndpoint = body.config.interface.publicEndpoint;
         }
@@ -174,8 +180,38 @@ function mockApi(options: {
           app: configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint),
         });
       }
+      if (url.endsWith('/apps/wireguard') && init?.method === 'DELETE') {
+        store.deleted = true;
+        return json({ ok: true, deleted: true });
+      }
+      if (url.endsWith('/apps/wireguard/install')) {
+        return json({ ok: true, taskId: 'task-wg-install' });
+      }
+      if (url.endsWith('/apps/wireguard/uninstall')) {
+        return json({ ok: true, taskId: 'task-wg-uninstall' });
+      }
+      if (url.startsWith('/api/v1/nodes/tyo-1/tasks/')) {
+        const taskId = url.split('/').pop() ?? '';
+        taskPolls += 1;
+        const state = options.onTaskPoll ? options.onTaskPoll(taskId, taskPolls) : 'done';
+        return json({
+          ok: true,
+          task: {
+            id: taskId,
+            app: 'wireguard',
+            action: taskId.includes('uninstall') ? 'uninstall' : 'install',
+            state,
+            progress: state === 'done' ? 100 : 50,
+            logs: [state === 'done' ? '完成' : '执行中'],
+            createdAt: NOW,
+            updatedAt: NOW,
+            ...(state === 'done' ? { result: { ok: true } } : {}),
+          },
+        });
+      }
       if (url.endsWith('/apps/wireguard/apply')) {
-        return json({ ok: true, appliedRev: options.rev + 1 });
+        store.appliedRev = store.rev;
+        return json({ ok: true, appliedRev: store.rev });
       }
       if (url.endsWith('/apps/wireguard/cancel_rotation')) {
         return json({
@@ -239,7 +275,7 @@ function mockApi(options: {
         });
       }
       if (url === '/api/v1/nodes/tyo-1/apps/wireguard') {
-        if (options.configExists === false) return json({ app: null });
+        if (options.configExists === false || store.deleted) return json({ error: { code: 'not_found', message: '未找到' } }, 404);
         return json({
           app: configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint),
         });
@@ -312,7 +348,12 @@ function mockApi(options: {
             },
           ],
           adapters: [
-            { name: 'wireguard', version: '1.0.0', api: 1 },
+            {
+              name: 'wireguard',
+              version: '1.2.0',
+              api: 1,
+              ...(options.pkgInstall ? { capabilities: { pkgInstall: true } } : {}),
+            },
             { name: 'port-forward', version: '1.0.0', api: 1 },
           ],
           adaptersError: null,
@@ -360,6 +401,14 @@ async function renderWireGuard(path = '/hubs/tyo-1/wireguard') {
     </QueryClientProvider>,
   );
   return router;
+}
+
+async function openPeerRowMenu(name: string) {
+  const row = (await screen.findAllByText(name))
+    .map((el) => el.closest('tr'))
+    .find((tr): tr is HTMLTableRowElement => tr !== null);
+  if (!row) throw new Error(`missing row for ${name}`);
+  await userEvent.click(within(row).getByRole('button', { name: '更多操作' }));
 }
 
 describe('WireGuard 页', () => {
@@ -418,7 +467,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
 
     expect(await screen.findByText('导出 Peer 配置')).toBeTruthy();
@@ -432,7 +481,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
 
     expect(await screen.findByText(/还没有填公网地址/)).toBeTruthy();
@@ -447,7 +496,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
 
     expect(await screen.findByText('该 Peer 尚未下发到节点')).toBeTruthy();
@@ -469,7 +518,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
 
     expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
@@ -547,7 +596,7 @@ describe('WireGuard 页', () => {
     await screen.findAllByText('pixel-8');
 
     // 行内菜单打开编辑抽屉，轮换入口收进「高级」折叠区（ui-redesign §2.4）
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
 
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
@@ -595,7 +644,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '删除 Peer' }));
 
     const confirmDialog = (await screen.findAllByRole('dialog')).at(-1);
@@ -727,7 +776,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
 
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
@@ -747,7 +796,7 @@ describe('WireGuard 页', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
     const reopened = (await screen.findAllByRole('dialog')).at(-1);
     if (!reopened) throw new Error('missing reopened peer drawer');
@@ -789,7 +838,7 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await userEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0] as HTMLElement);
+    await openPeerRowMenu('pixel-8');
     await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
     expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
 
@@ -800,5 +849,170 @@ describe('WireGuard 页', () => {
 
     await userEvent.click(screen.getByRole('tab', { name: '一键卸载脚本' }));
     expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
+  });
+
+  it('缺 iptables 时显示依赖提示；点击「安装 / 修复运行环境」完成后自动 apply 恢复接口', async () => {
+    let fixed = false;
+    const calls = mockApi({
+      peers: [peerConfig],
+      rev: 2,
+      appliedRev: 1,
+      pkgInstall: true,
+      onTaskPoll: (_id, count) => {
+        if (count >= 2) {
+          fixed = true;
+          return 'done';
+        }
+        return 'running';
+      },
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                appliedRev: 1,
+                status: fixed
+                  ? { installed: true, missingDeps: [], running: true, interface: 'khc0', peers: [], rotations: [] }
+                  : {
+                      installed: false,
+                      missingDeps: ['iptables'],
+                      running: false,
+                      interface: null,
+                      peers: [],
+                      rotations: [],
+                    },
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    await renderWireGuard();
+    expect(await screen.findByText(/节点缺少运行依赖（iptables）/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '安装 / 修复运行环境' }));
+
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '开始安装 / 修复' }));
+
+    await waitFor(
+      () => {
+        expect(calls.some((c) => c.url.endsWith('/apps/wireguard/install'))).toBe(true);
+        expect(calls.some((c) => c.url.endsWith('/apps/wireguard/apply'))).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it('页头更多操作支持 L3 卸载 WireGuard 并勾选彻底清空 D1 配置', async () => {
+    const calls = mockApi({
+      peers: [peerConfig],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+    });
+    await renderWireGuard();
+    await screen.findByRole('heading', { name: '网络' });
+
+    const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
+    if (!pageHeader) throw new Error('missing page header');
+    await userEvent.click(within(pageHeader).getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '卸载节点 WireGuard' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('卸载节点 tyo-1 上的 WireGuard 服务？')).toBeTruthy();
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', {
+        name: /同时清空节点密钥缓存与面板保存的 Peer 配置/,
+      }),
+    );
+    await userEvent.type(within(dialog).getByLabelText(/输入节点名「tyo-1」/), 'tyo-1');
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载' }));
+
+    await waitFor(() => {
+      const uninst = calls.find((c) => c.url.endsWith('/apps/wireguard/uninstall'));
+      expect(uninst).toBeTruthy();
+      expect((uninst?.body as { params?: { purge?: boolean } })?.params?.purge).toBe(true);
+      expect(calls.some((c) => c.url.endsWith('/apps/wireguard') && c.method === 'DELETE')).toBe(true);
+    });
+  });
+
+  it('未安装 WireGuard 且无 Peer 时隐藏空列表、禁用添加 Peer，并过滤添加转发里的 Peer 目标', async () => {
+    mockApi({
+      peers: [peerConfig],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: { installed: false, missingDeps: ['wireguard-tools'], running: false, interface: null, peers: [], rotations: [] },
+              },
+              {
+                name: 'port-forward',
+                version: '1.2.1',
+                status: { installed: true, socatAvailable: true, forwards: [] },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    expect(await screen.findByText('节点上尚未安装 WireGuard')).toBeTruthy();
+
+    const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
+    if (!pageHeader) throw new Error('missing page header');
+    const addPeerBtn = within(pageHeader).getByRole('button', { name: '添加 Peer' }) as HTMLButtonElement;
+    expect(addPeerBtn.disabled).toBe(true);
+    const moreBtn = within(pageHeader).getByRole('button', { name: '更多操作' }) as HTMLButtonElement;
+    expect(moreBtn.disabled).toBe(false);
+
+    // 添加转发目标来源下拉不应列出不可用的 WireGuard Peer
+    await userEvent.click(screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLElement);
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing forward drawer');
+    const targetSelect = within(drawer).getByLabelText(/目标来源/);
+    expect(within(targetSelect).queryByRole('option', { name: /pixel-8/ })).toBeNull();
+  });
+
+  it('未安装 WireGuard 且 0 Peer 时不渲染「还没有 Peer」空表重复引导', async () => {
+    mockApi({
+      peers: [],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: { installed: false, missingDeps: ['wireguard-tools'], running: false, interface: null, peers: [], rotations: [] },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    expect(await screen.findByText('节点上尚未安装 WireGuard')).toBeTruthy();
+    expect(screen.queryByText('还没有 Peer')).toBeNull();
   });
 });

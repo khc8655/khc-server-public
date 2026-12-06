@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
 import type { TaskResponse } from '@khc/contracts';
@@ -161,9 +161,20 @@ export function ForwardsCard({
   const [applyError, setApplyError] = useState<ForwardError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ForwardRule | null>(null);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
-  // socat 缺失时的安装任务回执（与 WireGuard / Caddy 的安装卡同一范式：手动刷新，不轮询）
+  // socat 缺失时的安装任务回执（提交后自动轮询并在完成后解锁添加入口，仍保留手动刷新）
   const [socatTask, setSocatTask] = useState<TaskResponse | null>(null);
   const [socatBusy, setSocatBusy] = useState(false);
+  const handledSocatTasksRef = useRef<Set<string>>(new Set());
+
+  const socatMissing = status?.socatAvailable === false;
+  const forwardBlockedReason =
+    writeDisabledReason ??
+    (adapterMissing
+      ? zh.forwards.adapterMissingDesc
+      : socatMissing
+        ? zh.forwards.socatMissingActionReason
+        : undefined);
+  const hideEmptyForwards = rows.length === 0 && (socatMissing || adapterMissing);
 
   // Peer 抽屉打开时让位（全页唯一抽屉）
   useEffect(() => {
@@ -197,13 +208,63 @@ export function ForwardsCard({
     try {
       const task = await fetchTask(hubId, socatTask.task.id);
       setSocatTask(task);
-      if (task.task.state === 'done') await refreshHubRuntime(queryClient, hubId);
     } catch (error) {
       setPageError(`${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`);
     } finally {
       setSocatBusy(false);
     }
   };
+
+  const activeSocatTaskId = socatTask?.task.id ?? null;
+  const activeSocatTaskState = socatTask?.task.state ?? null;
+
+  useEffect(() => {
+    if (!activeSocatTaskId || (activeSocatTaskState !== 'pending' && activeSocatTaskState !== 'running')) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const next = await fetchTask(hubId, activeSocatTaskId);
+          if (cancelled) return;
+          setSocatTask((prev) =>
+            prev && prev.task.id === activeSocatTaskId ? next : prev,
+          );
+        } catch {
+          // 轮询遇瞬态网络波动时等待下一个周期重试
+        }
+      })();
+    }, 1_500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hubId, activeSocatTaskId, activeSocatTaskState]);
+
+  useEffect(() => {
+    if (!activeSocatTaskId) return;
+    if (activeSocatTaskState !== 'done' && activeSocatTaskState !== 'error') return;
+    if (handledSocatTasksRef.current.has(activeSocatTaskId)) return;
+    handledSocatTasksRef.current.add(activeSocatTaskId);
+
+    if (activeSocatTaskState === 'error') {
+      const msg = socatTask?.task.error?.message ?? zh.forwards.installSocatFailed;
+      setSocatTask(null);
+      setPageError(`${zh.forwards.installSocatFailed}：${msg}`);
+      return;
+    }
+
+    void (async () => {
+      setSocatTask(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
+        queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', PORT_FORWARD_APP] }),
+        refreshHubRuntime(queryClient, hubId),
+      ]);
+      toast.show({ message: zh.forwards.installSocatDoneToast });
+    })();
+  }, [activeSocatTaskId, activeSocatTaskState, hubId, queryClient, socatTask, toast]);
 
   const openCreate = () => {
     onOpen();
@@ -408,14 +469,16 @@ export function ForwardsCard({
       title={zh.wireguard.forwardsCard}
       padded={false}
       action={
-        <Button
-          label={actionLabel(action('forward.create'))}
-          size="sm"
-          icon="plus"
-          disabled={!channels.canApply}
-          disabledReason={zh.channels.controlUnavailableDesc}
-          onClick={openCreate}
-        />
+        hideEmptyForwards ? undefined : (
+          <Button
+            label={actionLabel(action('forward.create'))}
+            size="sm"
+            icon="plus"
+            disabled={!channels.canApply || Boolean(forwardBlockedReason)}
+            disabledReason={forwardBlockedReason ?? zh.channels.controlUnavailableDesc}
+            onClick={openCreate}
+          />
+        )
       }
     >
       {hasNotices ? (
@@ -491,8 +554,8 @@ export function ForwardsCard({
                 <Button
                   label={actionLabel(action('app.apply'))}
                   size="sm"
-                  disabled={nodeOffline || !channels.canApply}
-                  disabledReason={writeDisabledReason ?? zh.channels.controlUnavailableDesc}
+                  disabled={nodeOffline || !channels.canApply || Boolean(forwardBlockedReason)}
+                  disabledReason={forwardBlockedReason ?? zh.channels.controlUnavailableDesc}
                   onClick={() => setApplyConfirm({ kind: 'page' })}
                 />
               }
@@ -529,21 +592,23 @@ export function ForwardsCard({
         </div>
       ) : null}
 
-      <Table
-        rows={configQuery.isLoading ? undefined : rows}
-        columns={columns}
-        rowKey={(row) => row.forward.name}
-        objectLabel={zh.wireguard.forwardsCard}
-        empty={{
-          icon: 'arrow',
-          title: zh.forwards.emptyTitle,
-          description: zh.forwards.emptyHint,
-        }}
-        rowActions={rowActions}
-        rowActionDisabled={rowActionDisabled}
-        onRowAction={handleRowAction}
-        onRowOpen={(row) => openEdit(row.forward)}
-      />
+      {!hideEmptyForwards ? (
+        <Table
+          rows={configQuery.isLoading ? undefined : rows}
+          columns={columns}
+          rowKey={(row) => row.forward.name}
+          objectLabel={zh.wireguard.forwardsCard}
+          empty={{
+            icon: 'arrow',
+            title: zh.forwards.emptyTitle,
+            description: zh.forwards.emptyHint,
+          }}
+          rowActions={rowActions}
+          rowActionDisabled={rowActionDisabled}
+          onRowAction={handleRowAction}
+          onRowOpen={(row) => openEdit(row.forward)}
+        />
+      ) : null}
 
       {form ? (
         <ForwardDrawer

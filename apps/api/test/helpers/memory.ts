@@ -175,10 +175,17 @@ export class MemoryAppConfigRepo implements AppConfigRepo {
     return record;
   }
 
-  async setAppliedRev(nodeId: string, app: string, rev: number): Promise<void> {
+  async setAppliedRev(nodeId: string, app: string, rev: number | null): Promise<void> {
     const key = keyOf(nodeId, app);
     const current = this.configs.get(key);
     if (current) this.configs.set(key, { ...current, appliedRev: rev });
+  }
+
+  async delete(nodeId: string, app: string): Promise<boolean> {
+    const key = keyOf(nodeId, app);
+    const existed = this.configs.delete(key);
+    this.revisions.delete(key);
+    return existed;
   }
 
   async setLastApplyError(
