@@ -22,13 +22,14 @@ import {
   Field,
   InlineError,
   Row,
-  SecretField,
   Segmented,
   Skeleton,
   Stack,
   TextInput,
   Toggle,
+  downloadTextFile,
 } from '../../ui';
+import { AdvancedSection } from '../../patterns';
 import { zh } from '../../i18n/zh';
 import { NodeInstallPanel } from './NodeInstallPanel';
 
@@ -282,14 +283,28 @@ export function AgentCommandDrawer({
         {error ? <InlineError message={`${zh.agent.generateFailed}：${error}`} /> : null}
 
         {command ? (
-          <>
-            {command.token ? (
-              <Field id="agent-install-token" label={zh.agent.tokenLabel}>
-                <SecretField kind="once" text={command.token} />
-              </Field>
-            ) : null}
+          <Stack gap={2}>
             <CodeBlock code={command.command} label={commandLabel(kind)} />
-          </>
+            <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+            <Row gap={2}>
+              <Button
+                label={zh.agent.downloadScript}
+                icon="download"
+                size="sm"
+                onClick={() =>
+                  downloadTextFile(
+                    command.script || command.command,
+                    `khc-agent-${kind}-${hubName}.sh`,
+                  )
+                }
+              />
+            </Row>
+            {command.script ? (
+              <AdvancedSection title={zh.agent.viewFullScript}>
+                <CodeBlock code={command.script} label={commandLabel(kind)} />
+              </AdvancedSection>
+            ) : null}
+          </Stack>
         ) : (
           <Banner tone="neutral" title={zh.agent.emptyCommand} />
         )}

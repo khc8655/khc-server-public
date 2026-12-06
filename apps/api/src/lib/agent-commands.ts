@@ -30,11 +30,13 @@ export interface AgentCommandOptions {
   packageUrl: string;
   /** 64 位 hex（小写；调用方已校验） */
   sha256: string;
+  /** 节点 token（内嵌进服务端一次性引导脚本；不传时纯函数回退 stdin 交互读取） */
+  nodeToken?: string;
   /** Agent 监听地址，默认 0.0.0.0 */
   host?: string;
   /** Agent 监听端口，默认 8880 */
   port?: number;
-  /** P0-1：安装命令可选组件（--with-caddy / --tls / --tls-cn；与 agent/install.sh 参数对齐） */
+  /** P0-1：安装命令可选组件（--with-caddy / --with-wireguard / --with-socat / --tls / --tls-cn） */
   install?: AgentInstallOptions;
   /** 节点 ID，渲染进 unit 的 KHC_NODE_ID */
   nodeId?: string;
@@ -106,6 +108,8 @@ function installExtraFlags(install: AgentInstallOptions | undefined): string[] {
   if (!install) return [];
   const flags: string[] = [];
   if (install.withCaddy) flags.push('--with-caddy');
+  if (install.withWireguard) flags.push('--with-wireguard');
+  if (install.withSocat) flags.push('--with-socat');
   // --tls-cn 只对自签证书生效：install.sh 在非 --tls 分支会明确警告并忽略，这里不再下发。
   if (install.tls) {
     flags.push('--tls');
@@ -248,14 +252,22 @@ function downloadAndVerify(packageUrl: string, sha256: string): string[] {
 }
 
 /** 把 Worker 里的节点 token 写成 Agent 期望的 token 文件（先建目录、0600 落盘）。 */
+function writeEmbeddedToken(mode: AgentCommandMode, token: string): string[] {
+  const dir = mode === 'system' ? SYSTEM_TOKEN_DIR : USER_TOKEN_DIR;
+  const file = mode === 'system' ? SYSTEM_TOKEN_FILE : USER_TOKEN_FILE;
+  const prefix = mode === 'system' ? 'sudo ' : '';
+  return [
+    `${prefix}install -d -m 0750 ${dir}`,
+    `(umask 077 && printf '%s\\n' ${shellQuote(token)} > "$tmp/token" && ${prefix}install -m 0600 "$tmp/token" ${file} && rm -f "$tmp/token")`,
+  ];
+}
+
 function readTokenFromStdin(mode: AgentCommandMode): string[] {
-  // 长期 token 不写进命令文本（避免 shell history/剪贴板）；由 UI 单独展示，粘贴时 read -s 不回显。
   const dir = mode === 'system' ? SYSTEM_TOKEN_DIR : USER_TOKEN_DIR;
   const file = mode === 'system' ? SYSTEM_TOKEN_FILE : USER_TOKEN_FILE;
   const prefix = mode === 'system' ? 'sudo ' : '';
   return [
     `printf '粘贴节点 token（输入不回显）: ' >&2`,
-    // 强制从终端读，避免粘贴的多行命令把下一行当成 token；/dev/tty 不依赖 stdin 来源。
     'IFS= read -rs KHC_TOKEN </dev/tty',
     'printf "\\n" >&2',
     `${prefix}install -d -m 0750 ${dir}`,
@@ -268,9 +280,9 @@ function modeFlags(mode: AgentCommandMode, extra: string[] = []): string {
   return [mode === 'system' ? '--system' : '--user', ...extra].join(' ');
 }
 
-/** 整段包进子 shell：失败只退出子 shell，不关 SSH；trap 在结束即清理。 */
+/** 整段包进 main() 函数：curl ... | bash 管道模式下先完整解析再执行，防止子命令误吞标准输入。 */
 function wrapSubshell(lines: string[]): string {
-  return ['(', ...lines, ')'].join('\n') + '\n';
+  return ['#!/usr/bin/env bash', 'main() {', ...lines, '}', 'main "$@"'].join('\n') + '\n';
 }
 
 /** Tunnel 模式：先注册 cloudflared 服务，再装 Agent（Agent 只监听 127.0.0.1）。 */
@@ -307,11 +319,13 @@ export function buildAgentInstallCommand(options: AgentCommandOptions): string {
     'cd "$tmp"/khc-agent-*',
     // 先校验证书：缺失时立即失败并给出签发命令，不消耗用户粘贴的 token。
     ...(tlsPaths ? tlsPreflightLines(options, tlsPaths.cert, tlsPaths.key) : []),
-    // 环境前置检查（root/python/systemd/端口）：不写系统、不消耗 token。
+    // 环境前置检查（root/python/systemd/端口）：不写系统、不写 token。
     options.mode === 'system'
       ? `sudo ./install.sh ${modeFlag} --host ${host} --port ${port}`
       : `./install.sh ${modeFlag} --host ${host} --port ${port}`,
-    ...readTokenFromStdin(options.mode),
+    ...(options.nodeToken
+      ? writeEmbeddedToken(options.mode, options.nodeToken)
+      : readTokenFromStdin(options.mode)),
     options.mode === 'system'
       ? `sudo ./install.sh ${modeFlags('system', extra)} --host ${host} --port ${port}`
       : `./install.sh ${modeFlags('user', extra)} --host ${host} --port ${port}`,

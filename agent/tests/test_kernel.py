@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from khc import Adapter, CaddySnippet, File, Unit
+from khc.adapters import RunResult
 from khc.kernel import IdempotencyStore
 from khc.util import (
     ApplyFailed,
@@ -651,6 +652,50 @@ class AfterApplyHookTests(unittest.TestCase):
             {"config": {"msg": "x"}, "expectRev": 1, "idempotencyKey": "minimal-1"},
         )
         self.assertEqual(adapter.calls, 1)
+
+    def test_before_apply_runs_only_on_apply_never_on_plan(self) -> None:
+        events: list[str] = []
+
+        class BeforeHookAdapter(DemoAdapter):
+            name = "beforehook"
+            version = "0.1.0"
+            ports = []
+            schema = {"type": "object", "properties": {"msg": {"type": "string", "default": "ok"}}}
+
+            def before_apply(self, ctx, config=None):
+                events.append(f"before:{config.get('msg')}")
+
+            def render(self, ctx, config):
+                events.append("render")
+                return [
+                    File(os.path.join(ctx.paths.app_config_dir(self.name), "demo.conf"), f"msg={config['msg']}\n"),
+                    Unit("demo.service", content=UNIT_CONTENT),
+                ]
+
+        adapter = BeforeHookAdapter()
+        kernel = make_kernel(self.paths, [adapter], runner=self.runner)
+        kernel.handle_action("beforehook", "plan", {"config": {"msg": "one"}})
+        self.assertEqual(events, ["render"])
+        events.clear()
+        self.runner.fail(lambda cmd: cmd[:2] == ["systemctl", "start"], rc=1, stderr="start failed")
+        self.runner.overrides.append(
+            lambda cmd: RunResult(
+                cmd=cmd,
+                rc=0,
+                stdout="line1\n/usr/bin/wg-quick: line 295: iptables: command not found\n",
+            )
+            if cmd[:2] == ["journalctl", "-u"]
+            else None
+        )
+        with self.assertRaises(ApplyFailed) as caught:
+            kernel.handle_action(
+                "beforehook",
+                "apply",
+                {"config": {"msg": "two"}, "expectRev": 1, "idempotencyKey": "b-1"},
+            )
+        self.assertEqual(events, ["before:two", "render"])
+        self.assertIn("iptables: command not found", caught.exception.message)
+        self.assertIn("iptables: command not found", caught.exception.details["cause"]["details"]["journal"])
 
 
 class IdempotencyStoreTests(unittest.TestCase):

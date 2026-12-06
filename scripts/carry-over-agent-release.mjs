@@ -183,6 +183,18 @@ export async function carryOverKhcHostSignatures({
     `${JSON.stringify({ version: 1, signatures: valid }, null, 2)}\n`,
     { encoding: 'utf8' },
   );
+  // 同时 fail-open 取回已签名版本的 `/agent/khc-host-<ver>` 静态脚本，逐一核对 sha256。
+  for (const [ver, env] of Object.entries(valid)) {
+    try {
+      const binRes = await fetchImpl(`${base}/agent/khc-host-${encodeURIComponent(ver)}`);
+      if (!binRes || !binRes.ok) continue;
+      const bytes = Buffer.from(await binRes.arrayBuffer());
+      if (sha256(bytes) !== env.payload.sha256) continue;
+      fs.writeFileSync(path.join(destDir, `khc-host-${ver}`), bytes, { mode: 0o644 });
+    } catch {
+      // 忽略单个历史脚本缺失或网络异常，回退由运行期生成或内联注入
+    }
+  }
   return { ok: true, count, reason: `已取回 ${count} 个 khc-host 历史签名` };
 }
 

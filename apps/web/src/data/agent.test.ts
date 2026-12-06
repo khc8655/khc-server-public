@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentCommandError,
   compareSemver,
+  createBootstrapCommand,
   fetchAgentReleases,
   generateAgentCommand,
   hasNewerAgentRelease,
   latestNewerAgentRelease,
   rollbackTarget,
+  rotateNodeToken,
   validatePackageUrl,
   validateRunMode,
   validateSha256,
@@ -182,5 +184,40 @@ describe('Agent 版本比较与升级发现', () => {
     expect(hasNewerAgentRelease([rel065, rel060], '0.7.0')).toBe(false);
     expect(hasNewerAgentRelease([rel065], null)).toBe(false);
     expect(hasNewerAgentRelease([], '0.6.0')).toBe(false);
+  });
+});
+
+describe('引导票据与令牌轮换 API', () => {
+  it('createBootstrapCommand 校验入参并解析一行引导响应', async () => {
+    const fetchMock = vi.fn(async () =>
+      json({
+        url: 'https://panel.example.com/api/v1/bootstrap/bt_test_1234567890abcdef',
+        command:
+          "curl -fsSL 'https://panel.example.com/api/v1/bootstrap/bt_test_1234567890abcdef' | sudo bash",
+        expiresAt: 2_000_000_000,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await createBootstrapCommand({
+      script: '#!/usr/bin/env bash\necho ok\n',
+      kind: 'wg-peer',
+      nodeId: 'nd_1',
+      sudo: true,
+    });
+    expect(res.command).toMatch(/^curl -fsSL 'https:\/\/panel\.example\.com\/api\/v1\/bootstrap\/bt_/);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/bootstrap',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('rotateNodeToken 请求 rotate-token 端点并校验 { ok: true }', async () => {
+    const fetchMock = vi.fn(async () => json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await rotateNodeToken('hub-1');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/nodes/hub-1/agent/rotate-token',
+      expect.objectContaining({ method: 'POST' }),
+    );
   });
 });

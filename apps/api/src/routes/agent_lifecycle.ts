@@ -19,6 +19,7 @@ import {
   agentUpgradeRequestSchema,
   agentUpgradeResponseSchema,
   nodeBootstrapTlsResponseSchema,
+  okResponseSchema,
 } from '@khc/contracts';
 import type { AppBindings, AppDeps } from '../types';
 import { requireAuth } from '../middleware/auth';
@@ -28,6 +29,11 @@ import {
   buildAgentUninstallCommand,
   buildAgentUpgradeCommand,
 } from '../lib/agent-commands';
+import {
+  bootstrapRepoFor,
+  issueBootstrapCommand,
+  resolvePublicPanelOrigin,
+} from '../lib/bootstrap';
 import { HubUnreachableError, verifyAgentRequestSignature } from '../lib/node-client';
 import { allowRequest } from '../lib/rate-limit';
 import {
@@ -35,10 +41,10 @@ import {
   loadAgentReleaseManifest,
   loadAgentReleases,
 } from '../lib/agent-releases';
-import { AppError, notFound, unauthorized } from '../lib/errors';
-import { decryptSecret } from '../lib/crypto';
+import { AppError, misconfigured, notFound, unauthorized } from '../lib/errors';
+import { decryptSecret, encryptSecret, newNodeToken } from '../lib/crypto';
 import { throwAgentError } from './nodes';
-import { nodeToken, requireNode } from './helpers';
+import { forgetNode, nodeToken, requireNode } from './helpers';
 import type { StoredNode } from '../domain/repos';
 import type { Env } from '../types';
 
@@ -54,61 +60,26 @@ function packageHost(packageUrl: string): string {
   }
 }
 
-function isWorkersDevHostname(hostname: string): boolean {
-  return hostname.toLowerCase().endsWith('.workers.dev');
-}
-
-function parseLiveOrigins(raw: string | undefined): URL[] {
-  const urls: URL[] = [];
-  for (const part of (raw ?? '').split(',')) {
-    const value = part.trim();
-    if (!value) continue;
-    try {
-      const url = new URL(value);
-      if (url.protocol === 'http:' || url.protocol === 'https:') {
-        urls.push(url);
-      }
-    } catch {
-      // 忽略非法配置项
-    }
+async function resolveCommandRelease(
+  env: Env,
+  origin: string,
+  requestedUrl?: string,
+  requestedSha256?: string,
+): Promise<{ packageUrl: string; sha256: string }> {
+  if (requestedUrl && requestedSha256) {
+    await assertAgentReleaseAllowed(env, requestedUrl, requestedSha256, { origin });
+    return { packageUrl: requestedUrl, sha256: requestedSha256 };
   }
-  return urls;
-}
-
-/**
- * 解析对外可达的面板 origin（供目标 VM 执行安装命令反连控制面拉取证书）：
- * 第三方边缘回源会把请求 URL 的 Host 改写成 *.workers.dev（国内 VM 常无法直连），
- * 因此优先取非 *.workers.dev 的可信 Origin 或 LIVE_ORIGINS 公开入口，再回退请求 URL。
- */
-function resolvePublicPanelOrigin(
-  reqUrl: string,
-  originHeader: string | undefined,
-  liveOriginsRaw: string | undefined,
-): string {
-  const requestUrl = new URL(reqUrl);
-  const liveOrigins = parseLiveOrigins(liveOriginsRaw);
-  const allowedSet = new Set(liveOrigins.map((url) => url.origin.toLowerCase()));
-
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      const allowed = parsed.host === requestUrl.host || allowedSet.has(parsed.origin.toLowerCase());
-      if (
-        allowed &&
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        !isWorkersDevHostname(parsed.hostname)
-      ) {
-        return parsed.origin;
-      }
-    } catch {
-      // 忽略非法 Origin 头
-    }
+  const releases = await loadAgentReleases(env, origin);
+  const latest = releases?.[0];
+  if (!latest) {
+    throw new AppError(
+      503,
+      'release_unavailable',
+      '未配置已签名的 Agent 发布清单，无法生成命令',
+    );
   }
-
-  const primaryPublic = liveOrigins.find((url) => !isWorkersDevHostname(url.hostname));
-  if (primaryPublic) return primaryPublic.origin;
-
-  return requestUrl.origin;
+  return { packageUrl: latest.url, sha256: latest.sha256 };
 }
 
 function unreachableMessage(error: unknown): string {
@@ -282,16 +253,37 @@ export function agentLifecycleRoutes(deps: AppDeps): Hono<AppBindings> {
     return c.json({ releases });
   });
 
-  /** 安装命令：下载 -> 校验 -> 写 token -> install.sh（system/user 两种写法）。 */
+  /** 安装命令：自动带齐 D1 已配应用所需的系统包 + 内嵌 token，返回短期引导一行命令。 */
   router.post('/nodes/:id/agent/install-command', async (c) => {
     const node = await requireNode(deps, c.req.param('id'));
-    // 先拿 token：MASTER_ENC_KEY 缺失时统一 503（三个接口一致）。
     const token = await nodeToken(c.env, node);
     const body = await parseJsonBody(c, agentCommandRequestSchema);
-    await assertAgentReleaseAllowed(c.env, body.packageUrl, body.sha256, {
-      origin: new URL(c.req.url).origin,
-    });
-    const target = await commandTarget(deps, c.env, node);
+    const reqOrigin = new URL(c.req.url).origin;
+    const { packageUrl, sha256 } = await resolveCommandRelease(
+      c.env,
+      reqOrigin,
+      body.packageUrl,
+      body.sha256,
+    );
+    const [target, configs] = await Promise.all([
+      commandTarget(deps, c.env, node),
+      deps.apps.listByNode(node.id),
+    ]);
+    const hasCaddySite = configs.some((cfg) => cfg.app === 'caddy-site');
+    const wgConfig = configs.find((cfg) => cfg.app === 'wireguard')?.config;
+    const hasWireGuard = wgConfig ? wgConfig.enabled !== false : false;
+    const pfConfig = configs.find((cfg) => cfg.app === 'port-forward')?.config;
+    const hasPortForward = Array.isArray(pfConfig?.forwards)
+      ? pfConfig.forwards.length > 0
+      : Boolean(pfConfig);
+
+    const installOptions = {
+      ...body.installOptions,
+      withCaddy: body.installOptions?.withCaddy ?? (body.mode === 'system' && hasCaddySite),
+      withWireguard: body.installOptions?.withWireguard ?? (body.mode === 'system' && hasWireGuard),
+      withSocat: body.installOptions?.withSocat ?? (body.mode === 'system' && hasPortForward),
+    };
+
     const origin = resolvePublicPanelOrigin(
       c.req.url,
       c.req.header('origin'),
@@ -301,121 +293,165 @@ export function agentLifecycleRoutes(deps: AppDeps): Hono<AppBindings> {
       node.accessMode === 'domain' && node.tlsCertId
         ? `${origin}/api/v1/nodes/${encodeURIComponent(node.id)}/bootstrap/tls`
         : undefined;
-    const command = buildAgentInstallCommand({
+    const script = buildAgentInstallCommand({
       mode: body.mode,
-      packageUrl: body.packageUrl,
-      sha256: body.sha256,
+      packageUrl,
+      sha256,
+      nodeToken: token,
       host: target.host,
       port: target.port,
-      install: body.installOptions,
+      install: installOptions,
       endpointScheme: target.scheme,
       endpointHost: target.hostName,
       tunnelToken: target.tunnelToken,
       tlsBootstrapUrl,
       nodeId: node.id,
     });
-    await deps.audit.log({
-      actor: c.get('user').name,
+    const issued = await issueBootstrapCommand({
+      repo: bootstrapRepoFor(deps),
+      reqUrl: c.req.url,
+      originHeader: c.req.header('origin'),
+      liveOriginsRaw: c.env.LIVE_ORIGINS,
+      kind: 'agent-install',
       nodeId: node.id,
-      action: 'agent.command',
-      detail: { type: 'install', mode: body.mode },
-    });
-    return c.json(
-      agentCommandResponseSchema.parse({
-        command,
-        mode: body.mode,
-        packageUrl: body.packageUrl,
-        sha256: body.sha256,
-        token,
-      }),
-      200,
-      NO_STORE,
-    );
-  });
-
-  /** 升级命令：install.sh --no-start 后重启服务（systemd system/user）。 */
-  router.post('/nodes/:id/agent/upgrade-command', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
-    const body = await parseJsonBody(c, agentCommandRequestSchema);
-    await assertAgentReleaseAllowed(c.env, body.packageUrl, body.sha256, {
-      origin: new URL(c.req.url).origin,
-    });
-    const target = await commandTarget(deps, c.env, node);
-    const command = buildAgentUpgradeCommand({
-      mode: body.mode,
-      packageUrl: body.packageUrl,
-      sha256: body.sha256,
-      host: target.host,
-      port: target.port,
-      endpointScheme: target.scheme,
-      nodeId: node.id,
+      script,
+      sudo: body.mode === 'system',
     });
     await deps.audit.log({
       actor: c.get('user').name,
       nodeId: node.id,
       action: 'agent.command',
-      detail: { type: 'upgrade', mode: body.mode },
+      detail: { type: 'install', mode: body.mode, ticketId: issued.id },
     });
     return c.json(
       agentCommandResponseSchema.parse({
-        command,
+        command: issued.command,
+        script: issued.script,
+        expiresAt: issued.expiresAt,
         mode: body.mode,
-        packageUrl: body.packageUrl,
-        sha256: body.sha256,
-      }),
-      200,
-      NO_STORE,
-    );
-  });
-
-  /** 卸载命令：下载 -> 校验 -> uninstall.sh [--purge]；命令里不含 token。
-   *  调用方无需知道包地址/sha256：未显式传入时由 Worker 用已签名的最新发布包注入。 */
-  router.post('/nodes/:id/agent/uninstall-command', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
-    const body = await parseJsonBody(c, agentUninstallCommandRequestSchema);
-    let packageUrl = body.packageUrl;
-    let sha256 = body.sha256;
-    if (!packageUrl || !sha256) {
-      const releases = await loadAgentReleases(c.env, new URL(c.req.url).origin);
-      const latest = releases?.[0];
-      if (!latest) {
-        throw new AppError(
-          503,
-          'release_unavailable',
-          '未配置已签名的 Agent 发布清单，无法生成卸载命令',
-        );
-      }
-      packageUrl = latest.url;
-      sha256 = latest.sha256;
-    } else {
-      await assertAgentReleaseAllowed(c.env, packageUrl, sha256, {
-        origin: new URL(c.req.url).origin,
-      });
-    }
-    const command = buildAgentUninstallCommand({
-      mode: body.mode,
-      packageUrl,
-      sha256,
-      purge: body.purge,
-    });
-    await deps.audit.log({
-      actor: c.get('user').name,
-      nodeId: node.id,
-      action: 'agent.command',
-      detail: { type: 'uninstall', mode: body.mode, purge: body.purge },
-    });
-    return c.json(
-      agentCommandResponseSchema.parse({
-        command,
-        mode: body.mode,
-        // 必须用注入后的局部变量：调用方不传包信息时由 Worker 从签名清单补齐，
-        // 回显 body.packageUrl/sha256（undefined）会触发契约校验失败 → 500。
         packageUrl,
         sha256,
       }),
       200,
       NO_STORE,
     );
+  });
+
+  /** 升级命令：install.sh --no-start 后重启服务（systemd system/user），返回一行引导命令。 */
+  router.post('/nodes/:id/agent/upgrade-command', async (c) => {
+    const node = await requireNode(deps, c.req.param('id'));
+    const body = await parseJsonBody(c, agentCommandRequestSchema);
+    const { packageUrl, sha256 } = await resolveCommandRelease(
+      c.env,
+      new URL(c.req.url).origin,
+      body.packageUrl,
+      body.sha256,
+    );
+    const target = await commandTarget(deps, c.env, node);
+    const script = buildAgentUpgradeCommand({
+      mode: body.mode,
+      packageUrl,
+      sha256,
+      host: target.host,
+      port: target.port,
+      endpointScheme: target.scheme,
+      nodeId: node.id,
+    });
+    const issued = await issueBootstrapCommand({
+      repo: bootstrapRepoFor(deps),
+      reqUrl: c.req.url,
+      originHeader: c.req.header('origin'),
+      liveOriginsRaw: c.env.LIVE_ORIGINS,
+      kind: 'agent-upgrade',
+      nodeId: node.id,
+      script,
+      sudo: body.mode === 'system',
+    });
+    await deps.audit.log({
+      actor: c.get('user').name,
+      nodeId: node.id,
+      action: 'agent.command',
+      detail: { type: 'upgrade', mode: body.mode, ticketId: issued.id },
+    });
+    return c.json(
+      agentCommandResponseSchema.parse({
+        command: issued.command,
+        script: issued.script,
+        expiresAt: issued.expiresAt,
+        mode: body.mode,
+        packageUrl,
+        sha256,
+      }),
+      200,
+      NO_STORE,
+    );
+  });
+
+  /** 卸载命令：下载 -> 校验 -> uninstall.sh [--purge]；命令里不含 token。 */
+  router.post('/nodes/:id/agent/uninstall-command', async (c) => {
+    const node = await requireNode(deps, c.req.param('id'));
+    const body = await parseJsonBody(c, agentUninstallCommandRequestSchema);
+    const { packageUrl, sha256 } = await resolveCommandRelease(
+      c.env,
+      new URL(c.req.url).origin,
+      body.packageUrl,
+      body.sha256,
+    );
+    const script = buildAgentUninstallCommand({
+      mode: body.mode,
+      packageUrl,
+      sha256,
+      purge: body.purge,
+    });
+    const issued = await issueBootstrapCommand({
+      repo: bootstrapRepoFor(deps),
+      reqUrl: c.req.url,
+      originHeader: c.req.header('origin'),
+      liveOriginsRaw: c.env.LIVE_ORIGINS,
+      kind: 'agent-uninstall',
+      nodeId: node.id,
+      script,
+      sudo: body.mode === 'system',
+    });
+    await deps.audit.log({
+      actor: c.get('user').name,
+      nodeId: node.id,
+      action: 'agent.command',
+      detail: { type: 'uninstall', mode: body.mode, purge: body.purge, ticketId: issued.id },
+    });
+    return c.json(
+      agentCommandResponseSchema.parse({
+        command: issued.command,
+        script: issued.script,
+        expiresAt: issued.expiresAt,
+        mode: body.mode,
+        packageUrl,
+        sha256,
+      }),
+      200,
+      NO_STORE,
+    );
+  });
+
+  /** 重置节点 token：轮换加密存储密钥并吊销旧安装引导链接（零明文下发）。 */
+  router.post('/nodes/:id/agent/rotate-token', async (c) => {
+    if (!c.env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
+    const node = await requireNode(deps, c.req.param('id'));
+    const nextToken = newNodeToken();
+    const tokenEnc = await encryptSecret(c.env.MASTER_ENC_KEY, nextToken, {
+      keyId: c.env.MASTER_ENC_KEY_ID,
+      aad: 'nodes.token_enc',
+    });
+    await deps.nodes.update(node.id, { tokenEnc });
+    forgetNode(deps, node.id);
+    const revokedTickets = await bootstrapRepoFor(deps).revokeByNode(node.id, ['agent-install']);
+    await deps.audit.log({
+      actor: c.get('user').name,
+      nodeId: node.id,
+      action: 'node.rotate_token',
+      detail: { rotated: true, revokedTickets },
+    });
+    return c.json(okResponseSchema.parse({ ok: true }), 200, NO_STORE);
   });
 
   /**

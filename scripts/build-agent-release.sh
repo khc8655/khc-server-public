@@ -112,9 +112,13 @@ PY
   node "$SCRIPT_DIR/scripts/sign-khc-host.mjs" \
     --key "$SIGN_KEY_FILE" \
     "${HOST_PREV_ARGS[@]+"${HOST_PREV_ARGS[@]}"}" \
+    --script-dir "$DEST_DIR" \
     --out "$HOST_SIGS"
   rm -f "$HOST_PREV"
   stage_if_tracked "$HOST_SIGS"
+  for host_bin in "$DEST_DIR"/khc-host-[0-9]*; do
+    [ -f "$host_bin" ] && stage_if_tracked "$host_bin"
+  done
 
   echo "==> 签名清单 ${MANIFEST}、内置应用签名 ${APP_SIGS} 与 Peer 脚本签名 ${HOST_SIGS} 已生成（随 assets 部署生效）"
   echo "==> 清单内公钥须与 AGENT_RELEASE_PUBKEY secret 一致（换钥时同步）"

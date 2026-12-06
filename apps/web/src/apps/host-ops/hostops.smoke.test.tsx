@@ -184,6 +184,9 @@ let peerSnapshotVersion = '1.4.0';
 let peerExpectedVersion = '1.4.0';
 let peerSnapshotOldError = false;
 let peerUpgradeErrorCode: string | null = null;
+let peerSnapshotHostKeyChanged = false;
+let peerBootstrapEnabled = false;
+let peerWgScriptError: { code: string; message: string } | null = null;
 /** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
 let hubOffline = false;
 
@@ -264,6 +267,9 @@ function mockApi() {
   peerExpectedVersion = '1.4.0';
   peerSnapshotOldError = false;
   peerUpgradeErrorCode = null;
+  peerSnapshotHostKeyChanged = false;
+  peerBootstrapEnabled = false;
+  peerWgScriptError = null;
   hubOffline = false;
   tuneSwapState = {
     active: false,
@@ -377,11 +383,48 @@ function mockApi() {
       if (url.endsWith('/apps/host-ops/plan') || url.endsWith('/apps/host-ops/apply')) {
         return json({ ok: true, rev: 1, appliedRev: 1 });
       }
+      if (url.startsWith(`/agent/khc-host-${peerExpectedVersion}`)) {
+        return peerBootstrapEnabled
+          ? new Response(null, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+          : json({ error: { code: 'not_found' } }, 404);
+      }
+      if (url === '/api/v1/bootstrap') {
+        if (!peerBootstrapEnabled) return json({ error: { code: 'not_found' } }, 404);
+        return json({
+          url: 'https://panel.example.com/api/v1/bootstrap/bt_peer_1234567890abcd',
+          command:
+            "curl -fsSL 'https://panel.example.com/api/v1/bootstrap/bt_peer_1234567890abcd' | sudo bash",
+          expiresAt: NOW + 7200,
+        });
+      }
+      if (url.endsWith('/apps/wireguard/peer_install_script')) {
+        if (peerWgScriptError) {
+          return json({
+            ok: false,
+            error: peerWgScriptError,
+          });
+        }
+        return json({
+          ok: true,
+          peer: 'peer-1',
+          result: {
+            cards: [
+              {
+                title: '安装脚本',
+                value: '#!/usr/bin/env bash\n# wg-peer-install\necho wg-ok\n',
+                copy: true,
+              },
+            ],
+          },
+        });
+      }
       if (url.endsWith('/apps/host-ops/onboard')) {
         return json({
           ok: true,
           installCommand: 'curl -fsSL https://hub.example/onboard.sh | sudo sh',
+          installScript: '#!/usr/bin/env bash\necho host-ops-onboarded\n',
           uninstallCommand: 'curl -fsSL https://hub.example/uninstall.sh | sudo sh',
+          uninstallScript: '#!/usr/bin/env bash\necho host-ops-uninstalled\n',
           publicKey: 'ssh-ed25519 HUBKEY',
           fingerprint: 'SHA256:hubkey',
           hubWgIp: '10.8.0.1',
@@ -573,6 +616,15 @@ function mockApi() {
           });
         }
         if (verb === 'snapshot') {
+          if (peerSnapshotHostKeyChanged) {
+            return json({
+              ok: false,
+              error: {
+                code: 'E_HOSTKEY_CHANGED',
+                message: '主机 SSH 指纹已变更',
+              },
+            });
+          }
           if (peerSnapshotOldError) {
             return json({
               ok: false,
@@ -1353,7 +1405,7 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
     expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: '生成接入命令' }));
+    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
     expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
     expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
     expect(requests.some((item) => item.url.endsWith('/apps/host-ops/hub_pubkey'))).toBe(false);
@@ -1586,6 +1638,71 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     ).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '手动命令' }));
     expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
+  });
+
+  it('一行接入命令闭环：可同时打包 WireGuard 安装与 khc-host 接入脚本并支持 E_HOSTKEY_CHANGED 重新接入', async () => {
+    peerBootstrapEnabled = true;
+    onboardPeer();
+    peerSnapshotHostKeyChanged = true;
+    await openPeerOps();
+
+    // 1) E_HOSTKEY_CHANGED 报错横幅直接提供「重新接入」出口
+    const reOnboardBtn = await screen.findByRole('button', { name: '重新接入' });
+    await userEvent.click(reOnboardBtn);
+
+    expect(await screen.findByText('重新接入主机运维')).toBeTruthy();
+    const wgCheckbox = screen.getByRole('checkbox', {
+      name: /同时安装 \/ 恢复该 Peer 的 WireGuard 组网配置/,
+    }) as HTMLInputElement;
+    expect(wgCheckbox.checked).toBe(true);
+
+    // 2) 生成命令携带静态 scriptUrl/Sha256 + 组合 WG 安装脚本经 /api/v1/bootstrap 输出一行 curl
+    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
+    expect(await screen.findByText(/bootstrap\/bt_peer_/)).toBeTruthy();
+    const onboardReq = requests.find((r) => r.url.endsWith('/apps/host-ops/onboard'));
+    expect(JSON.parse(String(onboardReq?.init?.body)).params).toMatchObject({
+      scriptUrl: expect.stringMatching(/\/agent\/khc-host-1\.4\.0$/),
+      scriptSha256: 'a'.repeat(64),
+    });
+    const bootReq = requests.find((r) => r.url === '/api/v1/bootstrap');
+    const bootPayload = JSON.parse(String(bootReq?.init?.body)) as { script: string };
+    expect(bootPayload.script).toContain('# wg-peer-install');
+    expect(bootPayload.script).toContain('echo host-ops-onboarded');
+
+    // 展开完整脚本确认可下载/查看
+    await userEvent.click(screen.getByRole('button', { name: '查看完整脚本内容' }));
+    expect(await screen.findByText(/echo host-ops-onboarded/)).toBeTruthy();
+
+    // 3) 探测并更新指纹 -> 退出重新接入模式并恢复状态栏
+    peerSnapshotHostKeyChanged = false;
+    await userEvent.click(screen.getByRole('button', { name: '检查连接并更新指纹' }));
+    expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '确认指纹' }));
+    await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
+  });
+
+  it('勾选同时安装 WireGuard 但节点未 apply 时直接提示先「立即生效」，不误报请求参数不合法', async () => {
+    peerBootstrapEnabled = true;
+    peerWgScriptError = {
+      code: 'not_applied',
+      message: 'WireGuard 尚未 apply，无法生成安装脚本',
+    };
+    await openPeerOps();
+
+    const wgCheckbox = (await screen.findByRole('checkbox', {
+      name: /同时安装 \/ 恢复该 Peer 的 WireGuard 组网配置/,
+    })) as HTMLInputElement;
+    if (!wgCheckbox.checked) {
+      await userEvent.click(wgCheckbox);
+    }
+    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
+
+    expect(
+      await screen.findByText(
+        '当前 Peer 的 WireGuard 配置尚未下发到节点，请先关闭抽屉并点击「立即生效」后再生成组网接入命令。',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('请求参数不合法。')).toBeNull();
   });
 });
 

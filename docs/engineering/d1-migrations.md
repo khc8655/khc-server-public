@@ -1,6 +1,6 @@
 # D1 迁移 runbook
 
-> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：`docs/engineering/adr/ADR-0024-ssh-keypair-and-access-policy.md`
+> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：`docs/engineering/adr/ADR-0025-bootstrap-script-tickets.md`
 > 范围：`migrations/` 到任意环境的执行顺序、命令与核对
 
 ## 原则
@@ -9,7 +9,7 @@
 - 生产与"staging"是同一个 D1（`<d1-name>`，见 ADR-0008）——**对 remote 执行迁移就是直接改生产库**，由 CI `deploy` job 自动记录 Time Travel 书签后再执行迁移。
 - 全量迁移使用 `wrangler d1 migrations apply DB`（读取 `wrangler.toml` 的 `migrations_dir = "migrations"`）；存量环境先由 `scripts/d1-baseline.mjs` 校验 0001–0013 并登记 `d1_migrations`（已有则跳过）。
 
-## 迁移清单（0001–0018，0001–0013 为存量基线）
+## 迁移清单（0001–0019，0001–0013 为存量基线）
 
 | # | 文件 | 内容 | 备注 |
 |---|---|---|---|
@@ -31,6 +31,7 @@
 | 0016 | `0016_node_tls_cert.sql` | `nodes` 加 `tls_cert_id` 列（TEXT） | 控制通道绑定的面板证书 ID（由 CI 部署 job 自动应用） |
 | 0017 | `0017_node_location.sql` | `nodes` 加 `location` 列（TEXT） | 主机位置（由 CI 部署 job 自动应用） |
 | 0018 | `0018_ssh_key_private.sql` | `ssh_keys` 加 `private_key_enc` 列（TEXT） | AES-256-GCM 加密托管 SSH 私钥（仅存公钥时为 NULL，ADR-0024） |
+| 0019 | `0019_bootstrap_tickets.sql` | 新增 `bootstrap_tickets` 与 `bootstrap_ticket_parts` 表 | 短期引导脚本票据与超长脚本密文分片存储（ADR-0025） |
 
 ## 执行命令
 

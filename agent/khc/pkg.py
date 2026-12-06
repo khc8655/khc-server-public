@@ -27,7 +27,7 @@ if TYPE_CHECKING:  # pragma: no cover - 只用于类型
     from .adapters import Ctx, RunResult
 
 #: 白名单固定，不接受调用方扩展。
-ALLOWED_PACKAGES = ("caddy", "wireguard-tools", "socat", "nftables")
+ALLOWED_PACKAGES = ("caddy", "wireguard-tools", "socat", "nftables", "iptables")
 
 #: 包 -> 用于确认安装成功的二进制（任一存在即视为装好）。
 PACKAGE_BINARIES: dict[str, tuple[str, ...]] = {
@@ -35,6 +35,7 @@ PACKAGE_BINARIES: dict[str, tuple[str, ...]] = {
     "wireguard-tools": ("wg", "wg-quick"),
     "socat": ("socat",),
     "nftables": ("nft",),
+    "iptables": ("iptables",),
 }
 
 #: 探测/安装超时（秒）。

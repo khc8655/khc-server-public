@@ -61,7 +61,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -101,6 +101,10 @@ PEER_ID_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,64}$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253})$")
 HUB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{0,64}$")
+_SCRIPT_URL_RE = re.compile(
+    r"^(?:https://[A-Za-z0-9.-]+(?::\d{1,5})?|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?)/[A-Za-z0-9._~:/?=&%+-]+$"
+)
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 UNINSTALL_SNIPPETS = (
     "/usr/local/sbin/khc-host",
@@ -1022,9 +1026,45 @@ class HostOps(Adapter):
         return "E_SSH_TIMEOUT"
 
     # ------------------------------------------------------------------
-    # 动作：onboard（生成内联脚本的一键命令）
+    # 动作：onboard（生成接入脚本与兼容内联命令）
     # ------------------------------------------------------------------
-    def _install_command(self, *, hub_wg_ip: str, hub_id: str, user: str, public_key: str, script: str) -> str:
+    @staticmethod
+    def _normalize_script_source(
+        params: Mapping[str, Any],
+        script: str,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """校验可选静态脚本下载地址（必须 https 或本地环回 http，且 sha256 与构建结果一致）。"""
+
+        raw_url = params.get("scriptUrl")
+        raw_sha = params.get("scriptSha256")
+        if (raw_url is None or raw_url == "") and (raw_sha is None or raw_sha == ""):
+            return None, None
+        if not isinstance(raw_url, str) or not isinstance(raw_sha, str):
+            raise ValidationFailed("scriptUrl 与 scriptSha256 必须同时提供")
+        url = raw_url.strip()
+        sha = raw_sha.strip().lower()
+        if not url or not sha:
+            raise ValidationFailed("scriptUrl 与 scriptSha256 必须同时提供")
+        if len(url) > 2048 or not _SCRIPT_URL_RE.match(url):
+            raise ValidationFailed("scriptUrl 必须是合法的 https（或本地环回 http）脚本地址")
+        if not _SHA256_HEX_RE.match(sha):
+            raise ValidationFailed("scriptSha256 必须是 64 位十六进制")
+        expected_sha = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        if sha != expected_sha:
+            raise ValidationFailed("scriptSha256 与当前 khc-host 脚本校验和不一致")
+        return url, sha
+
+    def _build_install_steps(
+        self,
+        *,
+        hub_wg_ip: str,
+        hub_id: str,
+        user: str,
+        public_key: str,
+        script: str,
+        script_url: Optional[str] = None,
+        script_sha256: Optional[str] = None,
+    ) -> list[str]:
         module = _khc_host_module()
         config_payload = {
             "hubWgIp": hub_wg_ip,
@@ -1033,17 +1073,33 @@ class HostOps(Adapter):
             "hubKeyFingerprint": module.fingerprint(public_key),
             "scriptVersion": module.SCRIPT_VERSION,
         }
-        comment = f"{MANAGED_KEY_PREFIX}-{hub_id}" if hub_id else MANAGED_KEY_PREFIX
         # 公钥自带 comment（ssh-keygen -C），直接使用，避免出现 "khc-hub khc-hub" 重复。
         authorized = (
             f'restrict,command="sudo -n /usr/local/sbin/khc-host --peer",from="{hub_wg_ip}" '
             f"{public_key.strip()}"
         )
         digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        if script_url and script_sha256:
+            script_delivery_steps = [
+                'tmp_script="$(mktemp)"',
+                f'if ! curl -fsSL "{script_url}" -o "$tmp_script" || ! printf "%s  %s\\n" "{script_sha256}" "$tmp_script" | sha256sum -c -; then',
+                '  rm -f "$tmp_script"',
+                "  exit 1",
+                "fi",
+                'install -m 0755 "$tmp_script" /usr/local/sbin/khc-host',
+                'rm -f "$tmp_script"',
+            ]
+        else:
+            script_delivery_steps = [
+                'base64 -d <<"KHC_SCRIPT" | gzip -dc > /usr/local/sbin/khc-host',
+                self._wrap_b64_gz(script),
+                "KHC_SCRIPT",
+                "chmod 0755 /usr/local/sbin/khc-host",
+            ]
         # 缺陷 2 修复（批次 S）：改 shell 前记录原值（user:shell，已存在记录不覆盖=幂等）。
         # 新建用户写 __created__ 标记：卸载时既有用户只删 key/sudoers/恢复 shell 不删用户，
         # __created__ 用户才 userdel -r。文件在卸载时一并清理。
-        steps = [
+        return [
             "set -eu",
             "umask 077",
             # khc-host 是 Python 脚本；缺 python3 时命令会“装完但永远跑不起来”，
@@ -1062,10 +1118,7 @@ class HostOps(Adapter):
             "fi",
             f'usermod -s /bin/sh {user} >/dev/null 2>&1 || true',
             "install -d -m 0755 /usr/local/sbin",
-            'base64 -d <<"KHC_SCRIPT" | gzip -dc > /usr/local/sbin/khc-host',
-            self._wrap_b64_gz(script),
-            "KHC_SCRIPT",
-            "chmod 0755 /usr/local/sbin/khc-host",
+            *script_delivery_steps,
             'base64 -d > /etc/khc-host/config.json <<"KHC_CONFIG"',
             self._wrap_b64(json.dumps(config_payload, ensure_ascii=False, sort_keys=True) + "\n"),
             "KHC_CONFIG",
@@ -1083,9 +1136,30 @@ class HostOps(Adapter):
             "systemctl daemon-reload >/dev/null 2>&1 || true",
             f'echo "khc-host {module.SCRIPT_VERSION} onboarded (sha256 {digest[:12]})"',
         ]
+
+    def _install_command(
+        self,
+        *,
+        hub_wg_ip: str,
+        hub_id: str,
+        user: str,
+        public_key: str,
+        script: str,
+        script_url: Optional[str] = None,
+        script_sha256: Optional[str] = None,
+    ) -> str:
+        steps = self._build_install_steps(
+            hub_wg_ip=hub_wg_ip,
+            hub_id=hub_id,
+            user=user,
+            public_key=public_key,
+            script=script,
+            script_url=script_url,
+            script_sha256=script_sha256,
+        )
         return "sudo bash -c '" + "\n".join(steps) + "'"
 
-    def _uninstall_command(self, *, hub_id: str, user: str) -> str:
+    def _build_uninstall_steps(self, *, hub_id: str, user: str) -> list[str]:
         marker = f"{MANAGED_KEY_PREFIX}-{hub_id}" if hub_id else MANAGED_KEY_PREFIX
         # 缺陷 2 修复（批次 S）：按 original-shell 记录分支——
         #   有真实 shell 记录 = onboard 前就存在的既有用户：恢复原 shell，绝不 userdel；
@@ -1113,7 +1187,10 @@ class HostOps(Adapter):
                 f'echo "khc-host removed (peer was {marker})"',
             ]
         )
-        return "sudo bash -c '" + "\n".join(steps) + "'"
+        return steps
+
+    def _uninstall_command(self, *, hub_id: str, user: str) -> str:
+        return "sudo bash -c '" + "\n".join(self._build_uninstall_steps(hub_id=hub_id, user=user)) + "'"
 
     @staticmethod
     def _wrap_b64(payload: str) -> str:
@@ -1169,15 +1246,26 @@ class HostOps(Adapter):
         except CommandFailed as exc:
             return self._err("E_SCRIPT_MISSING", exc.message, peerId=peer_id or None)
 
+        try:
+            script_url, script_sha256 = self._normalize_script_source(params, script)
+        except ValidationFailed as exc:
+            return self._err("E_BAD_REQUEST", exc.message, peerId=peer_id or None)
+
         module = _khc_host_module()
-        install_command = self._install_command(
+        install_steps = self._build_install_steps(
             hub_wg_ip=hub_wg_ip,
             hub_id=hub_id,
             user=user,
             public_key=public_key,
             script=script,
+            script_url=script_url,
+            script_sha256=script_sha256,
         )
-        uninstall_command = self._uninstall_command(hub_id=hub_id, user=user)
+        install_command = "sudo bash -c '" + "\n".join(install_steps) + "'"
+        install_script = "#!/usr/bin/env bash\n" + "\n".join(install_steps) + "\n"
+        uninstall_steps = self._build_uninstall_steps(hub_id=hub_id, user=user)
+        uninstall_command = "sudo bash -c '" + "\n".join(uninstall_steps) + "'"
+        uninstall_script = "#!/usr/bin/env bash\n" + "\n".join(uninstall_steps) + "\n"
         too_long = len(install_command.encode("utf-8"))
         if too_long > MAX_COMMAND_BYTES:
             return self._err(
@@ -1192,7 +1280,9 @@ class HostOps(Adapter):
             port=port,
             user=user,
             installCommand=install_command,
+            installScript=install_script,
             uninstallCommand=uninstall_command,
+            uninstallScript=uninstall_script,
             publicKey=public_key,
             hubWgIp=hub_wg_ip,
             hubId=hub_id,

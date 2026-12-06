@@ -636,6 +636,28 @@ class Ctx:
         return dest
 
 
+def unit_journal_tail(ctx: Ctx, unit_name: str, *, lines: int = 12, max_chars: int = 240) -> str:
+    """读取失败 unit 的最近日志摘要，便于把真实报错（如缺 iptables）直接带回控制面。"""
+
+    try:
+        result = ctx.run(
+            ["journalctl", "-u", unit_name, "-n", str(lines), "--no-pager", "-o", "cat"],
+            check=False,
+            timeout=5,
+        )
+    except Exception:  # noqa: BLE001 - 日志提取失败不能遮蔽原始错误
+        return ""
+    if getattr(result, "rc", 1) != 0:
+        return ""
+    raw_lines = [line.strip() for line in (getattr(result, "stdout", "") or "").splitlines() if line.strip()]
+    if not raw_lines:
+        return ""
+    summary = " | ".join(raw_lines[-3:])
+    if len(summary) > max_chars:
+        return "..." + summary[-(max_chars - 3) :]
+    return summary
+
+
 # ---------------------------------------------------------------------------
 # 适配器基类与加载
 # ---------------------------------------------------------------------------

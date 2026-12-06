@@ -99,11 +99,16 @@ function mockApi() {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         const kind = url.includes('uninstall') ? 'uninstall' : url.includes('upgrade') ? 'upgrade' : 'install';
         return json({
-          command: `#!/bin/bash\n# ${kind}\n${String(body.packageUrl)}`,
+          command: `curl -fsSL 'https://panel.example.com/api/v1/bootstrap/bt_${kind}_1234567890abcd' | sudo bash`,
+          script: `#!/usr/bin/env bash\n# ${kind}\n${String(body.packageUrl)}`,
+          expiresAt: NOW + 7200,
           mode: body.mode ?? (kind === 'uninstall' ? undefined : 'system'),
           packageUrl: body.packageUrl,
           sha256: body.sha256,
         });
+      }
+      if (url === '/api/v1/nodes/tyo-1/agent/rotate-token') {
+        return json({ ok: true });
       }
       return json({});
     }),
@@ -158,11 +163,13 @@ describe('Agent 命令 UI', () => {
     expect(screen.queryByLabelText('证书域名（CN）')).toBeNull();
     // 包 URL 与 sha256 默认收进「高级」，进入安装抽屉即自动生成命令
     expect(screen.queryByLabelText('安装包地址')).toBeNull();
-    const command = await screen.findByText(/khc-agent-0\.2\.0\.tar\.gz/);
+    const command = await screen.findByText(/bootstrap\/bt_install_/);
     expect(command).toBeTruthy();
-    expect(screen.getByText(/命令不包含节点令牌/)).toBeTruthy();
+    expect(screen.getByText(/以下短期一行引导命令将在 2 小时后自动失效/)).toBeTruthy();
+    expect(screen.queryByText(/节点令牌/)).toBeNull();
     const drawer = screen.getAllByRole('dialog').at(-1);
     if (!drawer) throw new Error('missing agent drawer');
+    expect(within(drawer).getByRole('button', { name: '下载脚本' })).toBeTruthy();
     await userEvent.click(within(drawer).getByRole('button', { name: '复制' }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled());
 
@@ -175,10 +182,28 @@ describe('Agent 命令 UI', () => {
     });
   });
 
+  it('重置令牌：L2 确认调用 rotate-token 后自动打开安装抽屉并生成新的一行命令', async () => {
+    await renderRoute('/hubs/tyo-1/settings');
+    await userEvent.click(await screen.findByRole('button', { name: '重置令牌' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByText('重置节点 Agent 令牌？')).toBeTruthy();
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认重置' }));
+
+    await waitFor(() => {
+      expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/agent/rotate-token')).toBe(
+        true,
+      );
+    });
+    const drawer = await screen.findByRole('dialog');
+    expect(await within(drawer).findByText(/bootstrap\/bt_install_/)).toBeTruthy();
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+    expect(await within(drawer).findByText(/khc-agent-0\.2\.0\.tar\.gz/)).toBeTruthy();
+  });
+
   it('本地校验 URL 与 sha256 错误', async () => {
     await renderRoute('/hubs/tyo-1/settings');
     await openInstall();
-    await screen.findByText(/khc-agent-0\.2\.0\.tar\.gz/);
+    await screen.findByText(/bootstrap\/bt_install_/);
     const beforeCalls = requests.filter((item) => item.url.endsWith('/agent/install-command')).length;
     await fillPackage('http://example.com/a.tgz', 'bad');
     await userEvent.click(screen.getByRole('button', { name: '重新生成' }));

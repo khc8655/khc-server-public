@@ -39,6 +39,7 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
       '0016_node_tls_cert.sql',
       '0017_node_location.sql',
       '0018_ssh_key_private.sql',
+      '0019_bootstrap_tickets.sql',
     ]);
     const raw = openRawDatabase();
     const { applied, skipped } = applyMigrations(raw);
@@ -56,6 +57,8 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
       'ssh_keys',
       'app_manifests',
       'tunnels',
+      'bootstrap_tickets',
+      'bootstrap_ticket_parts',
     ]) {
       expect(tableNames(raw)).toContain(table);
     }
@@ -69,6 +72,23 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
     // 0009 / 0018：公钥库指纹唯一 + 可空加密私钥列
     expect(columnNames(raw, 'ssh_keys')).toEqual(
       expect.arrayContaining(['fingerprint', 'private_key_enc']),
+    );
+    // 0019：引导脚本短期票据表与分片表
+    expect(columnNames(raw, 'bootstrap_tickets')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'token_hash',
+        'node_id',
+        'kind',
+        'script_enc',
+        'expires_at',
+        'max_uses',
+        'used_count',
+        'created_at',
+      ]),
+    );
+    expect(columnNames(raw, 'bootstrap_ticket_parts')).toEqual(
+      expect.arrayContaining(['ticket_id', 'part_idx', 'part_text']),
     );
     // 0010：接入方式 / 隧道引用 / 明文开关
     expect(columnNames(raw, 'nodes')).toContain('access_mode');

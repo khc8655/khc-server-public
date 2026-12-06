@@ -28,7 +28,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from .adapters import Adapter, CaddySnippet, Ctx, File, Unit, validate_config
+from .adapters import Adapter, CaddySnippet, Ctx, File, Unit, unit_journal_tail, validate_config
 from . import hostfw
 from .tasks import Task, TaskManager
 from .util import (
@@ -981,15 +981,19 @@ class Kernel:
             )
         new_rev = expect_rev if expect_rev is not None else (current_rev if current_rev is not None else 1)
 
-        rendered = self._render(adapter, ctx, config)
-        rendered.ports = self._resolve_ports(adapter, config)
-
-        conflict = self.ports.conflict(adapter.name, rendered.ports)
+        ports = self._resolve_ports(adapter, config)
+        conflict = self.ports.conflict(adapter.name, ports)
         if conflict is not None:
             raise PortConflict(
                 f"端口冲突: {conflict['proto']}/{conflict['port']} 已被 {conflict['occupiedBy']} 占用",
                 details=conflict,
             )
+
+        # 可选前置钩子：文件渲染与 write 前置就绪（仅 apply 调用，plan 不触达）。
+        self._before_apply(adapter, ctx, config=config, previous=previous_config)
+
+        rendered = self._render(adapter, ctx, config)
+        rendered.ports = ports
 
         changes = self._changes(rendered)
         warnings = self._warnings(adapter, rendered, config)
@@ -1153,12 +1157,65 @@ class Kernel:
                 None,
             )
             newly_created = artifact is not None and not artifact.existed_before
-            if unit.restart:
-                ctx.unit_restart(unit.name)
-            elif unit.reload:
-                ctx.unit_reload(unit.name)
-            elif newly_created or unit.content is None:
-                ctx.unit_start(unit.name)
+            try:
+                if unit.restart:
+                    ctx.unit_restart(unit.name)
+                elif unit.reload:
+                    ctx.unit_reload(unit.name)
+                elif newly_created or unit.content is None:
+                    ctx.unit_start(unit.name)
+            except CommandFailed as exc:
+                journal_tail = unit_journal_tail(ctx, unit.name)
+                if journal_tail:
+                    exc.message = f"{exc.message}（{journal_tail}）"
+                    exc.details["journal"] = journal_tail
+                raise
+
+    @staticmethod
+    def _hook_kwargs(
+        hook: Any,
+        ctx: Ctx,
+        *,
+        changes: Optional[list[dict[str, Any]]] = None,
+        config: Mapping[str, Any],
+        previous: Optional[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        try:
+            parameters = inspect.signature(hook).parameters
+        except (TypeError, ValueError):  # pragma: no cover - 少见：拿不到签名
+            parameters = {}
+        if "config" in parameters:
+            kwargs["config"] = config
+        if "previous" in parameters:
+            kwargs["previous"] = previous
+        if changes is not None and "changes" in parameters:
+            kwargs["changes"] = changes
+        return kwargs
+
+    def _before_apply(
+        self,
+        adapter: Adapter,
+        ctx: Ctx,
+        *,
+        config: Mapping[str, Any],
+        previous: Optional[Mapping[str, Any]],
+    ) -> Any:
+        """apply 渲染前可选前置钩子（如确保依赖工具/系统包就绪，plan 阶段不执行）。"""
+
+        hook = getattr(adapter, "before_apply", None)
+        if not callable(hook):
+            return None
+        kwargs = self._hook_kwargs(hook, ctx, config=config, previous=previous)
+        try:
+            return hook(ctx, **kwargs)
+        except KhcError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AdapterError(
+                f"适配器 before_apply 执行失败: {exc}",
+                details={"app": adapter.name},
+            ) from exc
 
     def _after_apply(
         self,
@@ -1179,15 +1236,7 @@ class Kernel:
         hook = getattr(adapter, "after_apply", None)
         if not callable(hook):
             return None
-        kwargs: dict[str, Any] = {}
-        try:
-            parameters = inspect.signature(hook).parameters
-        except (TypeError, ValueError):  # pragma: no cover - 少见：拿不到签名
-            parameters = {}
-        if "config" in parameters:
-            kwargs["config"] = config
-        if "previous" in parameters:
-            kwargs["previous"] = previous
+        kwargs = self._hook_kwargs(hook, ctx, config=config, previous=previous)
         try:
             return hook(ctx, changes, **kwargs)
         except KhcError:

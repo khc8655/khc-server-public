@@ -1,9 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState } from '@khc/contracts';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { createBootstrapCommand } from '../../data/agent';
 import { refreshHubRuntime } from '../../data/queries';
-import type { WgPeer } from '../../data/wireguard';
+import {
+  clientConfigText,
+  parseWireGuardStatus,
+  runWireGuardAction,
+  type WgPeer,
+} from '../../data/wireguard';
 import {
   HostOpsQueryError,
   MIN_PEER_SELF_UPGRADE_VERSION,
@@ -21,6 +27,7 @@ import {
   onboardHostOps,
   peerHostAddress,
   probeHostOps,
+  resolvePublishedKhcHostAsset,
   upgradePeerScript,
   type HostOpsError,
   type HostOpsHubKey,
@@ -29,11 +36,13 @@ import {
   type HostOpsProcess,
   type HostOpsResult,
 } from '../../data/hostOps';
-import { action } from '../../registry/actions';
+import { action, actionLabel } from '../../registry/actions';
+import { AdvancedSection } from '../../patterns';
 import {
   Banner,
   Button,
   Card,
+  Checkbox,
   CodeBlock,
   Drawer,
   KeyValue,
@@ -42,6 +51,7 @@ import {
   Skeleton,
   Stack,
   Steps,
+  downloadTextFile,
   useToast,
   type StepItem,
 } from '../../ui';
@@ -127,7 +137,25 @@ export function PeerOpsPanel({
   }, [liveState]);
 
   const [localOnboarded, setLocalOnboarded] = useState(false);
+  const [reOnboarding, setReOnboarding] = useState(false);
   const onboarded = localOnboarded || Boolean(peerConfig?.hostKey);
+  const wgStatus = useMemo(
+    () => parseWireGuardStatus(liveState?.adapters ?? []),
+    [liveState],
+  );
+  const peerWgRuntime = useMemo(
+    () => wgStatus?.peers.find((item) => item.name === peer.name) ?? null,
+    [wgStatus, peer.name],
+  );
+  const [withWireGuard, setWithWireGuard] = useState(
+    () => peerWgRuntime?.online === false,
+  );
+  const [wgToggleDirty, setWgToggleDirty] = useState(false);
+  useEffect(() => {
+    if (!wgToggleDirty && !reOnboarding) {
+      setWithWireGuard(peerWgRuntime?.online === false);
+    }
+  }, [peerWgRuntime?.online, reOnboarding, wgToggleDirty]);
   const host = peerConfig?.host || peerHostAddress(peer.allowedIps);
   const port = peerConfig?.port ?? 22;
   const user = peerConfig?.user ?? 'khcops';
@@ -179,6 +207,12 @@ export function PeerOpsPanel({
   >(null);
 
   const [onboard, setOnboard] = useState<HostOpsOnboard | null>(null);
+  const [bootstrapCommands, setBootstrapCommands] = useState<{
+    install?: string;
+    installScript?: string;
+    uninstall?: string;
+    uninstallScript?: string;
+  }>({});
   const [hubKey, setHubKey] = useState<HostOpsHubKey | null>(null);
   const [onboardLoading, setOnboardLoading] = useState(false);
   const [onboardError, setOnboardError] = useState<HostOpsError | null>(null);
@@ -229,7 +263,7 @@ export function PeerOpsPanel({
     void queryClient.invalidateQueries({ queryKey: statusKey, exact: true });
   };
 
-  const generate = async (): Promise<boolean> => {
+  const generate = async (options?: { includeWireGuard?: boolean }): Promise<boolean> => {
     if (!host) {
       setOnboardError({
         code: 'E_BAD_REQUEST',
@@ -241,7 +275,18 @@ export function PeerOpsPanel({
     setOnboardLoading(true);
     setOnboardError(null);
     try {
-      const onboardResult = await onboardHostOps(hubId, { host, port, user });
+      const targetVersion =
+        latestResult?.expectedVersion ?? stateExpectedVersion ?? null;
+      const asset = await resolvePublishedKhcHostAsset(targetVersion);
+      let onboardResult = await onboardHostOps(hubId, {
+        host,
+        port,
+        user,
+        ...(asset ?? {}),
+      });
+      if (!onboardResult.ok && asset && onboardResult.error?.code === 'E_BAD_REQUEST') {
+        onboardResult = await onboardHostOps(hubId, { host, port, user });
+      }
       if (!onboardResult.ok) {
         setOnboardError(onboardResult.error);
         return false;
@@ -255,12 +300,83 @@ export function PeerOpsPanel({
         });
         return false;
       }
+
+      const baseInstall = normalized.installScript || normalized.installCommand;
+      const baseUninstall = normalized.uninstallScript || normalized.uninstallCommand;
+      let combinedInstall = baseInstall;
+      const includeWg =
+        options?.includeWireGuard ?? ((!onboarded || reOnboarding) && withWireGuard);
+      if (includeWg) {
+        const wgEnv = await runWireGuardAction(hubId, 'peer_install_script', {
+          peer: peer.name,
+        });
+        const wgScript = wgEnv.ok ? clientConfigText(wgEnv) : '';
+        if (!wgScript) {
+          const wgErrCode = wgEnv.error?.code;
+          const wgMessage =
+            wgErrCode === 'not_applied' || wgErrCode === 'peer_not_found'
+              ? zh.hostOps.wgNeedApply
+              : wgEnv.error?.message || zh.hostOps.wgScriptMissing;
+          setOnboardError({
+            code: 'E_WG_SCRIPT',
+            message: wgMessage,
+            details: wgErrCode ? `wireguard_error: ${wgErrCode}` : null,
+          });
+          return false;
+        }
+        const tailBody = baseInstall.replace(/^#![^\n]*\n/, '').trimStart();
+        combinedInstall = `${wgScript.trimEnd()}\n\n${tailBody}`;
+      }
+
+      const [installBoot, uninstallBoot] = await Promise.allSettled([
+        createBootstrapCommand({
+          script: combinedInstall,
+          kind: 'peer-onboard',
+          nodeId: hubId,
+          sudo: true,
+        }),
+        createBootstrapCommand({
+          script: baseUninstall,
+          kind: 'peer-uninstall',
+          nodeId: hubId,
+          sudo: true,
+        }),
+      ]);
+
       setOnboard(normalized);
+      setBootstrapCommands({
+        install:
+          installBoot.status === 'fulfilled'
+            ? installBoot.value.command
+            : includeWg
+              ? combinedInstall
+              : normalized.installCommand,
+        installScript: combinedInstall,
+        uninstall:
+          uninstallBoot.status === 'fulfilled'
+            ? uninstallBoot.value.command
+            : normalized.uninstallCommand,
+        uninstallScript: baseUninstall,
+      });
       setHubKey(normalizeHubKey(onboardResult.data));
       return true;
     } finally {
       setOnboardLoading(false);
     }
+  };
+
+  const startReOnboard = () => {
+    setReOnboarding(true);
+    setWgToggleDirty(false);
+    setWithWireGuard(true);
+    setOnboard(null);
+    setBootstrapCommands({});
+    setProbe(null);
+    setOnboardError(null);
+    setProbeError(null);
+    setApplyError(null);
+    setShowUninstall(false);
+    setShowUpdate(false);
   };
 
   const checkConnection = async () => {
@@ -310,6 +426,7 @@ export function PeerOpsPanel({
         return;
       }
       setLocalOnboarded(true);
+      setReOnboarding(false);
       setProbe(null);
       toast.show({ message: zh.hostOps.onboardSuccess });
       await Promise.all([
@@ -329,7 +446,7 @@ export function PeerOpsPanel({
       return;
     }
     setShowUninstall(true);
-    if (!onboard) await generate();
+    if (!onboard) await generate({ includeWireGuard: false });
   };
 
   const toggleUpdate = async () => {
@@ -338,7 +455,7 @@ export function PeerOpsPanel({
       return;
     }
     setShowUpdate(true);
-    if (!onboard) await generate();
+    if (!onboard) await generate({ includeWireGuard: false });
   };
 
   const runOneClickUpgrade = async () => {
@@ -391,7 +508,7 @@ export function PeerOpsPanel({
     );
   }
 
-  if (!onboarded) {
+  if (!onboarded || reOnboarding) {
     const stepItems: StepItem[] = [
       {
         label: zh.hostOps.generateCommand,
@@ -406,14 +523,33 @@ export function PeerOpsPanel({
         state: probeLoading || confirming ? 'running' : 'todo',
       },
     ];
+    const displayedInstall = bootstrapCommands.install || onboard?.installCommand || '';
+    const fullInstall = bootstrapCommands.installScript || onboard?.installCommand || '';
+    const displayedUninstall = bootstrapCommands.uninstall || onboard?.uninstallCommand || '';
+    const fullUninstall = bootstrapCommands.uninstallScript || onboard?.uninstallCommand || '';
     return (
       <Stack gap={4}>
-        <Card title={zh.hostOps.onboardTitle}>
+        <Card title={reOnboarding ? zh.hostOps.reOnboardTitle : zh.hostOps.onboardTitle}>
           <Stack gap={3}>
-            <Banner tone="info" title={zh.hostOps.intro} description={zh.hostOps.onboardNote} />
+            <Banner
+              tone="info"
+              title={reOnboarding ? zh.hostOps.reOnboardIntro : zh.hostOps.intro}
+              description={zh.hostOps.onboardNote}
+            />
             <Steps items={stepItems} />
+            <Checkbox
+              checked={withWireGuard}
+              onChange={(checked) => {
+                setWgToggleDirty(true);
+                setWithWireGuard(checked);
+                setOnboard(null);
+                setBootstrapCommands({});
+              }}
+              label={zh.hostOps.withWireGuardLabel}
+              description={zh.hostOps.withWireGuardHelp}
+            />
             {!onboard ? (
-              <Row gap={2}>
+              <Row gap={2} wrap>
                 <Button
                   label={
                     onboardLoading ? zh.hostOps.generating : zh.hostOps.generateCommand
@@ -423,10 +559,24 @@ export function PeerOpsPanel({
                   loading={onboardLoading}
                   onClick={() => void generate()}
                 />
+                {onboarded && reOnboarding ? (
+                  <Button
+                    label={zh.hostOps.cancelReOnboard}
+                    variant="ghost"
+                    onClick={() => {
+                      setReOnboarding(false);
+                      setOnboardError(null);
+                      setProbeError(null);
+                    }}
+                  />
+                ) : null}
               </Row>
             ) : (
               <>
-                <CodeBlock code={onboard.installCommand} label={zh.hostOps.installCommand} />
+                <CodeBlock code={displayedInstall} label={zh.hostOps.installCommand} />
+                {bootstrapCommands.install && bootstrapCommands.install !== fullInstall ? (
+                  <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                ) : null}
                 <KeyValue
                   items={[
                     { key: zh.hostOps.hostAddress, value: `${host}:${port}`, mono: true },
@@ -461,21 +611,54 @@ export function PeerOpsPanel({
                 <Row gap={2} wrap>
                   <Button
                     label={
-                      probeLoading ? zh.hostOps.checking : zh.hostOps.checkConnection
+                      probeLoading
+                        ? zh.hostOps.checking
+                        : reOnboarding
+                          ? zh.hostOps.checkAndUpdateFingerprint
+                          : zh.hostOps.checkConnection
                     }
                     icon="refresh"
                     loading={probeLoading}
                     onClick={() => void checkConnection()}
                   />
                   <Button
+                    label={zh.agent.downloadScript}
+                    icon="download"
+                    variant="ghost"
+                    onClick={() =>
+                      downloadTextFile(fullInstall, `khc-host-onboard-${peer.name}.sh`)
+                    }
+                  />
+                  <Button
                     label={zh.hostOps.uninstallCommand}
                     variant="ghost"
                     onClick={() => void toggleUninstall()}
                   />
+                  {onboarded && reOnboarding ? (
+                    <Button
+                      label={zh.hostOps.cancelReOnboard}
+                      variant="ghost"
+                      onClick={() => {
+                        setReOnboarding(false);
+                        setOnboardError(null);
+                        setProbeError(null);
+                      }}
+                    />
+                  ) : null}
                 </Row>
+                {fullInstall !== displayedInstall ? (
+                  <AdvancedSection title={zh.agent.viewFullScript}>
+                    <CodeBlock code={fullInstall} label={zh.hostOps.installCommand} />
+                  </AdvancedSection>
+                ) : null}
               </>
             )}
-            {onboardError ? <HostOpsErrorBanner error={onboardError} /> : null}
+            {onboardError ? (
+              <HostOpsErrorBanner
+                error={onboardError}
+                title={onboardError.code === 'E_WG_SCRIPT' ? onboardError.message : undefined}
+              />
+            ) : null}
           </Stack>
         </Card>
 
@@ -526,9 +709,24 @@ export function PeerOpsPanel({
             <Stack gap={3}>
               <Banner tone="warn" title={zh.hostOps.uninstallHint} />
               <CodeBlock
-                code={onboard.uninstallCommand}
+                code={displayedUninstall}
                 label={zh.hostOps.uninstallCommand}
               />
+              <Row gap={2}>
+                <Button
+                  label={zh.agent.downloadScript}
+                  icon="download"
+                  size="sm"
+                  onClick={() =>
+                    downloadTextFile(fullUninstall, `khc-host-uninstall-${peer.name}.sh`)
+                  }
+                />
+              </Row>
+              {fullUninstall !== displayedUninstall ? (
+                <AdvancedSection title={zh.agent.viewFullScript}>
+                  <CodeBlock code={fullUninstall} label={zh.hostOps.uninstallCommand} />
+                </AdvancedSection>
+              ) : null}
             </Stack>
           </Card>
         ) : null}
@@ -653,6 +851,12 @@ export function PeerOpsPanel({
                 <Button label={zh.hostOps.updateCommand} size="sm" onClick={() => void toggleUpdate()} />
               )}
               <Button
+                label={actionLabel(action('hostOps.peerReonboard'))}
+                icon="refresh"
+                size="sm"
+                onClick={startReOnboard}
+              />
+              <Button
                 label={zh.hostOps.uninstallCommand}
                 size="sm"
                 variant="ghost"
@@ -755,19 +959,90 @@ export function PeerOpsPanel({
       ) : null}
       {showUpdate && onboard ? (
         <Card title={zh.hostOps.updateCommand}>
-          <CodeBlock code={onboard.installCommand} label={zh.hostOps.installCommand} />
+          <Stack gap={2}>
+            <CodeBlock
+              code={bootstrapCommands.install || onboard.installCommand}
+              label={zh.hostOps.installCommand}
+            />
+            <Row gap={2}>
+              <Button
+                label={zh.agent.downloadScript}
+                icon="download"
+                size="sm"
+                onClick={() =>
+                  downloadTextFile(
+                    bootstrapCommands.installScript || onboard.installCommand,
+                    `khc-host-update-${peer.name}.sh`,
+                  )
+                }
+              />
+            </Row>
+            {bootstrapCommands.installScript &&
+            bootstrapCommands.installScript !== (bootstrapCommands.install || onboard.installCommand) ? (
+              <AdvancedSection title={zh.agent.viewFullScript}>
+                <CodeBlock code={bootstrapCommands.installScript} label={zh.hostOps.installCommand} />
+              </AdvancedSection>
+            ) : null}
+          </Stack>
         </Card>
       ) : null}
       {showUninstall && onboard ? (
         <Card title={zh.hostOps.uninstallCommand}>
           <Stack gap={3}>
             <Banner tone="warn" title={zh.hostOps.uninstallHint} />
-            <CodeBlock code={onboard.uninstallCommand} label={zh.hostOps.uninstallCommand} />
+            <CodeBlock
+              code={bootstrapCommands.uninstall || onboard.uninstallCommand}
+              label={zh.hostOps.uninstallCommand}
+            />
+            <Row gap={2}>
+              <Button
+                label={zh.agent.downloadScript}
+                icon="download"
+                size="sm"
+                onClick={() =>
+                  downloadTextFile(
+                    bootstrapCommands.uninstallScript || onboard.uninstallCommand,
+                    `khc-host-uninstall-${peer.name}.sh`,
+                  )
+                }
+              />
+            </Row>
+            {bootstrapCommands.uninstallScript &&
+            bootstrapCommands.uninstallScript !==
+              (bootstrapCommands.uninstall || onboard.uninstallCommand) ? (
+              <AdvancedSection title={zh.agent.viewFullScript}>
+                <CodeBlock
+                  code={bootstrapCommands.uninstallScript}
+                  label={zh.hostOps.uninstallCommand}
+                />
+              </AdvancedSection>
+            ) : null}
           </Stack>
         </Card>
       ) : null}
       {statusError && statusError.code !== 'E_SCRIPT_OLD' ? (
-        <HostOpsErrorBanner error={statusError} onRetry={offline ? undefined : refreshAll} />
+        <HostOpsErrorBanner
+          error={statusError}
+          onRetry={offline ? undefined : refreshAll}
+          extraAction={
+            [
+              'E_HOSTKEY_CHANGED',
+              'E_SSH_DENIED',
+              'E_SCRIPT_MISSING',
+              'E_RUNTIME_MISSING',
+              'E_SSH_TIMEOUT',
+              'E_UNREACHABLE',
+            ].includes(statusError.code) ? (
+              <Button
+                label={actionLabel(action('hostOps.peerReonboard'))}
+                icon="refresh"
+                size="sm"
+                variant="primary"
+                onClick={startReOnboard}
+              />
+            ) : undefined
+          }
+        />
       ) : null}
 
       {statusLoading && !status ? <Skeleton height={64} /> : null}

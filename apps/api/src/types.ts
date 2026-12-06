@@ -4,6 +4,7 @@ import type {
   AppConfigRepo,
   AppManifestRepo,
   AuditRepo,
+  BootstrapTicketRepo,
   CertificateRepo,
   NodeRepo,
   SettingsRepo,
@@ -58,6 +59,8 @@ export interface AppDeps {
   sshKeys: SshKeyRepo;
   appManifests: AppManifestRepo;
   tunnels: TunnelRepo;
+  /** 短期引导脚本票据仓库（生产为 D1，单测未传时 createApp 内部自动回退内存仓库） */
+  bootstrap?: BootstrapTicketRepo;
   agent: AgentClient;
   /** CF DNS 集成的可注入 fetch（测试 mock；生产缺省用全局 fetch，不触达真实 CF API） */
   cfFetch?: import('./lib/cf-dns').CfFetch;

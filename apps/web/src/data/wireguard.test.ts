@@ -140,6 +140,23 @@ describe('wireguard 数据层', () => {
       ),
     ).toEqual({ value: 'hub.example.com:51820', host: 'hub.example.com', source: 'domain' });
 
+    // 有实测公网 IP 时，domain / tunnel 模式也优先使用公网 IP（避开橙云代理/隧道不支持 UDP）
+    expect(
+      deriveDefaultPublicEndpoint(
+        { accessMode: 'domain', endpoint: 'https://hk.example.cyou:2053', domain: 'hk.example.cyou' },
+        51820,
+        '116.204.132.175',
+      ),
+    ).toEqual({ value: '116.204.132.175:51820', host: '116.204.132.175', source: 'ip' });
+
+    expect(
+      deriveDefaultPublicEndpoint(
+        { accessMode: 'tunnel', endpoint: 'https://tun.example.com', domain: 'tun.example.com' },
+        51820,
+        '2001:db8::99',
+      ),
+    ).toEqual({ value: '[2001:db8::99]:51820', host: '[2001:db8::99]', source: 'ip' });
+
     expect(
       deriveDefaultPublicEndpoint(
         { accessMode: 'tunnel', endpoint: 'https://tun.example.com', domain: 'tun.example.com' },

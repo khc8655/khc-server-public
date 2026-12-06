@@ -330,9 +330,11 @@ describe('khc-host 静态脚本离线签名与 carry-over', () => {
     expect(miss.ok).toBe(false);
     expect(fs.readdirSync(dest)).toEqual([]);
 
+    const scriptBody = '#!/usr/bin/env python3\nprint("hello khc-host")\n';
+    const { sha256: sha256Hex } = await import('../lib/agent-manifest.mjs');
     const validBundle = buildSignedKhcHostBundle({
       version: '1.10.0',
-      scriptSha256: 'a'.repeat(64),
+      scriptSha256: sha256Hex(Buffer.from(scriptBody, 'utf8')),
       privateKeyPem: pem,
     });
     validBundle.signatures['1.99.0'] = {
@@ -343,7 +345,12 @@ describe('khc-host 静态脚本离线签名与 carry-over', () => {
       origin: 'https://panel.example.com',
       destDir: dest,
       pubkeyB64,
-      fetchImpl: async () => fakeResponse(JSON.stringify(validBundle)),
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/agent/khc-host-1.10.0')) {
+          return fakeResponse(scriptBody);
+        }
+        return fakeResponse(JSON.stringify(validBundle));
+      },
     });
     expect(hit.ok).toBe(true);
     expect(hit.count).toBe(1);
@@ -351,5 +358,22 @@ describe('khc-host 静态脚本离线签名与 carry-over', () => {
       fs.readFileSync(path.join(dest, 'khc-host-signatures.prev.json'), 'utf8'),
     );
     expect(Object.keys(saved.signatures)).toEqual(['1.10.0']);
+    expect(fs.readFileSync(path.join(dest, 'khc-host-1.10.0'), 'utf8')).toBe(scriptBody);
+
+    // 校验 sha256 不匹配时不写错文件（fail-open）
+    const destMismatch = tmpDir();
+    const hitMismatch = await carryOverKhcHostSignatures({
+      origin: 'https://panel.example.com',
+      destDir: destMismatch,
+      pubkeyB64,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/agent/khc-host-1.10.0')) {
+          return fakeResponse('tampered body');
+        }
+        return fakeResponse(JSON.stringify(validBundle));
+      },
+    });
+    expect(hitMismatch.ok).toBe(true);
+    expect(fs.existsSync(path.join(destMismatch, 'khc-host-1.10.0'))).toBe(false);
   });
 });

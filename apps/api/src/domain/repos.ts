@@ -298,3 +298,38 @@ export interface AppManifestRepo {
   list(): Promise<import('@khc/contracts').AppManifest[]>;
   get(id: string): Promise<import('@khc/contracts').AppManifest | null>;
 }
+
+// ---------------------------------------------------------------------------
+// ADR-0025：短期一键引导脚手架票据
+// ---------------------------------------------------------------------------
+
+export interface NewBootstrapTicket {
+  tokenHash: string;
+  nodeId?: string | null;
+  kind: string;
+  script: string;
+  expiresAt: number;
+  maxUses?: number;
+}
+
+export interface CreatedBootstrapTicket {
+  id: string;
+  expiresAt: number;
+}
+
+export interface RedeemedBootstrapTicket {
+  id: string;
+  nodeId: string | null;
+  kind: string;
+  script: string;
+  expiresAt: number;
+  maxUses: number;
+  usedCount: number;
+}
+
+export interface BootstrapTicketRepo {
+  create(input: NewBootstrapTicket): Promise<CreatedBootstrapTicket>;
+  redeem(tokenHash: string, nowSecValue: number): Promise<RedeemedBootstrapTicket | null>;
+  revokeByNode(nodeId: string, kinds?: readonly string[]): Promise<number>;
+  purgeExpired(nowSecValue: number): Promise<void>;
+}

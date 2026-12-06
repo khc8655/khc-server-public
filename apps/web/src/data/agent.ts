@@ -5,11 +5,16 @@ import {
   agentUninstallCommandRequestSchema,
   agentUpgradeRequestSchema,
   agentUpgradeResponseSchema,
+  bootstrapCreateRequestSchema,
+  bootstrapCreateResponseSchema,
+  okResponseSchema,
   type AgentCommandMode,
   type AgentCommandResponse,
   type AgentCommandType,
   type AgentInstallOptions,
   type AgentUpgradeResponse,
+  type BootstrapCreateRequest,
+  type BootstrapCreateResponse,
 } from '@khc/contracts';
 import { queryOptions } from '@tanstack/react-query';
 import { apiRequest } from './client';
@@ -264,4 +269,29 @@ export async function upgradeAgentRemote(
     throw new AgentCommandError('服务端未接受升级请求', 'response');
   }
   return parsed.data;
+}
+
+/** 创建短期一行 bootstrap 命令（`curl -fsSL <url> | sudo bash`，有效期 2 小时）。 */
+export async function createBootstrapCommand(
+  input: BootstrapCreateRequest,
+): Promise<BootstrapCreateResponse> {
+  const payload = bootstrapCreateRequestSchema.parse(input);
+  const body = await apiRequest<unknown>('/api/v1/bootstrap', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const parsed = bootstrapCreateResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new AgentCommandError('服务端未返回合法引导命令', 'response');
+  }
+  return parsed.data;
+}
+
+/** 轮换节点鉴权令牌，并吊销该节点尚未使用的旧安装链接。 */
+export async function rotateNodeToken(hubId: string): Promise<void> {
+  const body = await apiRequest<unknown>(
+    `/api/v1/nodes/${encodeURIComponent(hubId)}/agent/rotate-token`,
+    { method: 'POST', body: '{}' },
+  );
+  okResponseSchema.parse(body);
 }

@@ -1,6 +1,6 @@
 # khc-server v3：冻结核心 + 应用适配器 + 无损密钥轮换
 
-> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
 > 范围：架构与冻结契约（核心/适配器/连接/数据模型）
 > **取代**：`design-v1.md`（现 `docs/archive/2026-11/design-v1.md`）的连接层、插件包、transports 抽象；`design-v2-simple.md`（现 `docs/archive/2026-11/design-v2-simple.md`）的接口清单。v2 的原则（按需连接、无心跳、失败要快）继续有效。
 > **定位**：面板**不是监控面板**，是"替我安装 / 卸载 / 配置常用软件"的遥控器 + 配置仓库。一个月大约打开 10 次。
@@ -114,7 +114,7 @@
 | `GET/POST /certs`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`issue-dns01` 默认开启 `autoSync=true`，`sync`/`renew` 覆盖绑定 `tlsCertId` 的节点（热重载控制通道 TLS）、`sourceNodeId` 与引用 `$cert` 的 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
 | `GET/POST /ssh-keys`，`POST /ssh-keys/generate`，`GET /ssh-keys/:id/private-key`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 密钥库（0009 / 0018）：支持生成 Ed25519 密钥对、导入公钥/私钥、可选以 `MASTER_ENC_KEY` AES-256-GCM 加密托管私钥（按需下载，`no-store` + 审计），Worker 规范化与 `SHA256:` 指纹查重 409 | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
-| `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|upgrade` | Agent 生命周期命令与升级（见 `docs/agent-lifecycle.md`）；`bootstrap/tls` 走节点 token HMAC 鉴权、限流与 `no-store`，用于 `install.sh --tls-bootstrap-url` 零 `acme.sh` 拉取控制通道证书 | `agent_lifecycle.ts`（`lib/agent-commands.ts`、`lib/agent-releases.ts`） |
+| `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|rotate-token\|upgrade`；`POST /bootstrap`；`GET /bootstrap/:ticket` | Agent 生命周期一行引导命令与拉取式自升级（见 `docs/agent-lifecycle.md`、ADR-0025）；`POST /bootstrap` 把安装/卸载脚本 AES-GCM 加密存 D1 后返回 2 小时有效的一行 `curl \| bash` 链接；`GET /bootstrap/:ticket` 无 Cookie 公开拉取（按 IP 限流、`no-store`）；`rotate-token` 轮换节点令牌并吊销旧安装票据；`bootstrap/tls` 走 HMAC 鉴权 | `agent_lifecycle.ts`、`bootstrap.ts`（`lib/agent-commands.ts`、`lib/bootstrap.ts`） |
 | `GET /app-manifests`，`GET /app-manifests/:id/secrets` | 只读仓库内置清单目录与凭据配置状态（不回显 value；在线写入口已下线） | `appManifests.ts` |
 | `POST /nodes/:id/apps/app-catalog/manifest_*` | 清单 v2 生命周期编排：`manifest_preflight` / `manifest_install` / `manifest_upgrade` / `manifest_uninstall`（预检 + hooks + 版本协商 409）与 `manifest_control` / `manifest_logs` / `manifest_installed` | `apps.ts`（`lib/manifest-lifecycle.ts`、`lib/manifest-hooks.ts`） |
 
@@ -218,6 +218,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0016_node_tls_cert.sql` | `nodes` 加可空 `tls_cert_id`（控制通道绑定的面板证书 ID，用于安装引导拉取与续期同步） |
 | `0017_node_location.sql` | `nodes` 加可空 `location`（主机位置，支持 IP 自动识别回填与手动覆盖） |
 | `0018_ssh_key_private.sql` | `ssh_keys` 加可空 `private_key_enc`（AES-256-GCM 托管私钥，见 ADR-0024） |
+| `0019_bootstrap_tickets.sql` | 新增 `bootstrap_tickets` 与分片表 `bootstrap_ticket_parts`（AES-256-GCM 加密暂存短期 1 行安装/卸载引导脚本，见 ADR-0025） |
 
 **rev 语义（冻结）**：`PUT` 配置时 Worker 将 `rev = max+1`；`apply` 必须带 `expectRev`，Agent 成功返回 `appliedRev`，不匹配返回 `409 conflict`；`rollback` = 用旧 config 生成**新 rev** 再 apply，不直接改 `applied_rev`。节点重建/恢复后 rev 从低重新计数时，由 `rev_epoch` 纪元判定旧纪元并自动重置 Agent 的 `appliedRev` 基线（§2.2），`409 conflict` 不再永久卡死恢复流程。
 

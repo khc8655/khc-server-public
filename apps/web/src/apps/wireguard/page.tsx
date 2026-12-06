@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState, Node, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
+import { createBootstrapCommand } from '../../data/agent';
 import { fetchAppConfig, fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
 import {
   CADDY_SITE_APP,
@@ -163,8 +164,10 @@ interface ExportState {
   error: string | null;
   tab: 'conf' | 'script' | 'uninstall';
   script: string;
+  scriptCommand: string;
   scriptError: string | null;
   uninstall: string;
+  uninstallCommand: string;
   uninstallError: string | null;
   /** B-1：暂存态（有未应用的改动）——Peer 尚未下发到节点，导出走引导而不是报"peer 不存在" */
   staged: boolean;
@@ -237,6 +240,7 @@ function editPeerForm(peer: WgPeer): PeerFormState {
 function interfaceForm(
   config: WgConfig,
   hub?: Pick<Node, 'accessMode' | 'endpoint' | 'domain'> | null,
+  probedPublicIp?: string | null,
 ): IfaceFormState {
   const savedEndpoint = config.interface.publicEndpoint;
   const saved: IfaceFormState = {
@@ -259,7 +263,7 @@ function interfaceForm(
   let endpointAutoSource: 'ip' | 'domain' | null = null;
   let endpointAutoHost = '';
   if (!savedEndpoint.trim()) {
-    const derived = deriveDefaultPublicEndpoint(hub, config.interface.listenPort);
+    const derived = deriveDefaultPublicEndpoint(hub, config.interface.listenPort, probedPublicIp);
     if (derived.value) {
       publicEndpoint = derived.value;
       endpointAuto = true;
@@ -339,7 +343,8 @@ export default function WireGuardPage() {
   const hubQuery = useQuery(hubQueryOptions(hubId));
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
-  const { channels, stateQuery } = useHubChannelsContext();
+  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
+  const probedPublicIp = overviewQuery.data?.overview.publicIp ?? null;
   const modeQuery = useQuery(nodeModeQueryOptions(hubId));
   const caddyMode = modeQuery.data?.mode === 'caddy';
 
@@ -529,7 +534,7 @@ export default function WireGuardPage() {
     if (caddyMode) return;
     setPeerForm(null);
     setExportState(null);
-    setIfaceForm(interfaceForm(config, hubQuery.data));
+    setIfaceForm(interfaceForm(config, hubQuery.data, probedPublicIp));
     setIfaceErrors({});
     setIfaceError(null);
   };
@@ -659,8 +664,22 @@ export default function WireGuardPage() {
   }) {
     setPeerSaving(true);
     setPeerError(null);
+    let configToSave = input.nextConfig;
+    if (!configToSave.interface.publicEndpoint.trim()) {
+      const derived = deriveDefaultPublicEndpoint(
+        hubQuery.data,
+        configToSave.interface.listenPort,
+        probedPublicIp,
+      );
+      if (derived.value) {
+        configToSave = {
+          ...configToSave,
+          interface: { ...configToSave.interface, publicEndpoint: derived.value },
+        };
+      }
+    }
     try {
-      await saveWireGuardConfig(hubId, input.nextConfig);
+      await saveWireGuardConfig(hubId, configToSave);
     } catch (error) {
       setPeerError(errorMessage(error, zh.wireguard.saveFailed));
       if (input.form) {
@@ -726,7 +745,7 @@ export default function WireGuardPage() {
     setPeerSaving(false);
     closePeerDrawer();
     // 新建成功后在同一抽屉同屏展示 .conf（ui-redesign §2.4）
-    if (input.isCreate) await openExport(input.peer);
+    if (input.isCreate) await openExport(input.peer, configToSave.interface.publicEndpoint);
   }
 
   async function saveInterface(apply: boolean) {
@@ -792,7 +811,7 @@ export default function WireGuardPage() {
     }
   }
 
-  const openExport = async (peer: WgPeer) => {
+  const openExport = async (peer: WgPeer, overridePublicEndpoint?: string) => {
     // 导出配置在 Peer 抽屉内同屏展示（ui-redesign §2.4：新建保存成功后不再回列表另找导出）
     setPeerForm(null);
     // B-1：暂存态（rev ≠ appliedRev）导出不走 Agent——D1 侧无私钥、Agent 侧还没有
@@ -800,13 +819,18 @@ export default function WireGuardPage() {
     // 注意保存后本函数闭包里的 unapplied 是保存前渲染的旧值（新建后必为 true 的场景
     // 会被误判为 false），这里从 queryClient 读最新配置态。
     const fresh = queryClient.getQueryData(wireGuardConfigQueryOptions(hubId).queryKey) as
-      | { rev: number | null; appliedRev: number | null }
+      | { rev: number | null; appliedRev: number | null; config?: { interface?: { publicEndpoint?: string } } }
       | undefined;
     const stagedNow =
       fresh == null ? unapplied : fresh.rev !== null && fresh.appliedRev !== fresh.rev;
+    const effectivePublicEndpoint = (
+      overridePublicEndpoint ??
+      fresh?.config?.interface?.publicEndpoint ??
+      config.interface.publicEndpoint
+    ).trim();
     // 没有公网地址时不打 Agent：客户端配置必然生成失败，直接把可操作的原因摆出来
     // （否则用户看到的是 Agent 的原始报错，还得自己猜要去「接口设置」填）。
-    if (!config.interface.publicEndpoint.trim()) {
+    if (!effectivePublicEndpoint) {
       setExportState({
         peer,
         loading: false,
@@ -814,8 +838,10 @@ export default function WireGuardPage() {
         error: zh.wireguard.exportNeedsEndpoint,
         tab: 'conf',
         script: '',
+        scriptCommand: '',
         scriptError: null,
         uninstall: '',
+        uninstallCommand: '',
         uninstallError: null,
         staged: false,
       });
@@ -829,8 +855,10 @@ export default function WireGuardPage() {
         error: null,
         tab: 'conf',
         script: '',
+        scriptCommand: '',
         scriptError: null,
         uninstall: '',
+        uninstallCommand: '',
         uninstallError: null,
         staged: true,
       });
@@ -843,8 +871,10 @@ export default function WireGuardPage() {
       error: null,
       tab: 'conf',
       script: '',
+      scriptCommand: '',
       scriptError: null,
       uninstall: '',
+      uninstallCommand: '',
       uninstallError: null,
       staged: false,
     });
@@ -856,12 +886,29 @@ export default function WireGuardPage() {
         : message;
     // 一键安装/卸载脚本独立加载：失败不影响 .conf 展示（如设备自持私钥的 peer 无脚本可用）
     void runWireGuardAction(hubId, 'peer_install_script', { peer: peer.name })
-      .then((scriptEnvelope) => {
+      .then(async (scriptEnvelope) => {
+        const script = scriptEnvelope.ok ? clientConfigText(scriptEnvelope) : '';
+        let scriptCommand = '';
+        if (script) {
+          try {
+            scriptCommand = (
+              await createBootstrapCommand({
+                script,
+                kind: 'wg-peer',
+                nodeId: hubId,
+                sudo: true,
+              })
+            ).command;
+          } catch {
+            // 引导票据不可用时保留完整脚本展示
+          }
+        }
         setExportState((prev) =>
           prev
             ? {
                 ...prev,
-                script: scriptEnvelope.ok ? clientConfigText(scriptEnvelope) : '',
+                script,
+                scriptCommand,
                 scriptError: scriptEnvelope.ok
                   ? null
                   : translateExportError(scriptEnvelope.error?.message ?? ''),
@@ -875,18 +922,36 @@ export default function WireGuardPage() {
             ? {
                 ...prev,
                 script: '',
+                scriptCommand: '',
                 scriptError: translateExportError(errorMessage(error, zh.wireguard.scriptUnavailable)),
               }
             : prev,
         );
       });
     void runWireGuardAction(hubId, 'peer_uninstall_script', { peer: peer.name })
-      .then((uninstallEnvelope) => {
+      .then(async (uninstallEnvelope) => {
+        const uninstall = uninstallEnvelope.ok ? clientConfigText(uninstallEnvelope) : '';
+        let uninstallCommand = '';
+        if (uninstall) {
+          try {
+            uninstallCommand = (
+              await createBootstrapCommand({
+                script: uninstall,
+                kind: 'wg-peer',
+                nodeId: hubId,
+                sudo: true,
+              })
+            ).command;
+          } catch {
+            // 引导票据不可用时保留完整脚本展示
+          }
+        }
         setExportState((prev) =>
           prev
             ? {
                 ...prev,
-                uninstall: uninstallEnvelope.ok ? clientConfigText(uninstallEnvelope) : '',
+                uninstall,
+                uninstallCommand,
                 uninstallError: uninstallEnvelope.ok
                   ? null
                   : translateExportError(uninstallEnvelope.error?.message ?? ''),
@@ -900,6 +965,7 @@ export default function WireGuardPage() {
             ? {
                 ...prev,
                 uninstall: '',
+                uninstallCommand: '',
                 uninstallError: translateExportError(
                   errorMessage(error, zh.wireguard.uninstallUnavailable),
                 ),
@@ -2037,6 +2103,7 @@ interface MigrationResult {
   peerName: string;
   address: string;
   script: string;
+  command?: string;
 }
 
 function MigrationDrawer({
@@ -2101,11 +2168,25 @@ function MigrationDrawer({
       if (!envelope.ok) throw new Error(envelope.error?.message ?? zh.wireguard.scriptUnavailable);
       const script = clientConfigText(envelope);
       if (!script) throw new Error(zh.wireguard.scriptUnavailable);
+      let command: string | undefined;
+      try {
+        command = (
+          await createBootstrapCommand({
+            script,
+            kind: 'wg-peer',
+            nodeId: targetId,
+            sudo: true,
+          })
+        ).command;
+      } catch {
+        // 引导票据不可用时保留完整脚本展示
+      }
       setResult({
         nodeName: targetName,
         peerName: planned.name,
         address: planned.allowedIps[0] ?? '',
         script,
+        command,
       });
       await queryClient.invalidateQueries({ queryKey: ['hubs', targetId] });
       await onDone();
@@ -2161,7 +2242,18 @@ function MigrationDrawer({
                 { key: zh.wireguard.colAddress, value: result.address, mono: true },
               ]}
             />
-            <CodeBlock code={result.script} label={`${result.peerName}-install.sh`} />
+            <CodeBlock
+              code={result.command || result.script}
+              label={result.command ? zh.hostOps.installCommand : `${result.peerName}-install.sh`}
+            />
+            {result.command ? (
+              <>
+                <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                <AdvancedSection title={zh.agent.viewFullScript}>
+                  <CodeBlock code={result.script} label={`${result.peerName}-install.sh`} />
+                </AdvancedSection>
+              </>
+            ) : null}
             <Banner tone="warn" title={zh.wireguard.migrateSourceHint} />
           </>
         ) : (
@@ -2466,7 +2558,18 @@ function ExportDrawer({
           state.uninstall ? (
             <>
               <Banner tone="info" title={zh.wireguard.uninstallUsage} />
-              <CodeBlock code={state.uninstall} label={`${state.peer.name}-uninstall.sh`} />
+              <CodeBlock
+                code={state.uninstallCommand || state.uninstall}
+                label={state.uninstallCommand ? zh.agent.commandUninstall : `${state.peer.name}-uninstall.sh`}
+              />
+              {state.uninstallCommand ? (
+                <>
+                  <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                  <AdvancedSection title={zh.agent.viewFullScript}>
+                    <CodeBlock code={state.uninstall} label={`${state.peer.name}-uninstall.sh`} />
+                  </AdvancedSection>
+                </>
+              ) : null}
             </>
           ) : state.uninstallError ? (
             <Banner tone="warn" title={zh.wireguard.uninstallUnavailable} description={state.uninstallError} />
@@ -2480,7 +2583,18 @@ function ExportDrawer({
         ) : state.script ? (
           <>
             <Banner tone="info" title={zh.wireguard.scriptUsage} />
-            <CodeBlock code={state.script} label={`${state.peer.name}-install.sh`} />
+            <CodeBlock
+              code={state.scriptCommand || state.script}
+              label={state.scriptCommand ? zh.agent.command : `${state.peer.name}-install.sh`}
+            />
+            {state.scriptCommand ? (
+              <>
+                <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                <AdvancedSection title={zh.agent.viewFullScript}>
+                  <CodeBlock code={state.script} label={`${state.peer.name}-install.sh`} />
+                </AdvancedSection>
+              </>
+            ) : null}
           </>
         ) : state.scriptError ? (
           <Banner tone="warn" title={zh.wireguard.scriptUnavailable} description={state.scriptError} />

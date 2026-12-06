@@ -117,6 +117,24 @@ function uninstallPath(nodeId: string): string {
   return `/api/v1/nodes/${nodeId}/agent/uninstall-command`;
 }
 
+function extractBootstrapUrl(command: string, expectSudo: boolean): string {
+  const escaped = expectSudo ? '\\| sudo bash$' : '\\| bash$';
+  const match = new RegExp(`^curl -fsSL '([^']+)' ${escaped}`).exec(command);
+  expect(match, `expected 1-line bootstrap command, got: ${command}`).not.toBeNull();
+  return match![1]!;
+}
+
+async function redeemBootstrapCommand(
+  ctx: Setup['ctx'],
+  command: string,
+  expectSudo: boolean,
+): Promise<string> {
+  const url = extractBootstrapUrl(command, expectSudo);
+  const res = await ctx.app.request(url, { method: 'GET' }, ctx.env);
+  expect(res.status, `GET ${url}`).toBe(200);
+  return res.text();
+}
+
 async function generateCommand(
   setupValue: Setup,
   kind: 'install' | 'upgrade' | 'uninstall',
@@ -137,7 +155,7 @@ async function generateCommand(
 // ---------------------------------------------------------------------------
 
 describe('install-command', () => {
-  it('system 模式：下载校验 + 写 token + sudo install.sh --system', async () => {
+  it('system 模式：返回一行 bootstrap 命令，下载校验 + 内嵌 token + sudo install.sh --system', async () => {
     const value = await setup();
     const { status, body } = await generateCommand(value, 'install', {
       mode: 'system',
@@ -149,24 +167,31 @@ describe('install-command', () => {
     expect(parsed.mode).toBe('system');
     expect(parsed.packageUrl).toBe(PACKAGE_URL);
     expect(parsed.sha256).toBe(SHA256); // 统一小写
+    expect(parsed.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000));
 
-    const command = parsed.command;
-    expect(command).toContain('set -euo pipefail');
-    expect(command).toContain(`curl -fsSL ${shellQuote(PACKAGE_URL)} -o "$tmp/agent.tgz"`);
-    expect(command).toContain(`printf '%s  %s\\n' ${shellQuote(SHA256)} "$tmp/agent.tgz" | sha256sum -c -`);
-    expect(command).toContain('tar -xzf "$tmp/agent.tgz" -C "$tmp"');
-    expect(command.startsWith('(')).toBe(true);
-    expect(command.trimEnd().endsWith(')')).toBe(true);
-    expect(command).toContain('read -rs KHC_TOKEN </dev/tty');
-    expect(command).not.toContain('| sudo install -d');
-    expect(command).toContain("printf '粘贴节点 token（输入不回显）: ' >&2");
-    expect(command).toContain('read -rs KHC_TOKEN');
-    expect(command).toContain('cd "$tmp"/khc-agent-*');
-    expect(command).toContain('sudo ./install.sh --system');
-    expect(command).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
-    expect(command).not.toContain('--user');
-    expect(command).not.toContain('--no-start');
-    await assertBashSyntax(command);
+    const script = parsed.script ?? '';
+    expect(script).toContain('set -euo pipefail');
+    expect(script).toContain(`curl -fsSL ${shellQuote(PACKAGE_URL)} -o "$tmp/agent.tgz"`);
+    expect(script).toContain(`printf '%s  %s\\n' ${shellQuote(SHA256)} "$tmp/agent.tgz" | sha256sum -c -`);
+    expect(script).toContain('tar -xzf "$tmp/agent.tgz" -C "$tmp"');
+    expect(script.startsWith('#!/usr/bin/env bash\nmain() {')).toBe(true);
+    expect(script.trimEnd().endsWith('main "$@"')).toBe(true);
+    expect(script).toContain('sudo install -d -m 0750 /etc/khc-agent');
+    expect(script).toContain('sudo install -m 0600 "$tmp/token" /etc/khc-agent/token');
+    expect(script).toContain(value.node.token);
+    expect(script).not.toContain('read -rs KHC_TOKEN');
+    expect(script).not.toContain('| sudo install -d');
+    expect(script).toContain('cd "$tmp"/khc-agent-*');
+    expect(script).toContain('sudo ./install.sh --system');
+    expect(script).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
+    expect(script).not.toContain('--user');
+    expect(script).not.toContain('--no-start');
+    await assertBashSyntax(script);
+
+    // 一行命令可直接兑换到相同 script（限流/计次规则由 bootstrap.test.ts 覆盖）
+    expect(parsed.command).not.toContain(value.node.token);
+    const redeemed = await redeemBootstrapCommand(value.ctx, parsed.command, true);
+    expect(redeemed).toBe(script);
   });
 
   it('user 模式：token 写到 $HOME/.config、不 sudo、install.sh --user', async () => {
@@ -177,15 +202,19 @@ describe('install-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('install -d -m 0750 ~/.config/khc-agent');
-    expect(command).toContain('~/.config/khc-agent/token');
-    expect(command).toContain('read -rs KHC_TOKEN </dev/tty');
-    expect(command).toContain('./install.sh --user');
-    expect(command).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
-    expect(command).not.toContain('sudo');
-    expect(command).not.toContain('/etc/khc-agent');
-    await assertBashSyntax(command);
+    const parsed = agentCommandResponseSchema.parse(body);
+    extractBootstrapUrl(parsed.command, false);
+    expect(parsed.command).not.toContain('sudo');
+    const script = parsed.script ?? '';
+    expect(script).toContain('install -d -m 0750 ~/.config/khc-agent');
+    expect(script).toContain('~/.config/khc-agent/token');
+    expect(script).toContain(value.node.token);
+    expect(script).not.toContain('read -rs KHC_TOKEN');
+    expect(script).toContain('./install.sh --user');
+    expect(script).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
+    expect(script).not.toContain('sudo');
+    expect(script).not.toContain('/etc/khc-agent');
+    await assertBashSyntax(script);
   });
 
   it('installOptions：--with-caddy/--tls/--tls-cn 追加到 install.sh；--tls-cn 只随自签下发', async () => {
@@ -197,9 +226,9 @@ describe('install-command', () => {
       installOptions: { withCaddy: true, tls: true, tlsCn: 'agent.example.com' },
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('--with-caddy --tls --tls-cn agent.example.com');
-    await assertBashSyntax(command);
+    const script = agentCommandResponseSchema.parse(body).script ?? '';
+    expect(script).toContain('--with-caddy --tls --tls-cn agent.example.com');
+    await assertBashSyntax(script);
 
     // 域名节点默认：只带 Caddy；--tls-cn 只对自签生效，非自签时不再下发
     const domain = await generateCommand(value, 'install', {
@@ -208,22 +237,76 @@ describe('install-command', () => {
       sha256: SHA256,
       installOptions: { withCaddy: true, tls: false, tlsCn: 'agent.example.com' },
     });
-    const domainCommand = agentCommandResponseSchema.parse(domain.body).command;
-    expect(domainCommand).toContain('--with-caddy');
-    expect(domainCommand).not.toContain('--tls-cn');
+    const domainScript = agentCommandResponseSchema.parse(domain.body).script ?? '';
+    expect(domainScript).toContain('--with-caddy');
+    expect(domainScript).not.toContain('--tls-cn');
     // 不带自签 --tls（--tls-cert / --tls-key 是别的参数）
-    expect(domainCommand).not.toMatch(/--tls(?!-cert|-key)/);
-    await assertBashSyntax(domainCommand);
+    expect(domainScript).not.toMatch(/--tls(?!-cert|-key)/);
+    await assertBashSyntax(domainScript);
 
     const plain = await generateCommand(value, 'install', {
       mode: 'system',
       packageUrl: PACKAGE_URL,
       sha256: SHA256,
     });
-    const plainCommand = agentCommandResponseSchema.parse(plain.body).command;
-    expect(plainCommand).not.toContain('--with-caddy');
-    expect(plainCommand).not.toMatch(/--tls(?!-cert|-key)/);
-    expect(plainCommand).not.toContain('--tls-cn');
+    const plainScript = agentCommandResponseSchema.parse(plain.body).script ?? '';
+    expect(plainScript).not.toContain('--with-caddy');
+    expect(plainScript).not.toMatch(/--tls(?!-cert|-key)/);
+    expect(plainScript).not.toContain('--tls-cn');
+  });
+
+  it('重装闭环：节点已配置 caddy-site / wireguard / port-forward 时自动带齐对应 --with-* 包参数（system 模式）', async () => {
+    const value = await setup();
+    await value.ctx.apps.put(value.node.id, 'caddy-site', {
+      config: { sites: [] },
+      schemaVersion: 1,
+      actor: 'admin',
+    });
+    await value.ctx.apps.put(value.node.id, 'wireguard', {
+      config: { enabled: true, peers: [] },
+      schemaVersion: 1,
+      actor: 'admin',
+    });
+    await value.ctx.apps.put(value.node.id, 'port-forward', {
+      config: { forwards: [{ name: 'f1', listenPort: 10080, targetHost: '127.0.0.1', targetPort: 80 }] },
+      schemaVersion: 1,
+      actor: 'admin',
+    });
+
+    const sysRes = await generateCommand(value, 'install', {
+      mode: 'system',
+      packageUrl: PACKAGE_URL,
+      sha256: SHA256,
+    });
+    expect(sysRes.status).toBe(200);
+    const sysScript = agentCommandResponseSchema.parse(sysRes.body).script ?? '';
+    expect(sysScript).toContain('--with-caddy --with-wireguard --with-socat');
+    await assertBashSyntax(sysScript);
+
+    // port-forward 规则清空 & user 模式下不附加系统包参数
+    await value.ctx.apps.put(value.node.id, 'port-forward', {
+      config: { forwards: [] },
+      schemaVersion: 1,
+      actor: 'admin',
+    });
+    const sysAfterClear = await generateCommand(value, 'install', {
+      mode: 'system',
+      packageUrl: PACKAGE_URL,
+      sha256: SHA256,
+    });
+    const sysAfterScript = agentCommandResponseSchema.parse(sysAfterClear.body).script ?? '';
+    expect(sysAfterScript).toContain('--with-caddy --with-wireguard');
+    expect(sysAfterScript).not.toContain('--with-socat');
+
+    const userRes = await generateCommand(value, 'install', {
+      mode: 'user',
+      packageUrl: PACKAGE_URL,
+      sha256: SHA256,
+    });
+    const userScript = agentCommandResponseSchema.parse(userRes.body).script ?? '';
+    expect(userScript).not.toContain('--with-caddy');
+    expect(userScript).not.toContain('--with-wireguard');
+    expect(userScript).not.toContain('--with-socat');
   });
 
   it('https 入口节点：install 带约定路径的 --tls-cert/--tls-key（system 与 user 各一套），不带 --insecure-http', async () => {
@@ -233,35 +316,35 @@ describe('install-command', () => {
       packageUrl: PACKAGE_URL,
       sha256: SHA256,
     });
-    const systemCommand = agentCommandResponseSchema.parse(system.body).command;
-    expect(systemCommand).toContain(`--tls-cert ${SYSTEM_TLS_CERT} --tls-key ${SYSTEM_TLS_KEY}`);
-    expect(systemCommand).toContain('/etc/khc-agent/tls/fullchain.pem');
-    expect(systemCommand).not.toContain('--insecure-http');
+    const systemScript = agentCommandResponseSchema.parse(system.body).script ?? '';
+    expect(systemScript).toContain(`--tls-cert ${SYSTEM_TLS_CERT} --tls-key ${SYSTEM_TLS_KEY}`);
+    expect(systemScript).toContain('/etc/khc-agent/tls/fullchain.pem');
+    expect(systemScript).not.toContain('--insecure-http');
     // 域名 + system：证书缺失时由 install.sh 自动签（ALPN:443），不再要求预置证书
-    expect(systemCommand).toContain("--acme 'hub.example.com'");
-    expect(systemCommand).toContain('自动用 ACME 签发');
-    expect(systemCommand).not.toContain('缺少可信 TLS 证书');
-    expect(systemCommand).toContain('sudo ./install.sh --system --check');
-    await assertBashSyntax(systemCommand);
+    expect(systemScript).toContain("--acme 'hub.example.com'");
+    expect(systemScript).toContain('自动用 ACME 签发');
+    expect(systemScript).not.toContain('缺少可信 TLS 证书');
+    expect(systemScript).toContain('sudo ./install.sh --system --check');
+    await assertBashSyntax(systemScript);
 
     const user = await generateCommand(value, 'install', {
       mode: 'user',
       packageUrl: PACKAGE_URL,
       sha256: SHA256,
     });
-    const userCommand = agentCommandResponseSchema.parse(user.body).command;
+    const userScript = agentCommandResponseSchema.parse(user.body).script ?? '';
     // ~ 不加引号，由 shell 展开成绝对路径（install.sh 只接受绝对路径）
-    expect(userCommand).toContain(`--tls-cert ${USER_TLS_CERT} --tls-key ${USER_TLS_KEY}`);
-    expect(userCommand).not.toContain("'~");
-    expect(userCommand).toContain('cert="$HOME/.config/khc-agent/tls/fullchain.pem"');
-    // user 模式无法绑定 443 自动签发，仍保留手动签发指引，并在 token 之前失败
-    expect(userCommand).toContain('缺少可信 TLS 证书');
-    const certCheckAt = userCommand.indexOf('if [ ! -s "$cert" ]');
-    const tokenAt = userCommand.indexOf('read -rs KHC_TOKEN');
+    expect(userScript).toContain(`--tls-cert ${USER_TLS_CERT} --tls-key ${USER_TLS_KEY}`);
+    expect(userScript).not.toContain("'~");
+    expect(userScript).toContain('cert="$HOME/.config/khc-agent/tls/fullchain.pem"');
+    // user 模式无法绑定 443 自动签发，仍保留手动签发指引，并在写入 token 之前失败
+    expect(userScript).toContain('缺少可信 TLS 证书');
+    const certCheckAt = userScript.indexOf('if [ ! -s "$cert" ]');
+    const tokenAt = userScript.indexOf('~/.config/khc-agent/token');
     expect(certCheckAt).toBeGreaterThan(-1);
     expect(tokenAt).toBeGreaterThan(certCheckAt);
-    expect(userCommand).toContain('./install.sh --user --check');
-    await assertBashSyntax(userCommand);
+    expect(userScript).toContain('./install.sh --user --check');
+    await assertBashSyntax(userScript);
   });
 
   it('https + 裸 IP：前置提示明确阻断，不降级为自签或明文', async () => {
@@ -284,12 +367,12 @@ describe('install-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('裸 IP 的 HTTPS');
-    expect(command).toContain('Cloudflare Tunnel');
-    expect(command).not.toContain('--insecure-http');
-    expect(command).not.toContain('--tls-self-signed');
-    await assertBashSyntax(command);
+    const script = agentCommandResponseSchema.parse(body).script ?? '';
+    expect(script).toContain('裸 IP 的 HTTPS');
+    expect(script).toContain('Cloudflare Tunnel');
+    expect(script).not.toContain('--insecure-http');
+    expect(script).not.toContain('--tls-self-signed');
+    await assertBashSyntax(script);
   });
 
   it('http 入口节点：install/upgrade 显式带 --insecure-http，且不带 --tls-cert', async () => {
@@ -313,11 +396,11 @@ describe('install-command', () => {
         sha256: SHA256,
       });
       expect(status, kind).toBe(200);
-      const command = agentCommandResponseSchema.parse(body).command;
-      expect(command, kind).toContain('--insecure-http');
-      expect(command, kind).toContain('--port 8880');
-      expect(command, kind).not.toContain('--tls-cert');
-      await assertBashSyntax(command);
+      const script = agentCommandResponseSchema.parse(body).script ?? '';
+      expect(script, kind).toContain('--insecure-http');
+      expect(script, kind).toContain('--port 8880');
+      expect(script, kind).not.toContain('--tls-cert');
+      await assertBashSyntax(script);
     }
   });
 
@@ -342,10 +425,10 @@ describe('install-command', () => {
         sha256: SHA256,
       });
       expect(status, kind).toBe(200);
-      const command = agentCommandResponseSchema.parse(body).command;
-      expect(command, kind).toContain(`--host ${AGENT_DEFAULT_HOST} --port 443`);
-      expect(command, kind).not.toContain('--port 8880');
-      await assertBashSyntax(command);
+      const script = agentCommandResponseSchema.parse(body).script ?? '';
+      expect(script, kind).toContain(`--host ${AGENT_DEFAULT_HOST} --port 443`);
+      expect(script, kind).not.toContain('--port 8880');
+      await assertBashSyntax(script);
     }
   });
 
@@ -357,11 +440,11 @@ describe('install-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).not.toContain('--tls-cert');
-    expect(command).not.toContain('--tls-key');
-    expect(command).not.toContain('--insecure-http');
-    await assertBashSyntax(command);
+    const script = agentCommandResponseSchema.parse(body).script ?? '';
+    expect(script).not.toContain('--tls-cert');
+    expect(script).not.toContain('--tls-key');
+    expect(script).not.toContain('--insecure-http');
+    await assertBashSyntax(script);
   });
 
   it('纯函数未声明 endpointScheme 时不追加任何传输参数', () => {
@@ -399,10 +482,10 @@ describe('install-command', () => {
         sha256: SHA256,
       });
       expect(status, kind).toBe(200);
-      const command = agentCommandResponseSchema.parse(body).command;
-      expect(command, kind).toContain(`--node-id ${shellQuote(value.node.id)}`);
-      expect(command, kind).not.toContain('--live-origins');
-      await assertBashSyntax(command);
+      const script = agentCommandResponseSchema.parse(body).script ?? '';
+      expect(script, kind).toContain(`--node-id ${shellQuote(value.node.id)}`);
+      expect(script, kind).not.toContain('--live-origins');
+      await assertBashSyntax(script);
     }
   });
 
@@ -415,10 +498,10 @@ describe('install-command', () => {
       installOptions: { withCaddy: true, tls: true, tlsCn: 'agent.example.com' },
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).not.toContain('--with-caddy');
-    expect(command).not.toContain('--tls-cn');
-    await assertBashSyntax(command);
+    const script = agentCommandResponseSchema.parse(body).script ?? '';
+    expect(script).not.toContain('--with-caddy');
+    expect(script).not.toContain('--tls-cn');
+    await assertBashSyntax(script);
   });
 
   it('三种命令响应都带 Cache-Control: no-store', async () => {
@@ -433,7 +516,7 @@ describe('install-command', () => {
     }
   });
 
-  it('install 响应单独返回 token，命令文本不包含 token', async () => {
+  it('install 响应不再单独回显明文 token：一行命令无 token，完整脚本已内嵌', async () => {
     const value = await setup();
     const path = installPath(value.node.id);
     const res = await post(value.ctx, value.cookie, path, {
@@ -444,10 +527,19 @@ describe('install-command', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('no-store');
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body.token).toBe(value.node.token);
-    expect(Object.keys(body).sort()).toEqual(['command', 'mode', 'packageUrl', 'sha256', 'token']);
-    expect(String(body.command)).toContain('read -rs KHC_TOKEN');
+    expect(body.token).toBeUndefined();
+    expect(Object.keys(body).sort()).toEqual([
+      'command',
+      'expiresAt',
+      'mode',
+      'packageUrl',
+      'script',
+      'sha256',
+    ]);
+    extractBootstrapUrl(String(body.command), true);
     expect(String(body.command)).not.toContain(value.node.token);
+    expect(String(body.script)).toContain(value.node.token);
+    expect(String(body.script)).not.toContain('read -rs KHC_TOKEN');
   });
 });
 
@@ -460,12 +552,14 @@ describe('upgrade-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('sudo ./install.sh --system --no-start');
-    expect(command).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
-    expect(command).toContain('sudo systemctl restart khc-agent');
-    expect(command).not.toContain('/etc/khc-agent/token');
-    await assertBashSyntax(command);
+    const parsed = agentCommandResponseSchema.parse(body);
+    extractBootstrapUrl(parsed.command, true);
+    const script = parsed.script ?? '';
+    expect(script).toContain('sudo ./install.sh --system --no-start');
+    expect(script).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
+    expect(script).toContain('sudo systemctl restart khc-agent');
+    expect(script).not.toContain('/etc/khc-agent/token');
+    await assertBashSyntax(script);
   });
 
   it('user 模式：systemctl --user restart、无 sudo', async () => {
@@ -476,12 +570,15 @@ describe('upgrade-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('./install.sh --user --no-start');
-    expect(command).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
-    expect(command).toContain('systemctl --user restart khc-agent');
-    expect(command).not.toContain('sudo');
-    await assertBashSyntax(command);
+    const parsed = agentCommandResponseSchema.parse(body);
+    extractBootstrapUrl(parsed.command, false);
+    expect(parsed.command).not.toContain('sudo');
+    const script = parsed.script ?? '';
+    expect(script).toContain('./install.sh --user --no-start');
+    expect(script).toContain(`--host ${AGENT_DEFAULT_HOST} --port 8443`);
+    expect(script).toContain('systemctl --user restart khc-agent');
+    expect(script).not.toContain('sudo');
+    await assertBashSyntax(script);
   });
 });
 
@@ -496,14 +593,15 @@ describe('uninstall-command', () => {
     });
     expect(status).toBe(200);
     const parsed = agentCommandResponseSchema.parse(body);
-    const command = parsed.command;
-    expect(command).toContain('sudo ./uninstall.sh --purge --system');
-    expect(command).toContain('sha256sum -c -');
-    expect(command).toContain('tar -xzf "$tmp/agent.tgz" -C "$tmp"');
-    expect(command).not.toContain(value.node.token);
-    expect(command).not.toContain('--host');
-    expect(command).not.toContain('/etc/khc-agent/token');
-    await assertBashSyntax(command);
+    extractBootstrapUrl(parsed.command, true);
+    const script = parsed.script ?? '';
+    expect(script).toContain('sudo ./uninstall.sh --purge --system');
+    expect(script).toContain('sha256sum -c -');
+    expect(script).toContain('tar -xzf "$tmp/agent.tgz" -C "$tmp"');
+    expect(script).not.toContain(value.node.token);
+    expect(script).not.toContain('--host');
+    expect(script).not.toContain('/etc/khc-agent/token');
+    await assertBashSyntax(script);
   });
 
   it('不传包地址/sha256：由 Worker 注入已签名发布包；未配置清单时 503', async () => {
@@ -521,12 +619,14 @@ describe('uninstall-command', () => {
       sha256: SHA256,
     });
     expect(status).toBe(200);
-    const command = agentCommandResponseSchema.parse(body).command;
-    expect(command).toContain('./uninstall.sh --user');
-    expect(command).not.toContain('--purge');
-    expect(command).not.toContain('sudo');
-    expect(command).not.toContain(value.node.token);
-    await assertBashSyntax(command);
+    const parsed = agentCommandResponseSchema.parse(body);
+    extractBootstrapUrl(parsed.command, false);
+    const script = parsed.script ?? '';
+    expect(script).toContain('./uninstall.sh --user');
+    expect(script).not.toContain('--purge');
+    expect(script).not.toContain('sudo');
+    expect(script).not.toContain(value.node.token);
+    await assertBashSyntax(script);
   });
 
   it('purge=false 显式传入时不出现 --purge', async () => {
@@ -537,8 +637,9 @@ describe('uninstall-command', () => {
       sha256: SHA256,
       purge: false,
     });
-    expect(String(body.command)).toContain('sudo ./uninstall.sh --system');
-    expect(String(body.command)).not.toContain('--purge');
+    const parsed = agentCommandResponseSchema.parse(body);
+    expect(parsed.script).toContain('sudo ./uninstall.sh --system');
+    expect(parsed.script).not.toContain('--purge');
   });
 });
 
@@ -720,7 +821,9 @@ describe('审计', () => {
       expect(entry.actor).toBeTruthy();
       expect(entry.detail?.mode).toBeTruthy();
     }
-    expect(entries[2]?.detail).toEqual({ type: 'uninstall', mode: 'system', purge: true });
+    expect(entries[2]?.detail).toMatchObject({ type: 'uninstall', mode: 'system', purge: true });
+    expect(typeof entries[2]?.detail?.ticketId).toBe('string');
+    expect(String(entries[2]?.detail?.ticketId)).toMatch(/^bt_/);
   });
 
   it('审计与响应头都不泄漏 token / command', async () => {
@@ -1092,9 +1195,9 @@ describe('release source 约束', () => {
     const parsed = agentCommandResponseSchema.parse(body);
     expect(parsed.packageUrl).toBe(release.url);
     expect(parsed.sha256).toBe(release.sha256);
-    expect(parsed.command).toContain(release.url);
-    expect(parsed.command).toContain(release.sha256);
-    await assertBashSyntax(parsed.command);
+    expect(parsed.script).toContain(release.url);
+    expect(parsed.script).toContain(release.sha256);
+    await assertBashSyntax(parsed.script ?? '');
   });
 });
 
@@ -1142,13 +1245,14 @@ describe('bootstrap/tls 与面板证书直拉安装命令', () => {
       });
       expect(cmdRes.status, mode).toBe(200);
       const parsed = agentCommandResponseSchema.parse(await cmdRes.json());
-      expect(parsed.command, mode).toContain(
+      const script = parsed.script ?? '';
+      expect(script, mode).toContain(
         `--tls-bootstrap-url 'http://localhost/api/v1/nodes/${created.node.id}/bootstrap/tls'`,
       );
-      expect(parsed.command, mode).not.toContain('--acme');
-      expect(parsed.command, mode).not.toContain('缺少可信 TLS 证书');
-      expect(parsed.command, mode).toContain('--with-caddy');
-      await assertBashSyntax(parsed.command);
+      expect(script, mode).not.toContain('--acme');
+      expect(script, mode).not.toContain('缺少可信 TLS 证书');
+      expect(script, mode).toContain('--with-caddy');
+      await assertBashSyntax(script);
     }
 
     // 使用节点 token 签名拉取证书：无需管理员 Cookie，返回 PEM 且带 no-store
@@ -1270,11 +1374,13 @@ describe('bootstrap/tls 与面板证书直拉安装命令', () => {
       ctx.env,
     );
     expect(res1.status).toBe(200);
-    const cmd1 = agentCommandResponseSchema.parse(await res1.json()).command;
-    expect(cmd1).toContain(
+    const parsed1 = agentCommandResponseSchema.parse(await res1.json());
+    expect(parsed1.command).toContain('https://panel.example.com/api/v1/bootstrap/');
+    expect(parsed1.command).not.toContain('workers.dev');
+    expect(parsed1.script).toContain(
       `--tls-bootstrap-url 'https://panel.example.com/api/v1/nodes/${created.node.id}/bootstrap/tls'`,
     );
-    expect(cmd1).not.toContain('workers.dev');
+    expect(parsed1.script).not.toContain('workers.dev');
 
     // 带白名单非 workers.dev Origin 时优先采用实际访问域名
     const res2 = await ctx.app.request(
@@ -1287,8 +1393,9 @@ describe('bootstrap/tls 与面板证书直拉安装命令', () => {
       ctx.env,
     );
     expect(res2.status).toBe(200);
-    const cmd2 = agentCommandResponseSchema.parse(await res2.json()).command;
-    expect(cmd2).toContain(
+    const parsed2 = agentCommandResponseSchema.parse(await res2.json());
+    expect(parsed2.command).toContain('https://panel-alt.example.com/api/v1/bootstrap/');
+    expect(parsed2.script).toContain(
       `--tls-bootstrap-url 'https://panel-alt.example.com/api/v1/nodes/${created.node.id}/bootstrap/tls'`,
     );
   });

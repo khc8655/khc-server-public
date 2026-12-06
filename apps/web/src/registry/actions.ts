@@ -397,6 +397,12 @@ export const actions = {
     level: 'L1',
     icon: 'x',
   },
+  'agent.rotateToken': {
+    kind: 'update',
+    label: 'agent.rotateToken',
+    level: 'L2',
+    icon: 'refresh',
+  },
   'node.mode.open': {
     kind: 'read',
     label: 'node.mode.open',
@@ -590,6 +596,12 @@ export const actions = {
   'hostOps.probe': {
     kind: 'read',
     label: 'hostOps.probe',
+    icon: 'refresh',
+  },
+  'hostOps.peerReonboard': {
+    kind: 'update',
+    label: 'hostOps.peerReonboard',
+    level: 'L1',
     icon: 'refresh',
   },
   'hostOps.peerUpgradeScript': {

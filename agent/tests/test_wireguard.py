@@ -2984,3 +2984,84 @@ class ClientEndpointRouteTests(unittest.TestCase):
         self.assertEqual(len(ups), 1)
         self.assertIn("ip -6 route replace 2001:db8::1/128", ups[0])
         self.assertNotIn("[", ups[0])
+
+
+class IptablesAutoHealAndJournalTests(WireGuardTestBase):
+    """缺 iptables 时在 install/apply 前自愈安装；unit 启动失败直接透传 journal 报错行。"""
+
+    def test_apply_auto_installs_missing_iptables_before_wg_quick_start(self) -> None:
+        installed_iptables = {"done": False}
+        self.runner.unit_active = False
+
+        def handle(cmd: list[str]) -> RunResult | None:
+            if cmd[:2] == ["iptables", "--version"]:
+                return RunResult(
+                    cmd=cmd,
+                    rc=0 if installed_iptables["done"] else 127,
+                    stdout="iptables v1.8.9\n" if installed_iptables["done"] else "",
+                    stderr="" if installed_iptables["done"] else "iptables: command not found\n",
+                )
+            if "apt-get" in cmd and "install" in cmd and cmd[-1] == "iptables":
+                installed_iptables["done"] = True
+                return RunResult(cmd=cmd, rc=0, stdout="Setting up iptables\n")
+            if cmd[:2] == ["apt-get", "--version"]:
+                return RunResult(cmd=cmd, rc=0, stdout="apt 2.6\n")
+            return None
+
+        self.runner.overrides.append(handle)
+        with mock.patch("adapters.wireguard.shutil.which", return_value=None):
+            with mock.patch("khc.pkg.shutil.which", return_value=None):
+                result = self.apply()
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(installed_iptables["done"])
+        self.assertTrue(
+            any("apt-get" in call and "iptables" in call for call in self.runner.calls),
+            self.runner.calls,
+        )
+
+    def test_install_auto_installs_missing_iptables(self) -> None:
+        installed_iptables = {"done": False}
+
+        def handle(cmd: list[str]) -> RunResult | None:
+            if cmd[:2] == ["iptables", "--version"]:
+                return RunResult(
+                    cmd=cmd,
+                    rc=0 if installed_iptables["done"] else 127,
+                    stdout="iptables v1.8.9\n" if installed_iptables["done"] else "",
+                )
+            if "apt-get" in cmd and "install" in cmd and cmd[-1] == "iptables":
+                installed_iptables["done"] = True
+                return RunResult(cmd=cmd, rc=0, stdout="Setting up iptables\n")
+            if cmd[:2] == ["apt-get", "--version"]:
+                return RunResult(cmd=cmd, rc=0, stdout="apt 2.6\n")
+            return None
+
+        self.runner.overrides.append(handle)
+        with mock.patch("adapters.wireguard.which_wg_quick", return_value="/usr/bin/wg-quick"):
+            with mock.patch("adapters.wireguard.shutil.which", return_value=None):
+                with mock.patch("khc.pkg.shutil.which", return_value=None):
+                    res = self.adapter.install(self.ctx(), self.config())
+        self.assertTrue(installed_iptables["done"])
+        self.assertIn("version", res)
+
+    def test_unit_start_failure_surfaces_journal_tail(self) -> None:
+        from khc.util import ApplyFailed
+
+        self.runner.unit_active = False
+        self.runner.fail(
+            lambda cmd: len(cmd) > 2 and cmd[1] == "start" and "wg-quick" in cmd[2],
+            rc=1,
+            stderr="Job for wg-quick@wg0.service failed.",
+        )
+        self.runner.overrides.append(
+            lambda cmd: RunResult(
+                cmd=cmd,
+                rc=0,
+                stdout="[#] iptables -A FORWARD -i wg0 -j ACCEPT\n/usr/bin/wg-quick: line 295: iptables: command not found\n",
+            )
+            if cmd[:2] == ["journalctl", "-u"]
+            else None
+        )
+        with self.assertRaises(ApplyFailed) as caught:
+            self.apply()
+        self.assertIn("iptables: command not found", caught.exception.message)
