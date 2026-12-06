@@ -1,4 +1,5 @@
 import { AppError } from './errors';
+import { timed } from './timing';
 
 /**
  * Cloudflare DNS API v4 最小客户端（#E1 / 第 5 步）。
@@ -38,9 +39,15 @@ export interface CfApiBody {
 export type CfFetch = (url: string, init: RequestInit) => Promise<CfFetchResult>;
 
 export const defaultCfFetch: CfFetch = async (url, init) => {
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  const body = (await response.json().catch(() => ({}))) as CfApiBody;
-  return { status: response.status, body };
+  return timed(
+    'ext',
+    async () => {
+      const response = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const body = (await response.json().catch(() => ({}))) as CfApiBody;
+      return { status: response.status, body };
+    },
+    () => 'cf_dns',
+  );
 };
 
 function authHeaders(token: string): RequestInit {

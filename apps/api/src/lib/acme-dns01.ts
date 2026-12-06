@@ -11,6 +11,7 @@ import type { CfDnsZoneRef } from '@khc/contracts';
 import { AppError, badRequest } from './errors';
 import { createTxtRecord, deleteRecord, listZones, type CfFetch } from './cf-dns';
 import { resolveTxtViaPublicDoh } from './doh';
+import { timed } from './timing';
 
 export type AcmeCa = 'letsencrypt' | 'letsencrypt_staging';
 export type AcmeFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -22,7 +23,8 @@ export const ACME_DIRECTORY_URLS: Record<AcmeCa, string> = {
 };
 
 const defaultSleep: AcmeSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const defaultAcmeFetch: AcmeFetch = (url, init) => fetch(url, init);
+const defaultAcmeFetch: AcmeFetch = (url, init) =>
+  timed('ext', () => fetch(url, init), () => 'acme');
 
 const encoder = new TextEncoder();
 

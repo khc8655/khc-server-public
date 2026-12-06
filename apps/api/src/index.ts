@@ -10,6 +10,8 @@ import { D1TunnelRepo } from './db/d1/tunnels';
 import { D1BootstrapTicketRepo } from './db/d1/bootstrap';
 import { HttpAgentClient } from './lib/node-client';
 import type { FetchLike, TcpFetchLike } from './lib/node-client';
+import { createSessionAwareD1 } from './lib/d1-session';
+import { instrumentD1 } from './lib/timing';
 import type { Env } from './types';
 
 export interface WorkerRuntime {
@@ -32,7 +34,7 @@ export interface WorkerRuntimeOptions {
 const runtimeByBinding = new WeakMap<object, WorkerRuntime>();
 
 function buildRuntime(env: Env, options: WorkerRuntimeOptions): WorkerRuntime {
-  const db = env.DB;
+  const db = instrumentD1(createSessionAwareD1(env.DB));
   const nodes = new D1NodeRepo(db);
   // §3.8：preferred_route 是节点创建/配置时选定的接入方案，运行时只走该方案，
   // 不再回写 D1；故不再构造 onRouteSuccess 回调。

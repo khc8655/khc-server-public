@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.58.0] - 2026-12-06
+### Added
+- 恢复分段 `Server-Timing` 实测诊断：仅对已登录且携带 `X-KHC-Debug-Timing: 1` 请求下发各段耗时，前端支持按需开启并汇总接口墙钟。
+- 恢复 D1 Read Replication 就近只读路由与读己之写书签，使控制面常规读取就近命中副本并保持单浏览器顺序一致。
+
 ## [0.57.0] - 2026-12-06
 ### Added
 - WireGuard 页头菜单与抽屉高级区新增「安装 / 修复运行环境」、停用/启用与 L3 彻底卸载入口，任务执行期间自动轮询日志并按需清理 D1 配置（`DELETE /nodes/:id/apps/:app`）。

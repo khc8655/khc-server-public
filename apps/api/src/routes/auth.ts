@@ -21,6 +21,7 @@ import {
   signSession,
 } from '../lib/session';
 import { verifyTotpStep } from '../lib/totp';
+import { buildClearD1BookmarkCookie } from '../lib/d1-session';
 import { requireAuth, verifyAdminPassword } from '../middleware/auth';
 
 const LOGIN_RATE_LIMIT_KEY = 'login:global:fail';
@@ -93,6 +94,7 @@ export function authRoutes(): Hono<AppBindings> {
   router.post('/auth/logout', (c) => {
     const secure = isSecureRequest(c);
     c.header('set-cookie', buildClearSessionCookie(secure));
+    c.header('set-cookie', buildClearD1BookmarkCookie(secure), { append: true });
     return c.json(okResponseSchema.parse({ ok: true }));
   });
 
@@ -102,6 +104,7 @@ export function authRoutes(): Hono<AppBindings> {
     if (settings) await bumpSessionEpoch(settings);
     const secure = isSecureRequest(c);
     c.header('set-cookie', buildClearSessionCookie(secure));
+    c.header('set-cookie', buildClearD1BookmarkCookie(secure), { append: true });
     return c.json(okResponseSchema.parse({ ok: true }));
   });
 

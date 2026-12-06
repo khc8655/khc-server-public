@@ -1,6 +1,7 @@
 /**
  * 节点公网 IP 校验、Cloudflare 边缘段识别与 GeoIP 归属地查询（不写节点、可注入 mock fetch）。
  */
+import { timed } from './timing';
 
 const POS_TTL_MS = 24 * 3_600 * 1000;
 const NEG_TTL_MS = 10 * 60 * 1000;
@@ -332,14 +333,20 @@ async function queryGeoProvider(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(provider.url(ip), {
-      headers: { accept: 'application/json', 'user-agent': 'khc-server/1.0' },
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as unknown;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-    return provider.parse(body as Record<string, unknown>);
+    return await timed(
+      'ext',
+      async () => {
+        const response = await fetchImpl(provider.url(ip), {
+          headers: { accept: 'application/json', 'user-agent': 'khc-server/1.0' },
+          signal: controller.signal,
+        });
+        if (!response.ok) return null;
+        const body = (await response.json()) as unknown;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+        return provider.parse(body as Record<string, unknown>);
+      },
+      () => 'geoip',
+    );
   } catch {
     return null;
   } finally {
