@@ -15,12 +15,15 @@ function isMutating(method: string): boolean {
   return !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
 }
 
-/** 保存类纯 D1 写：`PUT /nodes/:id/apps/:app`（应用配置）与 `PUT /nodes/:id`（节点字段）。 */
-const SAVE_PUT_PATTERN = /^\/api\/v1\/nodes\/[^/]+(?:\/apps\/[^/]+)?$/;
+/** 保存类纯 D1 写：`PUT/DELETE /nodes/:id/apps/:app` 与 `PUT /nodes/:id`。 */
+const NODE_OR_APP_PATH = /^\/api\/v1\/nodes\/[^/]+(?:\/apps\/[^/]+)?$/;
+const APP_CONFIG_PATH = /^\/api\/v1\/nodes\/[^/]+\/apps\/[^/]+$/;
 
-function isSavePut(path: string, method: string): boolean {
-  if (method.toUpperCase() !== 'PUT') return false;
-  return SAVE_PUT_PATTERN.test(path);
+function isSaveWrite(path: string, method: string): boolean {
+  const upper = method.toUpperCase();
+  if (upper === 'PUT') return NODE_OR_APP_PATH.test(path);
+  if (upper === 'DELETE') return APP_CONFIG_PATH.test(path);
+  return false;
 }
 
 /**
@@ -29,16 +32,17 @@ function isSavePut(path: string, method: string): boolean {
  * 所以离线时同样放行。2026-11-07 真机：卸载后节点必然离线，UI 报
  * "控制面无法访问 Hub，写操作已禁用"，等于卸载成了单程票。
  */
-const COMMAND_GEN_PATTERN = /^\/api\/v1\/nodes\/[^/]+\/agent\/(?:install|uninstall)-command$/;
+const COMMAND_GEN_PATTERN =
+  /^\/api\/v1\/nodes\/[^/]+\/(?:agent\/(?:install|uninstall)-command|rotate-token)$/;
 
 export function assertHubWriteAllowed(path: string, init: RequestInit = {}): void {
   if (!active || active.canMutate) return;
   if (!isMutating(init.method ?? 'GET')) return;
   const prefix = `/api/v1/nodes/${encodeURIComponent(active.hubId)}/`;
   if (!path.startsWith(prefix)) return;
-  // 保存类只写 D1（rev+1，applied_rev 保持），离线时仍然允许。
-  if (isSavePut(path, init.method ?? 'GET')) return;
-  // 生成安装/卸载命令是纯文本产出，不下发到 Hub，离线时必须可用。
+  // 保存/清理类只写 D1，离线时仍然允许。
+  if (isSaveWrite(path, init.method ?? 'GET')) return;
+  // 生成安装/卸载命令与重置令牌仅操作控制面，不下发到 Hub，离线时必须可用。
   if (COMMAND_GEN_PATTERN.test(path)) return;
   throw new Error(active.reason || '控制面不可达，执行类操作暂停（保存配置不受影响）');
 }

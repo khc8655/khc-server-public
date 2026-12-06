@@ -488,6 +488,12 @@ export type PutAppConfigRequest = z.infer<typeof putAppConfigRequestSchema>;
 export const appConfigResponseSchema = z.object({ app: appConfigSchema });
 export type AppConfigResponse = z.infer<typeof appConfigResponseSchema>;
 
+export const deleteAppConfigResponseSchema = z.object({
+  ok: z.literal(true),
+  deleted: z.boolean(),
+});
+export type DeleteAppConfigResponse = z.infer<typeof deleteAppConfigResponseSchema>;
+
 export const appConfigListResponseSchema = z.object({
   apps: z.array(appConfigSchema),
   adapters: z.array(

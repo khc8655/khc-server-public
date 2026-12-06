@@ -2308,4 +2308,14 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
       ),
     ).toBe(true);
   });
+
+  it('深链 ?seg=keys 自动切换到 SSH 访问分段', async () => {
+    await renderRoute('/hubs/tyo-1/ops?seg=keys');
+    await waitFor(() => {
+      const calls = requests
+        .filter((req) => req.url.endsWith('/apps/host-ops/call') && req.init?.body)
+        .map((req) => JSON.parse(String(req.init!.body)) as { params: { verb: string } });
+      expect(calls.some((c) => c.params.verb === 'keys.list')).toBe(true);
+    });
+  });
 });

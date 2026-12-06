@@ -38,6 +38,20 @@ const hints = {
       readOnly: true,
       doc: 'docs/diagnostics.md §3.1',
     },
+    {
+      code: 'khc.config.pending_apply',
+      layer: 'config',
+      severity: 'info',
+      title: '配置待生效',
+      summary: '控制面有一项或多项配置尚未成功应用到节点。',
+      impact: '节点仍按旧配置运行。',
+      aliases: ['pending'],
+      causes: ['保存后未点应用', 'apply 失败'],
+      checks: [{ text: '对比 rev 与 appliedRev', kind: 'manual' }],
+      fixes: [{ mode: 'action', actionId: 'app.apply', label: '重新应用', level: 'L2' }],
+      readOnly: true,
+      doc: 'docs/diagnostics.md §3.3',
+    },
   ],
 };
 
@@ -55,6 +69,49 @@ function problemCheck() {
 }
 
 function diagnosticBody(): Record<string, unknown> {
+  if (mode === 'pending_apply_failed') {
+    return {
+      nodeId: 'tyo-1',
+      generatedAt: NOW,
+      durationMs: 250,
+      hintsVersion: '2026-12-06.1',
+      reachable: true,
+      route: 'direct',
+      via: 'tcp',
+      checks: [
+        {
+          id: 'config.sync',
+          code: 'khc.config.pending_apply',
+          severity: 'warn',
+          title: '配置应用失败',
+          detail: '上次 apply 失败：应用失败，已自动回滚：命令执行失败 (rc=1): systemctl start wg-quick@khc0.service',
+          evidence: { failed: 1, apps: 'wireguard（apply_failed）', errorCode: 'apply_failed' },
+        },
+      ],
+    };
+  }
+  if (mode === 'ssh_bruteforce') {
+    return {
+      nodeId: 'tyo-1',
+      generatedAt: NOW,
+      durationMs: 240,
+      hintsVersion: '2026-12-06.1',
+      reachable: true,
+      route: 'direct',
+      via: 'tcp',
+      checks: [
+        {
+          id: 'problem.host-ops.ssh_bruteforce',
+          code: 'khc.host-ops.ssh_bruteforce',
+          severity: 'warn',
+          title: 'SSH 暴力破解告警',
+          detail: '最近 24 小时检测到 120 次 SSH 登录失败',
+          app: 'host-ops',
+          evidence: { count: 120 },
+        },
+      ],
+    };
+  }
   if (mode === 'pending_apply') {
     return {
       nodeId: 'tyo-1',
@@ -129,7 +186,15 @@ function diagnosticBody(): Record<string, unknown> {
   };
 }
 
-let mode: 'issue' | 'error' | 'ok' | 'offline' | 'pending' | 'pending_apply' = 'issue';
+let mode:
+  | 'issue'
+  | 'error'
+  | 'ok'
+  | 'offline'
+  | 'pending'
+  | 'pending_apply'
+  | 'pending_apply_failed'
+  | 'ssh_bruteforce' = 'issue';
 let truncated = false;
 let requests: { url: string; init?: RequestInit }[] = [];
 
@@ -180,7 +245,31 @@ function mockApi() {
         mode = 'ok';
         return json({ ok: true, rev: 2, appliedRev: 2 });
       }
+      if (url === '/api/v1/nodes/tyo-1/apps/wireguard/apply') {
+        mode = 'ok';
+        return json({ ok: true, rev: 4, appliedRev: 4 });
+      }
       if (url.endsWith('/apps/host-ops/call')) {
+        const body = init?.body
+          ? (JSON.parse(String(init.body)) as { params?: { verb?: string; params?: Record<string, unknown> } })
+          : undefined;
+        const verb = body?.params?.verb;
+        if (verb === 'svc.logs') {
+          return json({
+            ok: true,
+            data: {
+              unit: String(body?.params?.params?.unit ?? 'wg-quick@khc0.service'),
+              lines: ['2026-12-06T08:00:00+00:00 hub wg-quick[123]: iptables: No chain/target/match'],
+              count: 1,
+            },
+          });
+        }
+        if (verb === 'keys.list') {
+          return json({ ok: true, data: { keys: [], count: 0 } });
+        }
+        if (verb === 'ssh.users') {
+          return json({ ok: true, data: { users: ['root'], currentUser: 'root' } });
+        }
         // 服务段挂载即读取 svc.list；返回空列表避免错误横幅与诊断抽屉的重试按钮混淆。
         return json({ ok: true, data: { services: [] } });
       }
@@ -298,5 +387,84 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
     await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
     expect((await screen.findAllByText('应用站点：配置待生效')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText(/应用站点（caddy-site） rev 3 尚未在节点生效/)).length).toBeGreaterThan(0);
+  });
+
+  it('wireguard（apply_failed）展示针对性排障命令、直达日志/模块链接与一键重新应用', async () => {
+    mode = 'pending_apply_failed';
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+
+    const row = (await screen.findAllByText('内网穿透：配置应用失败'))
+      .map((element) => element.closest('button'))
+      .find((element): element is HTMLButtonElement => element !== null);
+    if (!row) throw new Error('missing failed apply row');
+    await userEvent.click(row);
+
+    expect(await screen.findByText(/缺少 iptables 等运行依赖导致 PostUp 失败/)).toBeTruthy();
+    expect(await screen.findByText(/systemctl status wg-quick@khc0\.service --no-pager/)).toBeTruthy();
+    expect(screen.queryByText(/对比 rev 与 appliedRev/)).toBeNull();
+    expect(screen.queryByText('人工处理')).toBeNull();
+
+    const wgLink = await screen.findByRole('link', { name: '前往内网穿透页' });
+    expect(wgLink.getAttribute('href')).toBe('/hubs/tyo-1/wireguard');
+    const logsLink = await screen.findByRole('link', { name: '查看 wg-quick@khc0.service 日志' });
+    expect(logsLink.getAttribute('href')).toBe('/hubs/tyo-1/ops?unit=wg-quick%40khc0.service');
+
+    await userEvent.click(screen.getByRole('button', { name: '复制诊断报告' }));
+    const clipboardMock = navigator.clipboard.writeText as unknown as ReturnType<typeof vi.fn>;
+    await waitFor(() => {
+      expect(clipboardMock).toHaveBeenCalled();
+    });
+    const reportText = String(clipboardMock.mock.calls.at(-1)?.[0] ?? '');
+    expect(reportText).toContain('可以这样处理:');
+    expect(reportText).toContain('- [操作] 重新应用');
+    expect(reportText).toContain('- [跳转] 前往内网穿透页 (/hubs/tyo-1/wireguard)');
+    expect(reportText).toContain('systemctl status wg-quick@khc0.service --no-pager');
+
+    await userEvent.click(screen.getByRole('button', { name: '重新应用' }));
+    await waitFor(() => {
+      expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/apps/wireguard/apply')).toBe(true);
+    });
+  });
+
+  it('点击失败单元日志深链自动关闭诊断并打开 svc-logs 抽屉', async () => {
+    mode = 'pending_apply_failed';
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    const row = (await screen.findAllByText('内网穿透：配置应用失败'))
+      .map((element) => element.closest('button'))
+      .find((element): element is HTMLButtonElement => element !== null);
+    if (!row) throw new Error('missing failed apply row');
+    await userEvent.click(row);
+
+    await userEvent.click(await screen.findByRole('link', { name: '查看 wg-quick@khc0.service 日志' }));
+    expect(await screen.findByRole('heading', { name: /wg-quick@khc0\.service/ })).toBeTruthy();
+    expect(await screen.findByText(/iptables: No chain\/target\/match/)).toBeTruthy();
+  });
+
+  it('ssh_bruteforce 适配器问题展示非通用攻略并支持 ?seg=keys 跳转', async () => {
+    mode = 'ssh_bruteforce';
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    const row = (await screen.findAllByText('SSH 暴力破解告警'))
+      .map((element) => element.closest('button'))
+      .find((element): element is HTMLButtonElement => element !== null);
+    if (!row) throw new Error('missing ssh row');
+    await userEvent.click(row);
+
+    expect(screen.queryByText('该应用问题由适配器上报，按说明与技术信息处理')).toBeNull();
+    expect(await screen.findByText(/公网暴露 22 端口且仍开启密码登录/)).toBeTruthy();
+    const sshLink = await screen.findByRole('link', { name: /前往 SSH 访问管理/ });
+    await userEvent.click(sshLink);
+
+    await waitFor(() => {
+      const hostCalls = requests.filter((r) => r.url.endsWith('/apps/host-ops/call') && r.init?.body);
+      expect(
+        hostCalls.some((r) => {
+          const parsed = JSON.parse(String(r.init!.body)) as { params?: { verb?: string } };
+          return parsed.params?.verb === 'keys.list' || parsed.params?.verb === 'ssh.users';
+        }),
+      ).toBe(true);
+    });
   });
 });

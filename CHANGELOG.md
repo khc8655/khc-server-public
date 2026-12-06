@@ -2,6 +2,16 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.57.0] - 2026-12-06
+### Added
+- WireGuard 页头菜单与抽屉高级区新增「安装 / 修复运行环境」、停用/启用与 L3 彻底卸载入口，任务执行期间自动轮询日志并按需清理 D1 配置（`DELETE /nodes/:id/apps/:app`）。
+- 诊断详情接入前端场景排障手册（覆盖全部核心码、适配器/证书/主机告警与失败单元识别），新增一键查看失败单元 `journalctl` 日志、直达处理页面与完整诊断报告导出。
+
+### Fixed
+- 修复 Agent（`0.20.0`）同步 `apply` 12 秒截止时间传给 `systemd-run apt-get` 导致首次补装 `iptables` 超时回滚的问题，补装任务改走独立异步超时控制。
+- 修复 WireGuard（`1.2.0`）缺 `iptables` 时 `installed` 仍报告为 true、启动前未 `reset-failed` 旧单元以及卸载漏清无 `.conf` 残留单元与 `KHC_WG` 链的问题；无配置节点也支持调用 `uninstall`。
+- 修复诊断 `khc.config.pending_apply` 在 `wireguard（apply_failed）` 时无法识别模块名与 `[重新应用]` 动作的缺陷，并对无应用权限的 `DELETE /apps/:app` 与 `rotate-token` 对齐写保护。
+
 ## [0.56.0] - 2026-12-06
 ### Added
 - 新增短期加密引导票据（`0019_bootstrap_tickets.sql`），Hub、WG Peer 与主机运维统一为一行 `curl | sudo bash`（2 小时有效，支持展开或下载脚本）。

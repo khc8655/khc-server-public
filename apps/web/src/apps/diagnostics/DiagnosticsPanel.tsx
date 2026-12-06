@@ -29,6 +29,15 @@ import {
 import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime } from '../../i18n/format';
 import { severityTone } from '../../data/diagnostics';
+import {
+  extractAppsFromCheck,
+  formatPendingAppsTitle,
+  formatPendingDetail,
+  resolveDiagnosticPlaybook,
+  resolveHubRoute,
+  type DiagnosticPlaybook,
+  type PlaybookLink,
+} from './playbooks';
 
 /* ------------------------------------------------------- 修复动作（共享） */
 
@@ -54,13 +63,7 @@ function envelopeError(
 
 /** 应用归属：适配器问题带 `app`；核心码从 evidence.apps 里取第一个应用名。 */
 function appForCheck(check: DiagnosticCheck): string | null {
-  if (check.app) return check.app;
-  const rawApps = check.evidence?.apps;
-  if (typeof rawApps === 'string') {
-    const first = rawApps.split(/[、,;\s]+/).find((token) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(token));
-    if (first) return first;
-  }
-  return null;
+  return extractAppsFromCheck(check)[0] ?? null;
 }
 
 function buildPlan(
@@ -69,10 +72,25 @@ function buildPlan(
   actionId: string,
   label: string,
   params: Record<string, string | number | boolean> = {},
+  overrideApp?: string,
 ): FixPlan | null {
   const id = isActionId(actionId);
   if (!id) return null;
   const ref = { id };
+  if (id === 'app.apply') {
+    const app = overrideApp ?? appForCheck(check);
+    if (!app) return null;
+    const key = `${id}:${app}:${JSON.stringify(params)}`;
+    return {
+      ref,
+      label,
+      key,
+      run: async () => {
+        const envelope = await runAppAction(hubId, app, 'apply');
+        if (!envelope.ok) throw envelopeError(envelope.error, zh.diagnostics.fixFailed);
+      },
+    };
+  }
   const key = `${id}:${JSON.stringify(params)}`;
   if (id === 'wg.apply') {
     return {
@@ -99,19 +117,6 @@ function buildPlan(
       },
     };
   }
-  if (id === 'app.apply') {
-    const app = appForCheck(check);
-    if (!app) return null;
-    return {
-      ref,
-      label,
-      key,
-      run: async () => {
-        const envelope = await runAppAction(hubId, app, 'apply');
-        if (!envelope.ok) throw envelopeError(envelope.error, zh.diagnostics.fixFailed);
-      },
-    };
-  }
   if (id === 'peer.cancelRotation') {
     const peer = typeof params.peer === 'string' ? params.peer : '';
     if (!peer) return null;
@@ -128,19 +133,38 @@ function buildPlan(
   return null;
 }
 
-function buildFixPlan(
+function buildFixPlans(
   hubId: string,
   check: DiagnosticCheck,
   fix: DiagnosticHintFix,
-): FixPlan | null {
-  if (fix.mode !== 'action' || !fix.actionId) return null;
+): FixPlan[] {
+  if (fix.mode !== 'action' || !fix.actionId) return [];
   const id = isActionId(fix.actionId);
-  if (!id) return null;
-  return buildPlan(hubId, check, fix.actionId, fix.label || actionLabel({ id }));
-}
-
-function resolveLink(route: string, hubId: string): string {
-  return route.replace(/:hubId/g, encodeURIComponent(hubId));
+  if (!id) return [];
+  const baseLabel = fix.label || actionLabel({ id });
+  if (id === 'app.apply' && check.code === 'khc.config.pending_apply') {
+    const apps = extractAppsFromCheck(check);
+    if (apps.length > 1) {
+      return apps
+        .map((app) =>
+          buildPlan(
+            hubId,
+            check,
+            fix.actionId!,
+            `${baseLabel}（${PENDING_APP_LABELS[app] ?? app}）`,
+            {},
+            app,
+          ),
+        )
+        .filter((plan): plan is FixPlan => plan !== null);
+    }
+    if (apps.length === 1) {
+      const single = buildPlan(hubId, check, fix.actionId, baseLabel, {}, apps[0]);
+      return single ? [single] : [];
+    }
+  }
+  const plan = buildPlan(hubId, check, fix.actionId, baseLabel);
+  return plan ? [plan] : [];
 }
 
 /* --------------------------------------------------------------- 文案工具 */
@@ -153,7 +177,9 @@ const PENDING_APP_LABELS: Record<string, string> = {
 
 export function formatCheckTitle(check: DiagnosticCheck): string {
   if (check.code !== 'khc.config.pending_apply') return check.title;
-  const source = String(check.evidence?.apps ?? check.detail ?? '');
+  const fromApps = formatPendingAppsTitle(check);
+  if (fromApps !== check.title) return fromApps;
+  const source = String(check.detail ?? '');
   const matched = Object.keys(PENDING_APP_LABELS).filter((key) =>
     new RegExp(`\\b${key}\\b`).test(source),
   );
@@ -163,11 +189,7 @@ export function formatCheckTitle(check: DiagnosticCheck): string {
 }
 
 function formatCheckDetail(check: DiagnosticCheck): string {
-  if (check.code !== 'khc.config.pending_apply' || !check.detail) return check.detail;
-  return check.detail.replace(
-    /\b(caddy-site|wireguard|port-forward)\b/g,
-    (key) => `${PENDING_APP_LABELS[key] ?? key}（${key}）`,
-  );
+  return formatPendingDetail(check);
 }
 
 function severityText(check: DiagnosticCheck): string {
@@ -179,24 +201,38 @@ function severityText(check: DiagnosticCheck): string {
   return map[check.severity];
 }
 
-function buildReport(check: DiagnosticCheck, hint: DiagnosticHint | null): string {
+function buildReport(
+  check: DiagnosticCheck,
+  playbook: DiagnosticPlaybook,
+  supportedFixes: FixPlan[],
+  links: PlaybookLink[],
+  manualFixes: string[],
+): string {
   const lines: string[] = [
     zh.diagnostics.reportTitle,
     `${zh.diagnostics.checkItem}: ${formatCheckTitle(check)}`,
     `${zh.diagnostics.status}: ${severityText(check)}`,
-    `${zh.diagnostics.rootCause}: ${
-      check.code === 'khc.config.pending_apply'
-        ? formatCheckDetail(check) || hint?.summary || ''
-        : (hint?.summary ?? check.detail)
-    }`,
+    `${zh.diagnostics.rootCause}: ${playbook.rootCause}`,
   ];
-  if (hint) {
-    lines.push(`${zh.diagnostics.impact}: ${hint.impact}`);
-    lines.push(`${zh.diagnostics.causes}: ${hint.causes.join('；')}`);
-    lines.push(`${zh.diagnostics.steps}:`);
-    for (const item of hint.checks) {
-      lines.push(`- ${item.text}${item.command ? `：${item.command}` : ''}`);
+  if (!playbook.isUnknownAdapter) {
+    if (playbook.impact) lines.push(`${zh.diagnostics.impact}: ${playbook.impact}`);
+    if (playbook.causes.length > 0) {
+      lines.push(`${zh.diagnostics.causes}: ${playbook.causes.join('；')}`);
     }
+    if (playbook.steps.length > 0) {
+      lines.push(`${zh.diagnostics.steps}:`);
+      for (const item of playbook.steps) {
+        lines.push(`- ${item.text}${item.command ? `：${item.command}` : ''}`);
+      }
+    }
+  }
+  const fixLines: string[] = [
+    ...supportedFixes.map((plan) => `- [操作] ${plan.label}`),
+    ...links.map((link) => `- [跳转] ${link.label} (${link.to})`),
+    ...manualFixes.map((text) => `- [人工] ${text}`),
+  ];
+  if (fixLines.length > 0) {
+    lines.push(`${zh.diagnostics.fixes}:`, ...fixLines);
   }
   const evidence = Object.entries(check.evidence ?? {});
   if (evidence.length > 0) {
@@ -316,12 +352,18 @@ export function DiagnosticsCheckDetail({
   const [fixDone, setFixDone] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
 
-  const { supportedFixes, configFixes, manualFixes } = useMemo(() => {
+  const playbook = useMemo(
+    () => resolveDiagnosticPlaybook(hubId, check, hint),
+    [hubId, check, hint],
+  );
+
+  const { supportedFixes, linkFixes, manualFixes } = useMemo(() => {
     const supported: FixPlan[] = [];
-    const config: DiagnosticHintFix[] = [];
+    const links: PlaybookLink[] = [];
+    const seenLinkTos = new Set<string>();
     const manual: string[] = [];
     const seen = new Set<string>();
-    const add = (plan: FixPlan | null, fallback: string) => {
+    const addPlan = (plan: FixPlan | null, fallback: string) => {
       if (!plan) {
         manual.push(fallback);
         return;
@@ -330,29 +372,42 @@ export function DiagnosticsCheckDetail({
       seen.add(plan.key);
       supported.push(plan);
     };
+    const addLink = (link: PlaybookLink) => {
+      if (!link.to || seenLinkTos.has(link.to)) return;
+      seenLinkTos.add(link.to);
+      links.push(link);
+    };
+    for (const link of playbook.links) addLink(link);
     // 核心码的知识库修复；适配器问题则由 check.actions 自带动作。
     for (const fix of hint?.fixes ?? []) {
+      if (fix.route) {
+        addLink({ label: fix.label, to: resolveHubRoute(fix.route, hubId) });
+      }
       if (fix.mode === 'config' && fix.route) {
-        config.push(fix);
         continue;
       }
       if (fix.mode === 'manual') {
         manual.push(fix.label);
         continue;
       }
-      add(buildFixPlan(hubId, check, fix), fix.label);
+      const plans = buildFixPlans(hubId, check, fix);
+      if (plans.length === 0) {
+        manual.push(fix.label);
+      } else {
+        for (const plan of plans) addPlan(plan, fix.label);
+      }
     }
     for (const actionRef of check.actions ?? []) {
-      add(
+      addPlan(
         buildPlan(hubId, check, actionRef.id, actionRef.label ?? actionRef.id, actionRef.params ?? {}),
         actionRef.label ?? actionRef.id,
       );
     }
-    return { supportedFixes: supported, configFixes: config, manualFixes: manual };
-  }, [check, hint, hubId]);
+    return { supportedFixes: supported, linkFixes: links, manualFixes: manual };
+  }, [check, hint, hubId, playbook.links]);
 
   const copyReport = async () => {
-    const text = buildReport(check, hint);
+    const text = buildReport(check, playbook, supportedFixes, linkFixes, manualFixes);
     const clipboard = navigator.clipboard;
     if (!clipboard?.writeText) return;
     try {
@@ -391,40 +446,44 @@ export function DiagnosticsCheckDetail({
       <Banner
         tone="neutral"
         title={zh.diagnostics.rootCause}
-        description={
-          check.code === 'khc.config.pending_apply'
-            ? formatCheckDetail(check) || hint?.summary || ''
-            : (hint?.summary ?? check.detail)
-        }
+        description={playbook.rootCause}
       />
       <KeyValue
         items={[
-          { key: zh.diagnostics.impact, value: formatCheckDetail(check) || hint?.impact || '' },
+          { key: zh.diagnostics.impact, value: playbook.impact },
           { key: zh.diagnostics.status, value: severityText(check) },
         ]}
       />
-      {hint ? (
+      {!playbook.isUnknownAdapter ? (
         <>
-          <Banner tone="neutral" title={zh.diagnostics.causes} />
-          {hint.causes.map((cause, index) => (
-            <KeyValue
-              key={`${cause}-${index}`}
-              items={[{ key: `${zh.diagnostics.causes} ${index + 1}`, value: cause }]}
-            />
-          ))}
-          <Banner
-            tone="neutral"
-            title={zh.diagnostics.steps}
-            description={zh.diagnostics.readonlyHint}
-          />
-          {hint.checks.map((step, index) => (
-            <Stack gap={2} key={`${step.text}-${index}`}>
-              <KeyValue items={[{ key: `${zh.diagnostics.steps} ${index + 1}`, value: step.text }]} />
-              {step.command ? (
-                <CodeBlock code={step.command} label={zh.diagnostics.commandLabel} />
-              ) : null}
-            </Stack>
-          ))}
+          {playbook.causes.length > 0 ? (
+            <>
+              <Banner tone="neutral" title={zh.diagnostics.causes} />
+              {playbook.causes.map((cause, index) => (
+                <KeyValue
+                  key={`${cause}-${index}`}
+                  items={[{ key: `${zh.diagnostics.causes} ${index + 1}`, value: cause }]}
+                />
+              ))}
+            </>
+          ) : null}
+          {playbook.steps.length > 0 ? (
+            <>
+              <Banner
+                tone="neutral"
+                title={zh.diagnostics.steps}
+                description={zh.diagnostics.readonlyHint}
+              />
+              {playbook.steps.map((step, index) => (
+                <Stack gap={2} key={`${step.text}-${index}`}>
+                  <KeyValue items={[{ key: `${zh.diagnostics.steps} ${index + 1}`, value: step.text }]} />
+                  {step.command ? (
+                    <CodeBlock code={step.command} label={zh.diagnostics.commandLabel} />
+                  ) : null}
+                </Stack>
+              ))}
+            </>
+          ) : null}
         </>
       ) : (
         <Banner tone="neutral" title={zh.diagnostics.unknownHint} />
@@ -460,17 +519,17 @@ export function DiagnosticsCheckDetail({
           ))}
         </Row>
       ) : null}
-      {configFixes.length > 0 ? (
+      {linkFixes.length > 0 ? (
         <Row gap={2} wrap>
-          {configFixes.map((fix) => (
-            <Link key={fix.label} to={resolveLink(fix.route ?? '', hubId)} label={fix.label} />
+          {linkFixes.map((link) => (
+            <Link key={link.to} to={link.to} label={link.label} />
           ))}
         </Row>
       ) : null}
       {manualFixes.length > 0 ? (
         <Banner tone="neutral" title={zh.diagnostics.manual} description={manualFixes.join('；')} />
       ) : null}
-      {supportedFixes.length === 0 && configFixes.length === 0 && manualFixes.length === 0 ? (
+      {supportedFixes.length === 0 && linkFixes.length === 0 && manualFixes.length === 0 ? (
         <Banner tone="neutral" title={zh.diagnostics.noFix} />
       ) : null}
 

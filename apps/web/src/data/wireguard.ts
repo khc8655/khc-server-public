@@ -5,8 +5,10 @@
 import { queryOptions } from '@tanstack/react-query';
 import {
   agentEnvelopeSchema,
+  deleteAppConfigResponseSchema,
   type AgentEnvelope,
   type AppConfig,
+  type DeleteAppConfigResponse,
   type Node,
   type ResultCard,
 } from '@khc/contracts';
@@ -102,6 +104,7 @@ export interface WgRotation {
 
 export interface WgStatus {
   installed: boolean;
+  missingDeps: string[];
   running: boolean;
   interface: string | null;
   peers: WgPeerRuntime[];
@@ -292,6 +295,7 @@ export function parseWireGuardStatus(
     : [];
   return {
     installed: asBoolean(status.installed),
+    missingDeps: asStringList(status.missingDeps),
     running: asBoolean(status.running),
     interface: typeof status.interface === 'string' ? status.interface : null,
     peers,
@@ -325,6 +329,14 @@ export async function saveWireGuardConfig(hubId: string, config: WgConfig): Prom
     WIREGUARD_APP,
     config as unknown as Record<string, unknown>,
   );
+}
+
+export async function deleteWireGuardConfig(hubId: string): Promise<DeleteAppConfigResponse> {
+  const body = await apiRequest(
+    `/api/v1/nodes/${encodeURIComponent(hubId)}/apps/${WIREGUARD_APP}`,
+    { method: 'DELETE' },
+  );
+  return deleteAppConfigResponseSchema.parse(body);
 }
 
 export async function runWireGuardAction(

@@ -6,6 +6,7 @@ import {
   appConfigListResponseSchema,
   appConfigResponseSchema,
   appConfigSchema,
+  deleteAppConfigResponseSchema,
   putAppConfigRequestSchema,
   revisionListResponseSchema,
   rollbackResponseSchema,
@@ -200,6 +201,22 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     return c.json(appConfigResponseSchema.parse({ app: toPublicApp(record) }));
   });
 
+  router.delete('/nodes/:id/apps/:app', async (c) => {
+    const node = await requireNode(deps, c.req.param('id'));
+    const app = c.req.param('app');
+    const deleted = await deps.apps.delete(node.id, app);
+    if (deleted) {
+      await deps.audit.log({
+        actor: c.get('user').name,
+        nodeId: node.id,
+        app,
+        action: 'app.config.delete',
+        detail: { deleted: true },
+      });
+    }
+    return c.json(deleteAppConfigResponseSchema.parse({ ok: true, deleted }));
+  });
+
   // 转发给 Agent：plan/apply 同步；install/uninstall 返回 taskId
   router.post('/nodes/:id/apps/:app/:action', async (c) => {
     const node = await requireNode(deps, c.req.param('id'));
@@ -208,9 +225,9 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     if (!ACTION_PATTERN.test(action)) throw badRequest(`不支持的动作：${action}`);
 
     const record = await deps.apps.get(node.id, app);
-    // plan/apply/rollback/uninstall 需要已保存的配置；自定义动作（签发/检查/哈希等）
-    // 允许无配置调用（适配器自行校验参数）。
-    const needsConfig = ['plan', 'apply', 'rollback', 'uninstall'].includes(action);
+    // plan/apply/rollback 需要已保存的配置；install/uninstall 及自定义动作允许无配置调用
+    // （以便只装运行环境或清理节点上的残留服务/配置）。
+    const needsConfig = ['plan', 'apply', 'rollback'].includes(action);
     if (!record && needsConfig) throw notFound('该应用尚未配置');
 
     const body = await parseJsonBody(c, appActionRequestSchema);
@@ -359,6 +376,22 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
           detail: { rev: appliedRev, route: response.route },
         });
       }
+    } else if (action === 'uninstall' && envelope.ok) {
+      if (record) {
+        await deps.apps.setAppliedRev(node.id, app, null);
+        try {
+          await deps.apps.setLastApplyError(node.id, app, null);
+        } catch (writeError) {
+          console.warn('[apps] failed to clear last_apply_error', writeError);
+        }
+      }
+      await deps.audit.log({
+        actor: c.get('user').name,
+        nodeId: node.id,
+        app,
+        action: 'app.uninstall',
+        detail: { taskId: envelope.taskId ?? null, route: response.route },
+      });
     }
     return c.json(redactAgentEnvelope(envelope));
   });

@@ -93,7 +93,7 @@
 | `POST /nodes/probe` | 一次请求探测全部节点（Agent `GET /state`，单片 4 并发、10s 超时；成功才写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200）。响应可选 `apps: [{name,installed,running}]`（只含名称与布尔值、不含 secrets），另附 `projection`（含 `expiresAt` / `expiresDaysLeft`）与顶层 `expiringCerts`（`lib/node-overview.ts` 同源派生，含 5xx（500–599）与 down 应用判定）；`/state` 超时或结构不合法时对应运行态缺失，不影响 `reachable` |
 | `GET /nodes/:id/state` | 转发 Agent `/state`（3s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/probe` 口径一致） |
 | `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本） |
-| `GET/PUT /nodes/:id/apps/:app` | 读/存应用配置（只写 D1 + revisions，不碰 Hub） |
+| `GET/PUT/DELETE /nodes/:id/apps/:app` | 读/存/删除应用配置（只写 D1 + revisions，不碰 Hub；`DELETE` 用于卸载后清理挂起配置与历史版本） |
 | `POST /nodes/:id/apps/:app/:action` | 转发 Agent；`action ∈ {plan, apply, install, uninstall, 以及适配器自定义动作}` |
 | `GET /nodes/:id/tasks/:tid` | 转发任务状态/日志 |
 | `GET /nodes/:id/apps/:app/revisions`，`POST .../rollback/:rev` | 版本历史与回滚（先校验安全通道 `assertSecureChannelForSecrets` 与展开 `$cert`/`$dnsCred` 再写入新 revision 并 apply；Agent 返回 `202` 时经 `callWithSyncPoll` 轮询收敛） |

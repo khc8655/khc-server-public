@@ -479,25 +479,26 @@ describe('GET /nodes/:id/mode', () => {
 // D6 / D7
 // ---------------------------------------------------------------------------
 
+async function seedWgApp(ctx: ReturnType<typeof makeTestContext>, cookie: string): Promise<string> {
+  const { id } = await createNode(ctx, cookie);
+  await ctx.app.request(
+    `/api/v1/nodes/${id}/apps/wireguard`,
+    {
+      method: 'PUT',
+      headers: authHeaders(cookie),
+      body: JSON.stringify({ config: WG_CONFIG, schemaVersion: 1 }),
+    },
+    ctx.env,
+  );
+  return id;
+}
+
 describe('D6：last_apply_error', () => {
-  async function seedApp(ctx: ReturnType<typeof makeTestContext>, cookie: string): Promise<string> {
-    const { id } = await createNode(ctx, cookie);
-    await ctx.app.request(
-      `/api/v1/nodes/${id}/apps/wireguard`,
-      {
-        method: 'PUT',
-        headers: authHeaders(cookie),
-        body: JSON.stringify({ config: WG_CONFIG, schemaVersion: 1 }),
-      },
-      ctx.env,
-    );
-    return id;
-  }
 
   it('Agent 200 + ok=false 写入错误；成功 apply 清除', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const id = await seedApp(ctx, cookie);
+    const id = await seedWgApp(ctx, cookie);
     ctx.agent.handler = async (method, path) => {
       if (path.endsWith('/apply')) {
         return {
@@ -559,7 +560,7 @@ describe('D6：last_apply_error', () => {
   it('Agent HTTP 错误 / 网络异常也写入摘要', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const id = await seedApp(ctx, cookie);
+    const id = await seedWgApp(ctx, cookie);
 
     ctx.agent.handler = async () => ({
       status: 502,
@@ -590,7 +591,7 @@ describe('D6：last_apply_error', () => {
   it('重新保存配置会清空旧错误；diagnostics config.sync 使用 lastApplyError', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const id = await seedApp(ctx, cookie);
+    const id = await seedWgApp(ctx, cookie);
     await ctx.apps.setLastApplyError(id, 'wireguard', {
       code: 'apply_failed',
       message: 'old failure',
@@ -666,5 +667,64 @@ describe('D7：/state.agent', () => {
     expect(clock).toMatchObject({ severity: 'warn', code: 'khc.agent.clock_skew' });
     // 只返回问题：版本正常时不再产生 ok 行。
     expect(body.checks.every((check) => check.severity !== ('ok' as string))).toBe(true);
+  });
+});
+
+describe('应用卸载与配置清理（uninstall / DELETE app config）', () => {
+  it('未保存 D1 配置时也允许下发 uninstall 以清理节点残留服务', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const { id } = await createNode(ctx, cookie);
+    ctx.agent.handler = async () => ({ status: 200, body: { ok: true, taskId: 'task-uninst-1' } });
+    const res = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard/uninstall`,
+      { method: 'POST', headers: authHeaders(cookie), body: JSON.stringify({ params: { purge: true }, idempotencyKey: 'u-1' }) },
+      ctx.env,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, taskId: 'task-uninst-1' });
+  });
+
+  it('uninstall 成功后清空 appliedRev 与 lastApplyError；DELETE /apps/:app 删除 D1 配置与历史', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const id = await seedWgApp(ctx, cookie);
+    await ctx.apps.setAppliedRev(id, 'wireguard', 1);
+    await ctx.apps.setLastApplyError(id, 'wireguard', {
+      code: 'apply_failed',
+      message: 'unit failed',
+      at: NOW_SEC(),
+    });
+
+    ctx.agent.handler = async () => ({ status: 200, body: { ok: true, taskId: 'task-uninst-2' } });
+    const uninst = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard/uninstall`,
+      { method: 'POST', headers: authHeaders(cookie), body: JSON.stringify({ params: { purge: false }, idempotencyKey: 'u-2' }) },
+      ctx.env,
+    );
+    expect(uninst.status).toBe(200);
+
+    let stored = await ctx.apps.get(id, 'wireguard');
+    expect(stored?.appliedRev).toBeNull();
+    expect(stored?.lastApplyError).toBeNull();
+
+    const delRes = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard`,
+      { method: 'DELETE', headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ ok: true, deleted: true });
+    stored = await ctx.apps.get(id, 'wireguard');
+    expect(stored).toBeNull();
+    expect(await ctx.apps.listRevisions(id, 'wireguard')).toEqual([]);
+
+    const delAgain = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard`,
+      { method: 'DELETE', headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(delAgain.status).toBe(200);
+    expect(await delAgain.json()).toEqual({ ok: true, deleted: false });
   });
 });

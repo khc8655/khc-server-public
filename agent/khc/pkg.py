@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import secrets
 import shutil
@@ -104,10 +105,19 @@ def _run_systemd(
     """
 
     unit = f"khc-pkg-{secrets.token_hex(4)}"
+    # 包管理器（apt-get update/install 最多耗时数分钟）不能受同步动作 12s deadline 截断，
+    # 否则在 before_apply 里自愈安装 iptables 会直接死在 sync_deadline_exceeded；
+    # 沙箱外超时仍由 systemd-run --property=RuntimeMaxSec=<timeout> 与下方 timeout+10 兜底，
+    # Worker 通过 202/inProgress 轮询等待完成。
+    if getattr(ctx, "deadline", None) is not None:
+        run_ctx = copy.copy(ctx)
+        run_ctx.deadline = None
+    else:
+        run_ctx = ctx
     argv = _escape_argv(inner, env, timeout=timeout, unit=unit)
-    result = ctx.run(argv, check=False, timeout=timeout + 10)
+    result = run_ctx.run(argv, check=False, timeout=timeout + 10)
     if getattr(result, "rc", 0) == 124:
-        _stop_unit(ctx, unit)
+        _stop_unit(run_ctx, unit)
     return result
 
 

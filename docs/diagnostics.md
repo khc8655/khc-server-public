@@ -1,6 +1,6 @@
 # 诊断（Diagnostics）设计与错误码目录
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：docs/design-v3.md §2.1、apps/api/src/lib/diagnostics/
+> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：docs/design-v3.md §2.1、apps/api/src/lib/diagnostics/
 > 范围：诊断 7 核心码、控制面/主机补充问题与 API
 > **唯一权威范围**：核心错误码、适配器问题契约、Worker 诊断 API 形状、修复动作边界。
 > **一句话**：诊断只回答两件事——**节点连得上吗？哪个应用坏了、下一步点什么？** 核心只保留 7 个码，应用问题由适配器自己上报。
@@ -127,6 +127,7 @@ ACME 证书（续期会失败）时才保持 `error`。前端「诊断 · N 项�
 | 适配器 | code | 严重度 | 说明 / evidence |
 |---|---|---|---|
 | wireguard | `interface_down` | error | 已安装且启用但未运行；action `app.apply` |
+| wireguard | `missing_deps` | error | 缺少 `wg` / `wg-quick` 或 `iptables` 运行依赖；evidence `missing` |
 | wireguard | `port_conflict` | error | UDP 监听端口被其它应用登记；evidence `port/occupiedBy` |
 | wireguard | `rotation_stuck` | warn | pending/cutover 距超时 <24h；action `peer.cancelRotation`（params.peer） |
 | wireguard | `orphan_unit` | warn | 有 `wg-quick@*` 在运行但不在面板配置里；**无 action**，按 hint 手工 `systemctl disable --now` 后清理残留（PP-C-08） |

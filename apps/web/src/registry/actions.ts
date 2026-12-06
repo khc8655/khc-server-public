@@ -155,6 +155,29 @@ export const actions = {
     level: 'L2',
     icon: 'refresh',
   },
+  'wg.reinstall': {
+    kind: 'update',
+    label: 'wg.reinstall',
+    level: 'L2',
+    icon: 'refresh',
+  },
+  'wg.disable': {
+    kind: 'update',
+    label: 'wg.disable',
+    level: 'L2',
+    icon: 'pause',
+  },
+  'wg.enable': {
+    kind: 'update',
+    label: 'wg.enable',
+    level: 'L2',
+    icon: 'check',
+  },
+  'wg.uninstall': {
+    kind: 'delete',
+    label: 'wg.uninstall',
+    level: 'L3',
+  },
   'cert.create': {
     kind: 'create',
     label: 'cert.create',

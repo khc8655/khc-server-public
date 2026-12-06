@@ -16,7 +16,7 @@ import type {
 } from '@khc/contracts';
 
 /** 知识库版本：新增码/改文案时递增尾部序号。 */
-export const hintsVersion = '2026-10-29.1';
+export const hintsVersion = '2026-12-06.1';
 
 /**
  * 诊断允许引用的一键修复动作（白名单）。
@@ -90,7 +90,7 @@ const transportHints: DiagnosticHint[] = [
       check('确认 8880 监听', 'ss -lntp'),
       check('本机探活', 'curl -sS --max-time 3 http://127.0.0.1:8880/health'),
     ],
-    fixes: [manual('人工排查网络与 Agent')],
+    fixes: [manual('前往节点设置排查连接', '/hubs/:hubId/settings'), manual('人工排查网络与 Agent')],
     doc: 'docs/diagnostics.md §3.1',
   }),
   hint({
@@ -139,7 +139,7 @@ const agentHints: DiagnosticHint[] = [
     aliases: ['offline', 'last_seen_at'],
     causes: ['公网/隧道链路中断', 'Agent 进程退出', '安全组或防火墙变化'],
     checks: [check('确认 Agent 服务', 'systemctl status khc-agent --no-pager'), check('确认端口监听', 'ss -lntp')],
-    fixes: [manual('人工恢复网络/服务')],
+    fixes: [manual('前往节点设置排查连接', '/hubs/:hubId/settings'), manual('人工恢复网络/服务')],
     doc: 'docs/diagnostics.md §3.2',
   }),
   hint({
@@ -165,7 +165,7 @@ const agentHints: DiagnosticHint[] = [
     aliases: ['state_invalid', 'schema', 'adapter_missing'],
     causes: ['Agent 版本过旧或过新', '适配器未安装/加载失败', '反向代理改写了响应'],
     checks: [check('确认 Agent 版本与适配器清单', 'curl -sS http://127.0.0.1:8880/adapters')],
-    fixes: [action('重新应用', 'app.apply'), manual('升级或重装 Agent')],
+    fixes: [action('重新应用', 'app.apply'), manual('升级或重装 Agent', '/hubs/:hubId/settings')],
     doc: 'docs/diagnostics.md §3.2',
   }),
   hint({
@@ -173,11 +173,14 @@ const agentHints: DiagnosticHint[] = [
     layer: 'config',
     severity: 'info',
     title: '配置待生效',
-    summary: '已保存新配置，但节点还没有确认应用；超过 10 分钟升级为 warn。',
+    summary: '已保存新配置，但节点还没有确认应用；超过 10 分钟或 apply 失败会升级为需关注。',
     impact: '节点仍按旧配置运行。',
     aliases: ['pending_apply', 'stuck_pending', 'rev', 'appliedRev'],
-    causes: ['保存后未点应用', '上次 apply 正在进行', 'apply 失败'],
-    checks: [check('对比 rev 与 appliedRev'), check('确认没有运行中的任务')],
+    causes: ['保存后尚未下发生效', '上次下发在节点执行失败并自动回滚', '节点暂时不可达'],
+    checks: [
+      check('前往对应配置页核对待生效改动，或查看最近一次应用错误详情'),
+      check('确认任务中心或节点主机服务是否正常'),
+    ],
     fixes: [action('重新应用', 'app.apply')],
     doc: 'docs/diagnostics.md §3.3',
   }),

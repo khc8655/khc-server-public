@@ -128,7 +128,9 @@ export interface AppConfigRepo {
   get(nodeId: string, app: string): Promise<AppConfigRecord | null>;
   /** 写入新配置：rev = 当前最大 rev + 1，同时落一条 revisions */
   put(nodeId: string, app: string, input: PutAppConfigInput): Promise<AppConfigRecord>;
-  setAppliedRev(nodeId: string, app: string, rev: number): Promise<void>;
+  setAppliedRev(nodeId: string, app: string, rev: number | null): Promise<void>;
+  /** 清空某个节点某应用的配置与修订历史（仅面板库，用于彻底重置）。 */
+  delete(nodeId: string, app: string): Promise<boolean>;
   /** D6：写入/清除最近一次 apply 失败摘要 */
   setLastApplyError(nodeId: string, app: string, error: AppApplyError | null): Promise<void>;
   listRevisions(nodeId: string, app: string): Promise<RevisionRecord[]>;
