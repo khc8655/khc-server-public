@@ -5,6 +5,7 @@ import type {
   Certificate,
   CertificateSyncTargetResult,
   CreateCertificateRequest,
+  ExpiringCertSummary,
 } from '@khc/contracts';
 import { ApiError } from '../../data/client';
 import { hubStateQueryOptions, hubsQueryOptions } from '../../data/queries';
@@ -360,18 +361,52 @@ export default function CertificatesPage({
     }
   };
 
+  const upsertCertCache = (cert: Certificate) => {
+    queryClient.setQueryData<Certificate[]>(['certs'], (old) => {
+      if (!old) return [cert];
+      const exists = old.some((item) => item.id === cert.id);
+      return exists ? old.map((item) => (item.id === cert.id ? cert : item)) : [cert, ...old];
+    });
+    queryClient.setQueryData<ExpiringCertSummary[]>(['certs', 'expiring'], (old) =>
+      old?.map((item) =>
+        item.id === cert.id ? { ...item, name: cert.name, autoSync: cert.autoSync } : item,
+      ),
+    );
+    void queryClient.invalidateQueries({ queryKey: ['certs'] });
+  };
+
+  const deleteCertCache = (id: string) => {
+    queryClient.setQueryData<Certificate[]>(['certs'], (old) =>
+      old?.filter((item) => item.id !== id),
+    );
+    queryClient.setQueryData<ExpiringCertSummary[]>(['certs', 'expiring'], (old) =>
+      old?.filter((item) => item.id !== id),
+    );
+    void queryClient.invalidateQueries({ queryKey: ['certs'] });
+  };
+
   const toggleAutoSync = async (cert: Certificate, autoSync: boolean) => {
     const previous = cert.autoSync;
+    const prevCerts = queryClient.getQueryData<Certificate[]>(['certs']);
+    const prevExpiring = queryClient.getQueryData<ExpiringCertSummary[]>(['certs', 'expiring']);
     setAutoSyncBusy(true);
     setSyncError(null);
     setDetailCert((prev) => (prev && prev.id === cert.id ? { ...prev, autoSync } : prev));
+    queryClient.setQueryData<Certificate[]>(['certs'], (old) =>
+      old?.map((item) => (item.id === cert.id ? { ...item, autoSync } : item)),
+    );
+    queryClient.setQueryData<ExpiringCertSummary[]>(['certs', 'expiring'], (old) =>
+      old?.map((item) => (item.id === cert.id ? { ...item, autoSync } : item)),
+    );
     try {
       const updated = await patchCertificateAutoSync(cert.id, autoSync);
-      await queryClient.invalidateQueries({ queryKey: ['certs'] });
+      upsertCertCache(updated);
       setDetailCert(updated);
       toast.show({ message: zh.certs.autoSyncSaved });
     } catch (error) {
       setDetailCert((prev) => (prev && prev.id === cert.id ? { ...prev, autoSync: previous } : prev));
+      queryClient.setQueryData(['certs'], prevCerts);
+      queryClient.setQueryData(['certs', 'expiring'], prevExpiring);
       setSyncError(message(error, zh.certs.actionFailed));
     } finally {
       setAutoSyncBusy(false);
@@ -410,7 +445,7 @@ export default function CertificatesPage({
         throw new Error('仅支持控制面 Cloudflare DNS-01 签发证书一键续期');
       }
       const { certificate: updated, syncResults: autoResults } = await renewCertificate(cert.id);
-      await queryClient.invalidateQueries({ queryKey: ['certs'] });
+      upsertCertCache(updated);
       setDetailCert(updated);
       if (autoResults) setSyncResults(autoResults);
       toast.show({ message: zh.certs.renewSuccess });
@@ -448,19 +483,19 @@ export default function CertificatesPage({
     setFormField({ busy: true, error: null });
     try {
       if (form.mode === 'cf-dns01') {
-        await issueCfDnsCertificate({
+        const created = await issueCfDnsCertificate({
           name,
           domains,
           accountId: form.accountId,
           ca: form.ca === 'letsencrypt_staging' ? 'letsencrypt_staging' : 'letsencrypt',
         });
-        await queryClient.invalidateQueries({ queryKey: ['certs'] });
+        upsertCertCache(created);
         toast.show({ message: zh.certs.issueSuccess });
         closeIssue();
         return;
       }
       if (form.mode === 'manual') {
-        await createCertificate({
+        const created = await createCertificate({
           name,
           domains,
           issuer: 'manual',
@@ -470,7 +505,7 @@ export default function CertificatesPage({
           // 手动导入不执行签发：节点只是可选的来源标记，留空即全局证书。
           sourceNodeId: form.nodeId || undefined,
         });
-        await queryClient.invalidateQueries({ queryKey: ['certs'] });
+        upsertCertCache(created);
         toast.show({ message: zh.certs.importSuccess });
         closeIssue();
         return;
@@ -483,7 +518,7 @@ export default function CertificatesPage({
       if (!envelope.ok) throw new Error(envelope.error?.message ?? zh.certs.actionFailed);
       const material = extractCertificateResult(envelope);
       if (!material) throw new Error(zh.certs.actionFailed);
-      await createCertificate({
+      const created = await createCertificate({
         name,
         domains: material.domains.length > 0 ? material.domains : domains,
         issuer: 'selfsigned',
@@ -492,7 +527,7 @@ export default function CertificatesPage({
         keyPem: material.keyPem,
         sourceNodeId: effectiveNodeId,
       });
-      await queryClient.invalidateQueries({ queryKey: ['certs'] });
+      upsertCertCache(created);
       toast.show({ message: zh.certs.issueSuccess });
       closeIssue();
     } catch (error) {
@@ -553,7 +588,7 @@ export default function CertificatesPage({
 
   const removeCert = async (cert: Certificate) => {
     await deleteCertificate(cert.id);
-    await queryClient.invalidateQueries({ queryKey: ['certs'] });
+    deleteCertCache(cert.id);
     toast.show({ message: zh.certs.deletedToast });
     setConfirm(null);
     setDetailCert(null);

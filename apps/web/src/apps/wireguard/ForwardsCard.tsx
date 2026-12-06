@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
-import type { TaskResponse } from '@khc/contracts';
-import { hubAppsQueryOptions, refreshHubRuntime } from '../../data/queries';
+import { fetchTask, hostFwMessages } from '../../data/apps';
+import type { AppConfig, TaskResponse } from '@khc/contracts';
+import {
+  hubAppsQueryOptions,
+  markAppConfigApplied,
+  refreshHubRuntime,
+  writeBackAppConfig,
+} from '../../data/queries';
 import {
   PORT_FORWARD_APP,
   emptyForwardConfig,
@@ -300,8 +305,8 @@ export function ForwardsCard({
     let failure: ForwardError | null = null;
     try {
       if (nextConfig) {
-        await saveForwardConfig(hubId, nextConfig);
-        await invalidateConfig();
+        const saved = await saveForwardConfig(hubId, nextConfig);
+        writeBackAppConfig(queryClient, hubId, saved);
       }
       const plan = await runForwardAction(hubId, 'plan');
       const planError = forwardEnvelopeError(plan, zh.forwards.applyFailed);
@@ -318,9 +323,8 @@ export function ForwardsCard({
       // 回显主机 iptables 自动放行结果（“已自动放行 …”，批次 S）。
       hostFwMessages(apply).forEach((message) => toast.show({ message }));
       setApplyError(null);
-      await Promise.all([invalidateConfig(), invalidateState()]);
-      // apply 结果写回 D1 可能短暂滞后；再补两次拉取，避免行状态停在「待应用」。
-      await runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
+      markAppConfigApplied(queryClient, hubId, PORT_FORWARD_APP);
+      void invalidateState();
     } catch (error) {
       const next = failure ?? forwardApiError(error, zh.forwards.applyFailed);
       setApplyError(next);
@@ -340,8 +344,8 @@ export function ForwardsCard({
       const nextConfig = upsertForward(config, forward, form.originalName);
       if (apply) {
         // 先落草稿，再关闭抽屉走页面级确认；取消确认时至少保留已保存的改动。
-        await saveForwardConfig(hubId, nextConfig);
-        await invalidateConfig();
+        const saved = await saveForwardConfig(hubId, nextConfig);
+        writeBackAppConfig(queryClient, hubId, saved);
         setApplyError(null);
         const pending = { kind: 'forward' as const, config: nextConfig, name: forward.name };
         closeDrawer();
@@ -349,8 +353,8 @@ export function ForwardsCard({
         setSaving(false);
         return;
       }
-      await saveForwardConfig(hubId, nextConfig);
-      await invalidateConfig();
+      const saved = await saveForwardConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
       setApplyError(null);
       toast.show({ message: zh.forwards.savedToast });
       closeDrawer();
@@ -364,15 +368,41 @@ export function ForwardsCard({
   const toggle = async (forward: ForwardRule) => {
     if (nodeOffline) return;
     setPageError(null);
+    const appKey = ['hubs', hubId, 'apps', PORT_FORWARD_APP] as const;
+    const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
+    const nextConfig = setForwardEnabled(config, forward.name, !forward.enabled);
+    if (prevApp) {
+      const nextRev = prevApp.rev + 1;
+      queryClient.setQueryData<AppConfig>(appKey, {
+        ...prevApp,
+        config: nextConfig as unknown as Record<string, unknown>,
+        rev: nextRev,
+        appliedRev: nextRev,
+        lastApplyError: null,
+      });
+    }
+    let d1Saved = false;
     try {
-      const nextConfig = setForwardEnabled(config, forward.name, !forward.enabled);
-      await applyConfig(nextConfig);
+      const saved = await saveForwardConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
+      d1Saved = true;
+      await applyConfig();
       toast.show({
         message: fmt(forward.enabled ? zh.forwards.disabledToast : zh.forwards.enabledToast, {
           name: forward.name,
         }),
       });
     } catch (error) {
+      if (d1Saved) {
+        try {
+          const rolledBack = await saveForwardConfig(hubId, config);
+          writeBackAppConfig(queryClient, hubId, rolledBack);
+        } catch {
+          queryClient.setQueryData(appKey, prevApp);
+        }
+      } else {
+        queryClient.setQueryData(appKey, prevApp);
+      }
       setPageError(forwardApiError(error, zh.forwards.applyFailed).message);
     }
   };

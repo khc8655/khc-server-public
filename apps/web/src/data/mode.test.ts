@@ -142,7 +142,7 @@ describe('节点模式数据层', () => {
     ).rejects.toMatchObject({ code: 'E_MODE_VERIFY_TIMEOUT' });
   });
 
-  it('query options staleTime 10s', () => {
-    expect(nodeModeQueryOptions('hub-1').staleTime).toBe(10_000);
+  it('query options staleTime 60s', () => {
+    expect(nodeModeQueryOptions('hub-1').staleTime).toBe(60_000);
   });
 });

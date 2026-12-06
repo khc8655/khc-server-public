@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Node, NodeOverviewResponse } from '@khc/contracts';
 import { bindCertificate, certificatesQueryOptions } from '../../data/certs';
 import { updateHub } from '../../data/hubs';
+import { refreshHubRuntime, writeBackHub } from '../../data/queries';
 import { listTunnels } from '../../data/tunnels';
 import { ApiError } from '../../data/client';
 import { action, actionLabel } from '../../registry/actions';
@@ -137,10 +138,8 @@ export function AccessCard({
       const name = form.name.trim();
       if (name !== hub.name) patch.name = name;
       const updated = await updateHub(hub.id, patch);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['hubs'] }),
-        queryClient.invalidateQueries({ queryKey: ['hubs', hub.id, 'overview'] }),
-      ]);
+      writeBackHub(queryClient, updated);
+      void refreshHubRuntime(queryClient, hub.id);
 
       if (sameEndpointParams && !certChanged) {
         toast.show({ message: zh.nodeSettings.accessSaved });
@@ -157,7 +156,7 @@ export function AccessCard({
       ) {
         try {
           await bindCertificate(form.tlsCertId, updated.id);
-          await queryClient.invalidateQueries({ queryKey: ['hubs', hub.id, 'overview'] });
+          void refreshHubRuntime(queryClient, hub.id);
           toast.show({ message: zh.nodeSettings.accessCertBoundToast });
           close();
           return;

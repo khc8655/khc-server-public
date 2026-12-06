@@ -4,6 +4,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import type { Node } from '@khc/contracts';
 import { ApiError } from '../data/client';
 import { createHub, deleteHub } from '../data/hubs';
+import { removeHubFromCache, writeBackHub } from '../data/queries';
 import { generateAgentCommand, type AgentCommandResult } from '../data/agent';
 import { deleteCfDnsRecordsForNode, createCfDnsRecordForNode } from '../data/cfDns';
 import {
@@ -54,7 +55,7 @@ export default function HubsPage() {
   // 打开列表页即并发按节点探测（与概览页共用 useHubProbe：30s 内按节点复用结果）。
   const { hubs, hubsQuery, phase, error: statusError, probe, expiringCerts } = useHubProbe();
   useAutoRenewCerts(expiringCerts);
-  const refreshing = phase === 'probing';
+  const refreshing = phase === 'probing' || hubsQuery.isFetching;
   const refreshStatuses = () => void probe({ force: true });
   /** 删除节点：L3 确认；删除前总能生成卸载脚本（不依赖节点在线），删除后留在抽屉里。 */
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
@@ -110,8 +111,9 @@ export default function HubsPage() {
 
   const createMutation = useMutation({
     mutationFn: createHub,
-    onSuccess: async (data) => {
-      await queryClient.invalidateQueries({ queryKey: ['hubs'] });
+    onSuccess: (data) => {
+      writeBackHub(queryClient, data.node);
+      void queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
       setCreatedName(data.node.name);
       setCreatedEndpoint(data.node.endpoint);
       setCreatedNodeId(data.node.id);
@@ -241,7 +243,8 @@ export default function HubsPage() {
       }
     }
     await deleteHub(deleteTarget.id);
-    await queryClient.invalidateQueries({ queryKey: ['hubs'] });
+    removeHubFromCache(queryClient, deleteTarget.id);
+    void queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
     toast.show({ message: zh.nodeSettings.deleted });
     // 节点已删、DNS 部分清理失败：错误留在页面上，不随 Toast 消失（DS-05）
     setActionError(

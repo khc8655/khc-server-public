@@ -25,5 +25,5 @@ export const settingsQueryOptions = () =>
   queryOptions({
     queryKey: ['settings'],
     queryFn: fetchSettings,
-    staleTime: 10_000,
+    staleTime: 60_000,
   });

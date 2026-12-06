@@ -160,6 +160,8 @@ const wireguardApp = {
 let nodeMode: 'wg' | 'caddy' = 'wg';
 let emptyMode = false;
 let applyFails = false;
+let holdNextPut = false;
+let releaseHeldPut: (() => void) | null = null;
 /** 端口转发组件实装状态：有转发配置时为真。 */
 let pfInstalled = true;
 /** socat 是否在节点上；false 时给出「安装 socat」入口。 */
@@ -172,6 +174,8 @@ function mockApi() {
   nodeMode = 'wg';
   emptyMode = false;
   applyFails = false;
+  holdNextPut = false;
+  releaseHeldPut = null;
   pfInstalled = true;
   socatOk = true;
   wgPeersOverride = null;
@@ -233,14 +237,23 @@ function mockApi() {
       }
       if (url === '/api/v1/nodes/tyo-1/apps/port-forward') {
         if (init?.method === 'PUT') {
-          const body = JSON.parse(String(init.body)) as { config?: Record<string, unknown> };
-          currentApp = {
-            ...currentApp,
-            config: (body.config ?? currentApp.config) as unknown as typeof currentApp.config,
-            rev: currentApp.rev + 1,
-            updatedAt: NOW,
+          const finishPut = () => {
+            const body = JSON.parse(String(init.body)) as { config?: Record<string, unknown> };
+            currentApp = {
+              ...currentApp,
+              config: (body.config ?? currentApp.config) as unknown as typeof currentApp.config,
+              rev: currentApp.rev + 1,
+              updatedAt: NOW,
+            };
+            return json({ app: currentApp });
           };
-          return json({ app: currentApp });
+          if (holdNextPut) {
+            holdNextPut = false;
+            return new Promise<Response>((resolve) => {
+              releaseHeldPut = () => resolve(finishPut());
+            });
+          }
+          return finishPut();
         }
         return json({ app: currentApp });
       }
@@ -511,5 +524,35 @@ describe('网络页 · 端口转发卡', () => {
     expect(await screen.findByText('节点上还没有 socat')).toBeTruthy();
     const addBtn = screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLButtonElement;
     expect(addBtn.disabled).toBe(true);
+  });
+
+  it('启停转发乐观更新（PUT 尚未完成即变「停用」）并在 apply 失败时自动回滚并报错', async () => {
+    applyFails = true;
+    await renderWireGuard();
+    const sshCell = (await screen.findAllByText('ssh'))[0];
+    const sshRow = sshCell?.closest('tr');
+    if (!sshRow) throw new Error('missing ssh row');
+    expect(within(sshRow).getByText('生效')).toBeTruthy();
+
+    holdNextPut = true;
+    await userEvent.click(within(sshRow).getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '启用/停用' }));
+
+    // PUT 挂起期间：表格行已乐观切换为「停用」
+    await waitFor(() => {
+      expect(releaseHeldPut).not.toBeNull();
+      const latestSshRow = screen.getAllByText('ssh')[0]?.closest('tr');
+      expect(latestSshRow && within(latestSshRow).getByText('停用')).toBeTruthy();
+    });
+    expect(currentApp.config.forwards.find((f) => f.name === 'ssh')?.enabled).toBe(true);
+
+    // 放行 PUT 后，plan 失败触发 D1 与 UI 双重回滚并展示报错
+    releaseHeldPut?.();
+    expect((await screen.findAllByText('监听端口冲突')).length).toBeGreaterThan(0);
+    await waitFor(() => {
+      const latestSshRow = screen.getAllByText('ssh')[0]?.closest('tr');
+      expect(latestSshRow && within(latestSshRow).queryByText('停用')).toBeNull();
+    });
+    expect(currentApp.config.forwards.find((f) => f.name === 'ssh')?.enabled).toBe(true);
   });
 });

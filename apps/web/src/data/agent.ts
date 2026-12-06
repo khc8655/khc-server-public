@@ -131,7 +131,7 @@ export function agentReleasesQueryOptions() {
   return queryOptions({
     queryKey: AGENT_RELEASES_QUERY_KEY,
     queryFn: fetchAgentReleases,
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
     retry: false,
   });
 }

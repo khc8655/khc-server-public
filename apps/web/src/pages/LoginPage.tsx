@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../data/client';
 import { login } from '../data/auth';
+import { clearPersistedQueryCache } from '../data/queryPersistence';
 import { Banner, LoginShell, Stack } from '../ui';
 import { safeRedirectTarget } from '../data/session';
 import { zh } from '../i18n/zh';
@@ -19,6 +20,7 @@ export default function LoginPage() {
   const mutation = useMutation({
     mutationFn: login,
     onSuccess: async () => {
+      clearPersistedQueryCache();
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       await router.navigate({ href: safeRedirect });
     },

@@ -317,7 +317,7 @@ export const wireGuardConfigQueryOptions = (hubId: string) =>
       exists: Boolean(data),
       mode: data ? (data.config.enabled === false ? 'caddy' : 'wg') : null,
     }),
-    staleTime: 5_000,
+    staleTime: 60_000,
     enabled: Boolean(hubId),
   });
 

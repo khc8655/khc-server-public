@@ -1,7 +1,13 @@
 /** React Query 查询：唯一允许调用 API 的目录。 */
 import { useEffect } from 'react';
 import { queryOptions, type QueryClient, useQueryClient } from '@tanstack/react-query';
-import type { Node, NodeOverviewResponse, NodeStateResponse } from '@khc/contracts';
+import type {
+  AppConfig,
+  AppConfigListResponse,
+  Node,
+  NodeOverviewResponse,
+  NodeStateResponse,
+} from '@khc/contracts';
 import { fetchAppConfig, fetchRevisions } from './apps';
 import { meQueryOptions } from './auth';
 import { fetchHub, fetchHubApps, fetchHubOverview, fetchHubState, fetchHubs } from './hubs';
@@ -12,14 +18,14 @@ export const hubsQueryOptions = () =>
   queryOptions({
     queryKey: ['hubs'],
     queryFn: fetchHubs,
-    staleTime: 30_000,
+    staleTime: 2 * 60_000,
   });
 
 export const hubQueryOptions = (hubId: string) =>
   queryOptions({
     queryKey: ['hubs', hubId],
     queryFn: () => fetchHub(hubId),
-    staleTime: 30_000,
+    staleTime: 2 * 60_000,
     enabled: Boolean(hubId),
   });
 
@@ -59,7 +65,7 @@ export const revisionsQueryOptions = (hubId: string, app: string) =>
   queryOptions({
     queryKey: ['hubs', hubId, 'apps', app, 'revisions'],
     queryFn: () => fetchRevisions(hubId, app),
-    staleTime: 5_000,
+    staleTime: 60_000,
     enabled: Boolean(hubId && app),
   });
 
@@ -97,6 +103,103 @@ export async function refetchHubOverview(
 /** 首页批量探测结果的缓存键（`useHubProbe` 读写；写操作后由 `refreshHubRuntime` 清除）。 */
 export const HUB_PROBE_CACHE_KEY = ['hub-probe'] as const;
 
+function mergeHubPreservingSummary(existing: Node | undefined, next: Node): Node {
+  if (next.summary !== undefined || !existing?.summary) return next;
+  return { ...next, summary: existing.summary };
+}
+
+/** 节点创建/修改后立即用响应对象回填 ['hubs', id]、['hubs'] 与 overview.node，减少整页阻塞 refetch。 */
+export function writeBackHub(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  node: Node,
+): void {
+  queryClient.setQueryData<Node | undefined>(['hubs', node.id], (old) =>
+    mergeHubPreservingSummary(old, node),
+  );
+  queryClient.setQueryData<Node[] | undefined>(['hubs'], (old) => {
+    if (!old) return old;
+    let found = false;
+    const updated = old.map((item) => {
+      if (item.id !== node.id) return item;
+      found = true;
+      return mergeHubPreservingSummary(item, node);
+    });
+    return found ? updated : [...updated, node];
+  });
+  queryClient.setQueryData<NodeOverviewResponse | undefined>(['hubs', node.id, 'overview'], (old) =>
+    old ? { ...old, node: mergeHubPreservingSummary(old.node, node) } : old,
+  );
+}
+
+/** 删除节点后立即从列表、工作区缓存与探活映射移除。 */
+export function removeHubFromCache(
+  queryClient: Pick<QueryClient, 'setQueryData' | 'removeQueries'>,
+  hubId: string,
+): void {
+  queryClient.setQueryData<Node[] | undefined>(['hubs'], (old) =>
+    old?.filter((item) => item.id !== hubId),
+  );
+  queryClient.removeQueries({ queryKey: ['hubs', hubId] });
+  queryClient.setQueryData<Record<string, unknown> & { itemsById?: Record<string, unknown> } | undefined>(
+    HUB_PROBE_CACHE_KEY,
+    (old) => {
+      if (!old?.itemsById || !(hubId in old.itemsById)) return old;
+      const nextItems = { ...old.itemsById };
+      delete nextItems[hubId];
+      return { ...old, itemsById: nextItems };
+    },
+  );
+}
+
+/** 保存应用配置后直接回填单应用与列表缓存，并将 revisions 置为后台失效。 */
+export function writeBackAppConfig(
+  queryClient: Pick<QueryClient, 'setQueryData' | 'invalidateQueries'>,
+  hubId: string,
+  saved: AppConfig,
+): void {
+  queryClient.setQueryData(['hubs', hubId, 'apps', saved.app], saved);
+  queryClient.setQueryData<AppConfigListResponse | undefined>(['hubs', hubId, 'apps'], (old) => {
+    if (!old) return old;
+    const exists = old.apps.some((item) => item.app === saved.app);
+    return {
+      ...old,
+      apps: exists
+        ? old.apps.map((item) => (item.app === saved.app ? saved : item))
+        : [...old.apps, saved],
+    };
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ['hubs', hubId, 'apps', saved.app, 'revisions'],
+  });
+}
+
+/** 生效成功后同步将本地缓存的 appliedRev 对齐到 rev，消除“待生效”短暂回闪。 */
+export function markAppConfigApplied(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  hubId: string,
+  app: string,
+): void {
+  const patch = (entry: AppConfig): AppConfig => ({
+    ...entry,
+    appliedRev: entry.rev,
+    lastApplyError: null,
+  });
+  queryClient.setQueryData<AppConfig | null | undefined>(['hubs', hubId, 'apps', app], (old) =>
+    old ? patch(old) : old,
+  );
+  queryClient.setQueryData<AppConfigListResponse | undefined>(['hubs', hubId, 'apps'], (old) => {
+    if (!old) return old;
+    return {
+      ...old,
+      apps: old.apps.map((item) => (item.app === app ? patch(item) : item)),
+    };
+  });
+}
+
+function isHubStateSubKey(query: { queryKey: readonly unknown[] }): boolean {
+  return query.queryKey[0] === 'hubs' && query.queryKey[2] === 'state';
+}
+
 /**
  * 写操作后统一刷新工作区运行态：
  * - 节点概况走 `/overview`（force 时直拉并回填 `['hubs', id]` 与 `['hubs', id, 'state']`）；
@@ -130,8 +233,8 @@ export async function refreshHubRuntime(
     queryClient.invalidateQueries({
       queryKey: ['hubs', hubId],
       predicate: (query) => {
+        if (isHubStateSubKey(query)) return false; // 由 /overview 回填，不单独打 /state
         const sub = query.queryKey[2];
-        if (sub === 'state') return false; // 由 /overview 回填，不单独打 /state
         if (filled && (sub === undefined || sub === 'overview')) return false;
         if (filledMode && sub === 'mode') return false;
         return true;

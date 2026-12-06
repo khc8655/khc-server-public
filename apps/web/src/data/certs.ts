@@ -322,14 +322,14 @@ export const certificatesQueryOptions = () =>
   queryOptions({
     queryKey: ['certs'],
     queryFn: fetchCertificates,
-    staleTime: 10_000,
+    staleTime: 2 * 60_000,
   });
 
 export const expiringCertsQueryOptions = () =>
   queryOptions({
     queryKey: ['certs', 'expiring'],
     queryFn: fetchExpiringCerts,
-    staleTime: 30_000,
+    staleTime: 2 * 60_000,
   });
 
 export async function runCertificateAction(

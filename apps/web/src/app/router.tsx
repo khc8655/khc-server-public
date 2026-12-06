@@ -10,6 +10,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 import { meQueryOptions } from '../data/queries';
+import { clearPersistedQueryCache } from '../data/queryPersistence';
 import { ApiError } from '../data/client';
 import { safeRedirectTarget, setSessionExpiredHandler } from '../data/session';
 import AppShell from './AppShell';
@@ -73,6 +74,9 @@ async function requireSession({
   } catch (error) {
     // 只有明确的 401 才视为未登录；网络错误 / 5xx 留在原页，由外壳展示「无法连接控制面」并可重试。
     if (!(error instanceof ApiError && error.status === 401)) return;
+    void context.queryClient.cancelQueries();
+    clearPersistedQueryCache();
+    context.queryClient.clear();
     const target = safeRedirectTarget(location?.href);
     throw redirect({
       to: '/login',
@@ -280,7 +284,9 @@ export function createAppRouter(queryClient: QueryClient, history?: RouterHistor
     // 从未登录过（首次打开）交给 requireSession 的普通重定向，不提示「已过期」。
     if (queryClient.getQueryData(['auth', 'me']) === undefined) return;
     redirecting = true;
-    // B1：401 会话过期时清空全部查询缓存（含内存中的 WG 私钥与日志），避免退出后仍驻留内存。
+    // B1：401 会话过期时清空全部查询缓存与本地持久化缓存（含内存中的 WG 私钥与日志），避免退出后残留。
+    void queryClient.cancelQueries();
+    clearPersistedQueryCache();
     queryClient.clear();
     const target = safeRedirectTarget(location.href);
     void router

@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { Certificate, TaskResponse } from '@khc/contracts';
+import type { AppConfig, Certificate, TaskResponse } from '@khc/contracts';
 import { ApiError } from '../../data/client';
 import { fetchTask, friendlyAgentError, pollUntil, runPostApplyRefreshes } from '../../data/apps';
-import { hubAppsQueryOptions, hubQueryOptions, refreshHubRuntime } from '../../data/queries';
+import {
+  hubAppsQueryOptions,
+  hubQueryOptions,
+  markAppConfigApplied,
+  refreshHubRuntime,
+  writeBackAppConfig,
+} from '../../data/queries';
 import { certificatesQueryOptions, pickPreferredCertId } from '../../data/certs';
 import {
   PORT_FORWARD_APP,
@@ -888,11 +894,8 @@ export default function SitesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search.installed, hubId]);
 
-  const invalidateConfig = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', CADDY_SITE_APP] }),
-    ]);
+  const invalidateConfig = () => {
+    void queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] });
   };
 
   const invalidateState = async () => {
@@ -932,13 +935,13 @@ export default function SitesPage() {
   };
 
   const refreshAfterApply = async (backgroundProbe = false) => {
-    await invalidateConfig();
+    markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
     if (backgroundProbe) {
-      void Promise.all([invalidateConfig(), invalidateState()]);
+      void invalidateState();
       return;
     }
     await invalidateState();
-    await runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
+    await runPostApplyRefreshes(invalidateState);
   };
 
   const applyNow = async () => {
@@ -962,9 +965,9 @@ export default function SitesPage() {
     try {
       // 先落 D1 草稿（尚未 apply，不影响运行中的 Caddy）；再摘块并 apply。
       // 这样任何一步失败都不会让主 Caddyfile 先行缺失站点。
-      await saveCaddyConfig(hubId, upsertSite(config, site));
+      const savedConfig = await saveCaddyConfig(hubId, upsertSite(config, site));
+      writeBackAppConfig(queryClient, hubId, savedConfig);
       saved = true;
-      await invalidateConfig();
       const taken = await runCaddyAction(hubId, 'caddy_import_takeover', { hash: block.hash });
       if (!taken.ok) throw new Error(envelopeErrorText(taken) ?? zh.sites.importTakeoverFailed);
       const result = (taken.result ?? {}) as Record<string, unknown>;
@@ -984,8 +987,8 @@ export default function SitesPage() {
         if (saved) {
           // 摘块前就失败：回滚 D1 草稿，保持面板期望配置与运行配置一致。
           try {
-            await saveCaddyConfig(hubId, config);
-            await invalidateConfig();
+            const rolledBack = await saveCaddyConfig(hubId, config);
+            writeBackAppConfig(queryClient, hubId, rolledBack);
           } catch {
             // 回滚失败时保留错误提示，由用户手动处理。
           }
@@ -1002,7 +1005,7 @@ export default function SitesPage() {
     setImportBusy(true);
     try {
       await applyNow();
-      await Promise.all([importScanQuery.refetch(), invalidateConfig()]);
+      await importScanQuery.refetch();
       setImportPending(null);
       toast.show({ message: zh.sites.importApplied });
     } catch (error) {
@@ -1023,14 +1026,16 @@ export default function SitesPage() {
       // 顺序很重要：先撤掉面板站点并生效（此时主 Caddyfile 已无旧块），
       // 再恢复旧块，避免两份配置同时声明同一域名导致 validate 冲突。
       if (pending.siteName) {
-        await saveCaddyConfig(hubId, removeSite(config, pending.siteName));
+        const saved = await saveCaddyConfig(hubId, removeSite(config, pending.siteName));
+        writeBackAppConfig(queryClient, hubId, saved);
         await applyNow();
       }
       const restored = await runCaddyAction(hubId, 'caddy_import_restore', {
         backupPath: pending.backupPath,
       });
       if (!restored.ok) throw new Error(envelopeErrorText(restored) ?? zh.sites.importRestoreFailed);
-      await Promise.all([importScanQuery.refetch(), invalidateConfig(), invalidateState()]);
+      await importScanQuery.refetch();
+      void invalidateState();
       setImportPending(null);
       toast.show({ message: zh.sites.importRestored });
     } catch (error) {
@@ -1088,14 +1093,16 @@ export default function SitesPage() {
   };
 
   const persist = async (nextConfig: CaddyConfig, apply: boolean, onBeforeRefresh?: () => void) => {
-    await saveCaddyConfig(hubId, nextConfig);
+    const saved = await saveCaddyConfig(hubId, nextConfig);
+    writeBackAppConfig(queryClient, hubId, saved);
     if (apply) {
       await applyActionOnly();
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
       onBeforeRefresh?.();
       toast.show({ message: zh.sites.appliedToast });
-      void refreshAfterApply(true);
+      void invalidateState();
     } else {
-      await invalidateConfig();
+      invalidateConfig();
       toast.show({ message: zh.sites.savedToast });
     }
   };
@@ -1122,33 +1129,35 @@ export default function SitesPage() {
       const nextConfig = upsertSite(config, site, form.originalName);
       if (apply) {
         // §8.3：不在抽屉上再叠 Dialog；抽屉内直接保存并 apply，失败自动回滚 D1 并原地报错。
-        await saveCaddyConfig(hubId, nextConfig);
+        const saved = await saveCaddyConfig(hubId, nextConfig);
+        writeBackAppConfig(queryClient, hubId, saved);
         try {
           await applyActionOnly(false);
         } catch (err) {
           try {
-            await saveCaddyConfig(hubId, config);
-            await invalidateConfig();
+            const rolledBack = await saveCaddyConfig(hubId, config);
+            writeBackAppConfig(queryClient, hubId, rolledBack);
           } catch {
             /* 保留原始 apply 错误供用户排查 */
           }
           throw err;
         }
+        markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
         setPendingSiteNames([]);
         setApplyError(null);
         closeDrawer();
         toast.show({ message: zh.sites.appliedToast });
-        void refreshAfterApply(true);
+        void invalidateState();
         return;
       }
-      await saveCaddyConfig(hubId, nextConfig);
+      const saved = await saveCaddyConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
       setPendingSiteNames((prev) => [
         ...new Set([
           ...prev.filter((item) => item !== form.originalName),
           site.name,
         ]),
       ]);
-      await invalidateConfig();
       setApplyError(null);
       toast.show({ message: zh.sites.savedToast });
       closeDrawer();
@@ -1162,15 +1171,43 @@ export default function SitesPage() {
   const toggle = async (site: CaddySite) => {
     if (unreachable) return;
     setPageError(null);
+    const appKey = ['hubs', hubId, 'apps', CADDY_SITE_APP] as const;
+    const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
+    const nextConfig = setSiteEnabled(config, site.name, !site.enabled);
+    if (prevApp) {
+      const nextRev = prevApp.rev + 1;
+      queryClient.setQueryData<AppConfig>(appKey, {
+        ...prevApp,
+        config: nextConfig as unknown as Record<string, unknown>,
+        rev: nextRev,
+        appliedRev: nextRev,
+        lastApplyError: null,
+      });
+    }
+    let d1Saved = false;
     try {
-      const nextConfig = setSiteEnabled(config, site.name, !site.enabled);
-      await persist(nextConfig, true);
+      const saved = await saveCaddyConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
+      d1Saved = true;
+      await applyActionOnly();
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
       toast.show({
         message: fmt(site.enabled ? zh.sites.disabledToast : zh.sites.enabledToast, {
           name: site.name,
         }),
       });
+      void invalidateState();
     } catch (error) {
+      if (d1Saved) {
+        try {
+          const rolledBack = await saveCaddyConfig(hubId, config);
+          writeBackAppConfig(queryClient, hubId, rolledBack);
+        } catch {
+          queryClient.setQueryData(appKey, prevApp);
+        }
+      } else {
+        queryClient.setQueryData(appKey, prevApp);
+      }
       setPageError(message(error, zh.sites.applyFailed));
     }
   };
@@ -1178,21 +1215,23 @@ export default function SitesPage() {
   const remove = async (site: CaddySite) => {
     try {
       const nextConfig = removeSite(config, site.name);
-      await saveCaddyConfig(hubId, nextConfig);
+      const saved = await saveCaddyConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
       try {
         await applyActionOnly();
       } catch (err) {
         try {
-          await saveCaddyConfig(hubId, config);
-          await invalidateConfig();
+          const rolledBack = await saveCaddyConfig(hubId, config);
+          writeBackAppConfig(queryClient, hubId, rolledBack);
         } catch {
           /* 回滚失败不掩盖原始错误 */
         }
         throw err;
       }
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
       setConfirmDelete(null);
       toast.show({ message: fmt(zh.sites.deletedToast, { name: site.name }) });
-      void refreshAfterApply(true);
+      void invalidateState();
     } catch (error) {
       throw new Error(message(error, zh.sites.createFailed));
     }
@@ -1200,11 +1239,13 @@ export default function SitesPage() {
 
   const clearSites = async () => {
     try {
-      await saveCaddyConfig(hubId, emptyCaddyConfig());
+      const saved = await saveCaddyConfig(hubId, emptyCaddyConfig());
+      writeBackAppConfig(queryClient, hubId, saved);
       await applyActionOnly();
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
       setClearConfirm(false);
       toast.show({ message: zh.sites.clearedToast });
-      void refreshAfterApply(true);
+      void invalidateState();
     } catch (error) {
       throw new Error(message(error, zh.sites.clearFailed));
     }

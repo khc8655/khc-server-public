@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useRouterState } from '@tanstack/react-router';
+import { clearPersistedQueryCache } from '../data/queryPersistence';
 import type { IconName } from '../ui/icons';
 import {
   CommandPalette,
@@ -284,6 +285,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
     try {
       await logout();
     } finally {
+      void queryClient.cancelQueries();
+      clearPersistedQueryCache();
       queryClient.clear();
       await router.navigate({ href: paths.login });
     }
@@ -293,6 +296,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
     try {
       await logoutAll();
     } finally {
+      void queryClient.cancelQueries();
+      clearPersistedQueryCache();
       queryClient.clear();
       await router.navigate({ href: paths.login });
     }
