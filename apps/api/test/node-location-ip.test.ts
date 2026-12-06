@@ -120,12 +120,17 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
     expect(geoFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('GET /nodes/:id/overview 正确派生 publicIp、installedServices，并只回填空 location', async () => {
-    const geoFetch = vi.fn(async () =>
-      new Response(JSON.stringify({ success: true, country: '新加坡', city: '新加坡' }), {
+  it('GET /nodes/:id/overview 正确派生 publicIp、installedServices，并通过 waitUntil 异步回填空 location', async () => {
+    let releaseGeo!: () => void;
+    const geoGate = new Promise<void>((resolve) => {
+      releaseGeo = resolve;
+    });
+    const geoFetch = vi.fn(async () => {
+      await geoGate;
+      return new Response(JSON.stringify({ success: true, country: '新加坡', city: '新加坡' }), {
         status: 200,
-      }),
-    );
+      });
+    });
     const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
     const cookie = await loginAsAdmin(ctx);
 
@@ -206,10 +211,19 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
       },
     });
 
+    const pending: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+      passThroughOnException: () => {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    // 首轮请求立刻响应，不等待外部 GeoIP 往返完成
     const ov1 = await ctx.app.request(
       `/api/v1/nodes/${tunnelNode.id}/overview`,
       { headers: authHeaders(cookie) },
       ctx.env,
+      execCtx,
     );
     expect(ov1.status).toBe(200);
     const ovBody = (await ov1.json()) as {
@@ -220,7 +234,8 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
       };
     };
     expect(ovBody.overview.publicIp).toBe('198.51.100.88');
-    expect(ovBody.node.location).toBe('新加坡');
+    expect(ovBody.node.location).toBeNull();
+    expect(pending).toHaveLength(1);
     // 纯 Tunnel 节点未装 Caddy 时不虚报 caddy 服务
     expect(ovBody.overview.installedServices).toEqual([
       {
@@ -243,12 +258,18 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
       },
     ]);
 
+    // 放行并等待后台 waitUntil 任务收敛，后续请求可直接读到自动回填结果
+    releaseGeo();
+    await Promise.all(pending);
+    expect((await ctx.nodes.get(tunnelNode.id))?.location).toBe('新加坡');
+
     // 手动设置的 location 永不被自动识别覆盖
     await ctx.nodes.update(tunnelNode.id, { location: '手动地域' });
     const ov2 = await ctx.app.request(
       `/api/v1/nodes/${tunnelNode.id}/overview`,
       { headers: authHeaders(cookie) },
       ctx.env,
+      execCtx,
     );
     expect(((await ov2.json()) as { node: { location?: string | null } }).node.location).toBe(
       '手动地域',

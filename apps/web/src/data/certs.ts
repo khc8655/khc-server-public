@@ -8,6 +8,7 @@ import {
   certificateResponseSchema,
   certificateSyncResponseSchema,
   certificateUsagesResponseSchema,
+  expiringCertsResponseSchema,
   issueCfDnsCertificateRequestSchema,
   patchCertificateRequestSchema,
   type AgentEnvelope,
@@ -17,6 +18,7 @@ import {
   type CertificateSyncTargetResult,
   type CertificateUsageItem,
   type CreateCertificateRequest,
+  type ExpiringCertSummary,
   type IssueCfDnsCertificateRequest,
   type TaskResponse,
   type UpdateCertificateRequest,
@@ -219,6 +221,11 @@ export async function fetchCertificates(): Promise<Certificate[]> {
   return certificateListResponseSchema.parse(body).certificates;
 }
 
+export async function fetchExpiringCerts(): Promise<ExpiringCertSummary[]> {
+  const body = await apiRequest('/api/v1/certs/expiring');
+  return expiringCertsResponseSchema.parse(body).expiringCerts;
+}
+
 export async function createCertificate(input: CreateCertificateRequest): Promise<Certificate> {
   const body = await apiRequest('/api/v1/certs', {
     method: 'POST',
@@ -316,6 +323,13 @@ export const certificatesQueryOptions = () =>
     queryKey: ['certs'],
     queryFn: fetchCertificates,
     staleTime: 10_000,
+  });
+
+export const expiringCertsQueryOptions = () =>
+  queryOptions({
+    queryKey: ['certs', 'expiring'],
+    queryFn: fetchExpiringCerts,
+    staleTime: 30_000,
   });
 
 export async function runCertificateAction(

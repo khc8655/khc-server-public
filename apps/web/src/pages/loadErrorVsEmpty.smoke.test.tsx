@@ -18,7 +18,14 @@ beforeEach(() => {
         if (nodesFail) return json({ error: { code: 'internal', message: '数据库暂时不可用' } }, 500);
         return json({ nodes: [] });
       }
-      if (url === '/api/v1/nodes/probe') return json({ probedAt: 1, nodes: [], expiringCerts: [] });
+      if (url === '/api/v1/certs/expiring') return json({ checkedAt: 1, expiringCerts: [] });
+      if (/^\/api\/v1\/nodes\/[^/]+\/probe$/.test(url)) {
+        const id = decodeURIComponent(url.split('/')[4] ?? 'n1');
+        return json({
+          probedAt: 1,
+          node: { id, reachable: true, route: 'direct', via: 'fetch', error: null, lastSeenAt: 1 },
+        });
+      }
       return json({});
     }),
   );

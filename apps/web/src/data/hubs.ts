@@ -8,12 +8,14 @@ import {
   nodeResponseSchema,
   nodeStateResponseSchema,
   nodeWithTokenResponseSchema,
+  singleNodeProbeResponseSchema,
   type AppConfigListResponse,
   type CreateNodeRequest,
   type Node,
   type NodeGeoIpResponse,
   type NodeOverviewResponse,
   type NodeProbeResponse,
+  type SingleNodeProbeResponse,
   type UpdateNodeRequest,
   type NodeStateResponse,
   type NodeWithTokenResponse,
@@ -59,10 +61,18 @@ export async function fetchHubState(
   return nodeStateResponseSchema.parse(body);
 }
 
-/** 一次性轻量探测全部节点（只消耗 1 次 Worker 请求）。 */
+/** 一次性轻量探测全部节点（兼容保留）。 */
 export async function probeHubs(): Promise<NodeProbeResponse> {
   const body = await apiRequest('/api/v1/nodes/probe', { method: 'POST' });
   return nodeProbeResponseSchema.parse(body);
+}
+
+/** 单节点轻量探测（首页/列表按节点并发调用，快的先显示）。 */
+export async function probeHub(hubId: string): Promise<SingleNodeProbeResponse> {
+  const body = await apiRequest(`/api/v1/nodes/${encodeURIComponent(hubId)}/probe`, {
+    method: 'POST',
+  });
+  return singleNodeProbeResponseSchema.parse(body);
 }
 
 export async function fetchHubApps(hubId: string): Promise<AppConfigListResponse> {

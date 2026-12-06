@@ -35,7 +35,7 @@ export function OverviewPage() {
   const routerNavigate = useNavigate();
   const goTo = (to: string) => void routerNavigate({ href: to });
 
-  // 首页仅需 2 个请求：GET /nodes + POST /nodes/probe（不再拉取 /api/v1/certs）。
+  // 首页并发发起 GET /nodes + GET /certs/expiring，随后按节点并发 POST /nodes/:id/probe（快的先显示）。
   const {
     hubs,
     hubsQuery,
@@ -146,8 +146,11 @@ export function OverviewPage() {
     });
   }
 
-  // 聚合全集群 KPI（R2：合计为 0 的 KPI 直接隐藏；R3：全离线标红「N 个离线」）。
+  // 聚合全集群 KPI（R2：合计为 0 的 KPI 直接隐藏；探测中且暂无在线节点时不提前误报「全部离线」）。
   const probedCount = hubs.filter((hub) => hub.probed).length;
+  const allNodesProbed = hubs.length > 0 && probedCount === hubs.length;
+  const showLiveNodeRatio =
+    counts.online > 0 || (phase !== 'probing' && probedCount > 0) || allNodesProbed;
   const kpis: KpiItem[] = [];
 
   if (hubs.length > 0) {
@@ -156,14 +159,14 @@ export function OverviewPage() {
     const nodeMetric =
       managedTotal > 0
         ? formatRatioMetric({
-            online: probedCount > 0 ? counts.online : null,
+            online: showLiveNodeRatio ? counts.online : null,
             total: managedTotal,
-            reachable: probedCount > 0 ? true : null,
+            reachable: showLiveNodeRatio ? true : null,
           })
         : formatRatioMetric({ online: null, total: hubs.length, reachable: null });
     kpis.push({
       key: 'nodes',
-      label: probedCount === 0 ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
+      label: !showLiveNodeRatio ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
       value:
         nodeMetric?.kind === 'all-offline' ? (
           <span className="is-danger">{nodeMetric.text}</span>
@@ -177,7 +180,7 @@ export function OverviewPage() {
         ),
       tone: nodeMetric?.kind === 'all-offline' ? 'danger' : 'neutral',
       hint:
-        probedCount === 0
+        !showLiveNodeRatio
           ? zh.overview.statHubsHintProbing
           : counts.offline > 0
             ? fmt(zh.overview.kpiOnlineHintPartial, {
@@ -300,7 +303,7 @@ export function OverviewPage() {
   }
 
   const summaryParts =
-    phase === 'probing' && probedCount === 0
+    phase === 'probing' && counts.online === 0 && !allNodesProbed
       ? [zh.overview.summaryProbing]
       : hubsQuery.isError && !hubsQuery.data
         ? []

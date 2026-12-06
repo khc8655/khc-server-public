@@ -22,9 +22,12 @@ describe('浏览器侧写闸门：保存类放行、执行类拦截', () => {
     expect(() => assertHubWriteAllowed('/api/v1/nodes/hub_a/agent/upgrade', { method: 'POST' })).toThrow('只读');
   });
 
-  it('离线时放行「生成安装/卸载命令」与「重置令牌」（不触达 Hub）', () => {
-    // 2026-11-07 真机：卸载后节点必然离线，若拦截就等于卸载成了单程票。
+  it('离线时放行「单节点探活」、「生成安装/卸载命令」与「重置令牌」（不触达执行类变更）', () => {
+    // 2026-11-07 真机：卸载后节点必然离线，若拦截就等于卸载成了单程票；2026-12-06：按节点并发探活同样需放行。
     setHubWriteGuard({ hubId: 'hub_a', canMutate: false, reason: '只读' });
+    expect(() =>
+      assertHubWriteAllowed('/api/v1/nodes/hub_a/probe', { method: 'POST' }),
+    ).not.toThrow();
     expect(() =>
       assertHubWriteAllowed('/api/v1/nodes/hub_a/agent/install-command', { method: 'POST' }),
     ).not.toThrow();

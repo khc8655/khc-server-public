@@ -5,11 +5,11 @@ import userEvent from '@testing-library/user-event';
 import { renderApp, jsonResponse as json } from '../test/renderApp';
 
 /**
- * 节点列表状态（2026-11-07 改口径）：
- * - 打开列表页**即自动批量探测**（POST /nodes/probe，一次请求覆盖全部节点）；
- * - 用户可见状态只有「探测中…」/「在线」/「离线」，**不再有「未探测」**；
- * - 探测请求整体失败才落到「未知」并给错误横幅；
- * - 手动「刷新状态」= 强制再探一轮（绕过 15s 结果复用）。
+ * 节点列表状态（#216：按节点并发探测，快的先渲染；无「未探测」）：
+ * - 打开列表页即按节点并发请求 `POST /nodes/:id/probe`；
+ * - 用户可见状态只有「探测中…」/「在线」/「离线」，不再有「未探测」；
+ * - 探测请求失败才落到「未知」并给错误横幅；
+ * - 手动「刷新状态」= 强制再探一轮（绕过 30s 结果复用）；60s 自动复核仅重探离线节点。
  */
 
 function node(id: string, name: string): Record<string, unknown> {
@@ -34,11 +34,21 @@ type ProbeMode = 'ok' | 'fail' | 'pending';
 
 let probeMode: ProbeMode = 'ok';
 let probeCalls = 0;
+let probeCountsById: Record<string, number> = {};
 /** 用例可覆盖单次探测返回（构造失联 N 天、恢复在线等场景） */
-let probeResponse: () => unknown = probeBody;
+let probeResponse: () => { probedAt: number; nodes: Array<Record<string, unknown>> } = probeBody;
 /** 允许用例替换 /nodes 列表返回（用于构造"租约仍是 online"的假在线场景） */
 let listNodes: Record<string, unknown>[] = NODES;
-let resolvePending: ((response: Response) => void) | null = null;
+let pendingResolvers: Array<{ id: string; resolve: (response: Response) => void }> = [];
+
+function resolvePendingBatch(customBody?: { probedAt: number; nodes: Array<Record<string, unknown>> }): void {
+  const snapshot = customBody ?? probeResponse();
+  for (const entry of pendingResolvers) {
+    const hit = snapshot.nodes.find((n) => n.id === entry.id) ?? snapshot.nodes[0]!;
+    entry.resolve(json({ probedAt: snapshot.probedAt, node: hit }));
+  }
+  pendingResolvers = [];
+}
 
 function probeBody() {
   // 两个不可达节点都有近期上线记录 → 确认离线；从未上线的节点属于「待接入」（S-03），不在这里。
@@ -56,8 +66,9 @@ function probeBody() {
 function mockApi() {
   probeMode = 'ok';
   probeCalls = 0;
+  probeCountsById = {};
   probeResponse = probeBody;
-  resolvePending = null;
+  pendingResolvers = [];
   listNodes = NODES;
   vi.stubGlobal(
     'fetch',
@@ -65,17 +76,30 @@ function mockApi() {
       const url = String(input);
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       if (url === '/api/v1/nodes') return json({ nodes: listNodes });
-      if (url === '/api/v1/nodes/probe') {
+      if (url === '/api/v1/certs/expiring') return json({ checkedAt: 1_700_000_000, expiringCerts: [] });
+      const probeMatch = url.match(/^\/api\/v1\/nodes\/([^/]+)\/probe$/);
+      if (probeMatch) {
+        const id = decodeURIComponent(probeMatch[1]!);
         probeCalls += 1;
+        probeCountsById[id] = (probeCountsById[id] ?? 0) + 1;
         if (probeMode === 'pending') {
           return await new Promise<Response>((resolve) => {
-            resolvePending = resolve;
+            pendingResolvers.push({ id, resolve });
           });
         }
         if (probeMode === 'fail') {
-          return json({ error: { code: 'probe_failed', message: '批量探测失败' } }, 503);
+          return json({ error: { code: 'probe_failed', message: '单节点探测失败' } }, 503);
         }
-        return json(probeResponse());
+        const payload = probeResponse();
+        const item = payload.nodes.find((n) => n.id === id) ?? {
+          id,
+          reachable: false,
+          route: null,
+          via: null,
+          error: 'not found',
+          lastSeenAt: null,
+        };
+        return json({ probedAt: payload.probedAt, node: item });
       }
       return json({});
     }),
@@ -104,7 +128,8 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     const table = screen.getByRole('table');
     await within(table).findByText('在线');
 
-    expect(probeCalls).toBe(1);
+    expect(probeCalls).toBe(3);
+    expect(probeCountsById).toEqual({ 'x86-2': 1, 'dead-node': 1, third: 1 });
     expect(within(table).queryByText('未探测')).toBeNull();
     expect(screen.queryByText('未探测')).toBeNull();
     expect(within(table).getAllByText('在线')).toHaveLength(1);
@@ -121,7 +146,7 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     expect(within(table).getAllByText('探测中…')).toHaveLength(NODES.length);
     expect(within(table).queryByText('未探测')).toBeNull();
 
-    resolvePending?.(json(probeBody()));
+    resolvePendingBatch();
 
     await within(table).findByText('在线');
     expect(within(table).queryByText('探测中…')).toBeNull();
@@ -152,9 +177,12 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     expect(within(table).queryByText('在线')).toBeNull();
     expect(within(table).queryByText('未探测')).toBeNull();
 
-    resolvePending?.(json({ probedAt: 1_700_000_000, nodes: [
-      { id: 'stale', reachable: false, route: 'direct', via: 'tcp', error: 'connect timeout', lastSeenAt: null },
-    ] }));
+    resolvePendingBatch({
+      probedAt: 1_700_000_000,
+      nodes: [
+        { id: 'stale', reachable: false, route: 'direct', via: 'tcp', error: 'connect timeout', lastSeenAt: null },
+      ],
+    });
     await within(table).findByText('离线');
     expect(within(table).queryByText('在线')).toBeNull();
   });
@@ -163,10 +191,10 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     await renderHubs();
     const table = screen.getByRole('table');
     await within(table).findByText('在线');
-    expect(probeCalls).toBe(1);
+    expect(probeCalls).toBe(3);
 
     await userEvent.click(screen.getByRole('button', { name: '刷新状态' }));
-    await waitFor(() => expect(probeCalls).toBe(2));
+    await waitFor(() => expect(probeCalls).toBe(6));
   });
 
   it('失联超过 1 天：标「已失联 N 天」，并提供复用 L3 确认 + 卸载脚本的删除入口', async () => {
@@ -197,13 +225,13 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     expect(screen.getByText('删除后自动生成卸载脚本')).toBeTruthy();
   });
 
-  it('探测到离线后按 60s 节奏自动复核一次，恢复在线即停（不轮询轰炸）', async () => {
+  it('探测到离线后按 60s 节奏只对离线节点自动复核（不重探在线节点），恢复在线即停', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await renderHubs();
       const table = await screen.findByRole('table');
       await within(table).findAllByText('离线');
-      expect(probeCalls).toBe(1);
+      expect(probeCountsById).toEqual({ 'x86-2': 1, 'dead-node': 1, third: 1 });
 
       probeResponse = () => ({
         probedAt: Math.floor(Date.now() / 1000),
@@ -220,14 +248,15 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
       await act(async () => {
         vi.advanceTimersByTime(60_000);
       });
-      await waitFor(() => expect(probeCalls).toBe(2));
       await waitFor(() => expect(within(table).queryAllByText('离线')).toHaveLength(0));
+      // 关键断言：在线节点 x86-2 保持 1 次，仅 2 个离线节点在 60s 被复核
+      expect(probeCountsById).toEqual({ 'x86-2': 1, 'dead-node': 2, third: 2 });
 
       // 全部在线后不再安排自动复核。
       await act(async () => {
         vi.advanceTimersByTime(600_000);
       });
-      expect(probeCalls).toBe(2);
+      expect(probeCountsById).toEqual({ 'x86-2': 1, 'dead-node': 2, third: 2 });
     } finally {
       vi.useRealTimers();
     }
