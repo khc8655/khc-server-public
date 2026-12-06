@@ -2,6 +2,14 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.59.0] - 2026-12-06
+### Added
+- 新增 `GET /certs/expiring` 轻量临期证书接口，使首页证书待办与节点探测解耦并可独立并发加载。
+
+### Changed
+- 首页与节点列表改用 `POST /nodes/:id/probe` 按节点并发渐进探测，快节点先出结果，离线复核仅重探离线节点。
+- 将 `/nodes/:id/overview` 与单节点探测的 GeoIP 位置反查迁入 `waitUntil` 后台执行，不再阻塞首屏响应。
+
 ## [0.58.0] - 2026-12-06
 ### Added
 - 恢复分段 `Server-Timing` 实测诊断：仅对已登录且携带 `X-KHC-Debug-Timing: 1` 请求下发各段耗时，前端支持按需开启并汇总接口墙钟。

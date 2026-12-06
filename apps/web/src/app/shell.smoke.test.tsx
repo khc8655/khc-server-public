@@ -71,23 +71,21 @@ beforeEach(() => {
         });
       }
       if (url === '/api/v1/certs') return json({ certificates: [] });
+      if (url === '/api/v1/certs/expiring') return json({ checkedAt: Math.floor(Date.now() / 1000), expiringCerts: [] });
       if (url === '/api/v1/tunnels') return json({ tunnels: [] });
       if (url === '/api/v1/cf-dns/accounts') return json({ accounts: [] });
       if (url === '/api/v1/cf-dns/zones') return json({ zones: [] });
-      if (url === '/api/v1/nodes/probe') {
+      if (url === '/api/v1/nodes/tyo-1/probe') {
         return json({
           probedAt: Math.floor(Date.now() / 1000),
-          nodes: [
-            {
-              id: 'tyo-1',
-              reachable: true,
-              route: 'direct',
-              via: 'fetch',
-              error: null,
-              lastSeenAt: Math.floor(Date.now() / 1000),
-            },
-          ],
-          expiringCerts: [],
+          node: {
+            id: 'tyo-1',
+            reachable: true,
+            route: 'direct',
+            via: 'fetch',
+            error: null,
+            lastSeenAt: Math.floor(Date.now() / 1000),
+          },
         });
       }
       if (url === '/api/v1/nodes/tyo-1/state') {
@@ -142,19 +140,21 @@ describe('AppShell 与页面渲染', () => {
     expect(await screen.findByRole('heading', { name: '节点' })).toBeTruthy();
   });
 
-  it('概览页打开只发 /nodes + /nodes/probe，不再拉取 /certs', async () => {
+  it('概览页打开只发 /nodes + /certs/expiring + 按节点 /nodes/:id/probe，不再拉取 /certs', async () => {
     const fetchMock = vi.mocked(globalThis.fetch);
     await renderRoute('/');
     expect(await screen.findByText(PANEL_LABEL_TEXT)).toBeTruthy();
 
     await waitFor(() => {
       const calls = fetchMock.mock.calls.map((call) => String(call[0]));
-      expect(calls).toContain('/api/v1/nodes/probe');
+      expect(calls).toContain('/api/v1/nodes/tyo-1/probe');
+      expect(calls).toContain('/api/v1/certs/expiring');
     });
 
     const urls = fetchMock.mock.calls.map((call) => String(call[0]));
     const count = (target: string) => urls.filter((url) => url === target).length;
-    expect(count('/api/v1/nodes/probe')).toBe(1);
+    expect(count('/api/v1/nodes/tyo-1/probe')).toBe(1);
+    expect(count('/api/v1/certs/expiring')).toBe(1);
     expect(count('/api/v1/nodes')).toBe(1);
     expect(count('/api/v1/certs')).toBe(0);
     expect(urls.some((url) => url.includes('/state') || url.includes('/apps'))).toBe(false);

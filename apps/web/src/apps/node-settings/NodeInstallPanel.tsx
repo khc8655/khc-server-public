@@ -15,7 +15,7 @@ import {
   type AgentRunMode,
 } from '../../data/agent';
 import { certificatesQueryOptions } from '../../data/certs';
-import { fetchHubState, probeHubs } from '../../data/hubs';
+import { fetchHubState, probeHub } from '../../data/hubs';
 import { AdvancedSection } from '../../patterns';
 import { accessModeLabel } from './AccessForm';
 import {
@@ -201,8 +201,7 @@ export function NodeInstallPanel({
     setProbeAuthIssue(null);
     setProbeCaddy(null);
     try {
-      const result = await probeHubs();
-      const item = result.nodes.find((node) => node.id === hubId) ?? null;
+      const { node: item } = await probeHub(hubId);
       setProbeItem(item);
       if (item?.reachable) {
         const state = await fetchHubState(hubId, { force: true });

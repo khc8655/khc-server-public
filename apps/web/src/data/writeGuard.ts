@@ -33,7 +33,7 @@ function isSaveWrite(path: string, method: string): boolean {
  * "控制面无法访问 Hub，写操作已禁用"，等于卸载成了单程票。
  */
 const COMMAND_GEN_PATTERN =
-  /^\/api\/v1\/nodes\/[^/]+\/(?:agent\/(?:install|uninstall)-command|rotate-token)$/;
+  /^\/api\/v1\/nodes\/[^/]+\/(?:probe|agent\/(?:install|uninstall)-command|rotate-token)$/;
 
 export function assertHubWriteAllowed(path: string, init: RequestInit = {}): void {
   if (!active || active.canMutate) return;

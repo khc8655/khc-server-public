@@ -90,7 +90,7 @@
 | 路由 | 说明 |
 |---|---|
 | `GET/POST /nodes`，`GET/PATCH/DELETE /nodes/:id` | 节点（名称、endpoint、绑定域名 `domain`、`accessMode`（domain/tunnel/ip）、`tunnelId`、`tlsCertId`（控制通道面板证书，0016）、`allowInsecure`、固定到期日期 `expiresAt`（YYYY-MM-DD）、主机位置 `location`（0017）、token 轮换）；tunnel 模式的 endpoint 由隧道域名推导，IP 直连必须显式 `allowInsecure`。`GET /nodes/geoip?ip=` 提供公网 IP 中文位置查询（跳过 Cloudflare 边缘段）。`GET /nodes` 与 `GET /nodes/:id` 额外携带 `summary`（D1 期望配置派生的模式/Peer/站点/转发计数，零节点连接；有配置行但条数为 0 时返回 0，未配置为 null；派生逻辑在 `lib/node-summary.ts`，读取走 `AppConfigRepo.listSummaries` 的明文 `summary_json`，旧行 NULL 才回退 `listForSummary` 解密） |
-| `POST /nodes/probe` | 一次请求探测全部节点（Agent `GET /state`，单片 4 并发、10s 超时；成功才写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200）。响应可选 `apps: [{name,installed,running}]`（只含名称与布尔值、不含 secrets），另附 `projection`（含 `expiresAt` / `expiresDaysLeft`）与顶层 `expiringCerts`（`lib/node-overview.ts` 同源派生，含 5xx（500–599）与 down 应用判定）；`/state` 超时或结构不合法时对应运行态缺失，不影响 `reachable` |
+| `POST /nodes/:id/probe`（及兼容 `POST /nodes/probe`） | 单节点轻量探活（并发读取节点 D1 配置/证书 + Agent `GET /state`，浏览器侧并发 pool ≤6 渐进渲染；成功才写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200；缺位置经 `waitUntil` 后台回填）。批量 `POST /nodes/probe`（单片 6 并发、10s 超时）保留作兼容过渡 |
 | `GET /nodes/:id/state` | 转发 Agent `/state`（3s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/probe` 口径一致） |
 | `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本） |
 | `GET/PUT/DELETE /nodes/:id/apps/:app` | 读/存/删除应用配置（只写 D1 + revisions，不碰 Hub；`DELETE` 用于卸载后清理挂起配置与历史版本） |
@@ -102,7 +102,7 @@
 
 | 路由 | 说明 | 文件 |
 |---|---|---|
-| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次自动回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
+| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次经 `waitUntil` 后台异步回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
 | `GET /nodes/:id/mode` | 节点模式（wg/caddy/unknown，见 `docs/dual-mode.md`） | `mode.ts` |
 | `GET /nodes/:id/audit` | 节点操作审计查询 | `nodes.ts` |
 | `GET /diagnostics/hints`，`GET /nodes/:id/diagnostics` | 诊断（7 核心码，见 `docs/diagnostics.md`） | `diagnostics.ts` |
@@ -111,7 +111,7 @@
 | `GET/POST /cf-dns/accounts`，`PUT/DELETE /cf-dns/accounts/:id`，`POST /cf-dns/accounts/:id/refresh` | DNS 多凭据（Token 密文存 `settings.cf_dns_accounts`，只写不回显） | `cfDns.ts` |
 | `GET /cf-dns/zones`，`GET /cf-dns/records?zoneId=`，`POST /cf-dns/records`，`POST /cf-dns/records/:zoneId`，`PATCH/DELETE /cf-dns/records/:zoneId/:recordId`，`DELETE /cf-dns/records/:nodeId` | 跨凭据启用 Zone 汇总；列出现有 A/AAAA/CNAME；全局域名管理可新增/改/删单条记录（设置页）；按 Zone+子域名代建记录并写 `nodes.domain`；按节点联动删除 | `cfDns.ts` |
 | `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文）。面板只存配置，不做 Cloudflare Tunnel CRUD；被节点引用时禁止删除 | `tunnels.ts` |
-| `GET/POST /certs`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`issue-dns01` 默认开启 `autoSync=true`，`sync`/`renew` 覆盖绑定 `tlsCertId` 的节点（热重载控制通道 TLS）、`sourceNodeId` 与引用 `$cert` 的 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
+| `GET/POST /certs`，`GET /certs/expiring`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`GET /certs/expiring` 输出 ≤14 天临期及已过期证书摘要供首页并发待办；`issue-dns01` 默认开启 `autoSync=true`，`sync`/`renew` 覆盖绑定 `tlsCertId` 的节点（热重载控制通道 TLS）、`sourceNodeId` 与引用 `$cert` 的 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
 | `GET/POST /ssh-keys`，`POST /ssh-keys/generate`，`GET /ssh-keys/:id/private-key`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 密钥库（0009 / 0018）：支持生成 Ed25519 密钥对、导入公钥/私钥、可选以 `MASTER_ENC_KEY` AES-256-GCM 加密托管私钥（按需下载，`no-store` + 审计），Worker 规范化与 `SHA256:` 指纹查重 409 | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
 | `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|rotate-token\|upgrade`；`POST /bootstrap`；`GET /bootstrap/:ticket` | Agent 生命周期一行引导命令与拉取式自升级（见 `docs/agent-lifecycle.md`、ADR-0025）；`POST /bootstrap` 把安装/卸载脚本 AES-GCM 加密存 D1 后返回 2 小时有效的一行 `curl \| bash` 链接；`GET /bootstrap/:ticket` 无 Cookie 公开拉取（按 IP 限流、`no-store`）；`rotate-token` 轮换节点令牌并吊销旧安装票据；`bootstrap/tls` 走 HMAC 鉴权 | `agent_lifecycle.ts`、`bootstrap.ts`（`lib/agent-commands.ts`、`lib/bootstrap.ts`） |

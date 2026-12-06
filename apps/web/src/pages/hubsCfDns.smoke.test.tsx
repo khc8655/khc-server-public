@@ -99,11 +99,12 @@ function mockApi() {
         }
         return json({ nodes: nodesList });
       }
-      if (url === '/api/v1/nodes/probe') {
-        const ids = nodesList.length > 0 ? nodesList.map((n) => String(n.id)) : ['node-9'];
+      if (url === '/api/v1/certs/expiring') return json({ checkedAt: 1, expiringCerts: [] });
+      if (/^\/api\/v1\/nodes\/([^/]+)\/probe$/.test(url)) {
+        const id = decodeURIComponent(url.split('/')[4] ?? 'node-9');
         return json({
           probedAt: 1,
-          nodes: ids.map((id) => ({
+          node: {
             id,
             reachable: probeReachable,
             route: 'direct',
@@ -111,7 +112,7 @@ function mockApi() {
             error: probeReachable ? null : 'connect timeout',
             lastSeenAt:
               nodesList.find((n) => String(n.id) === id)?.lastSeenAt ?? null,
-          })),
+          },
         });
       }
       if (url === '/api/v1/cf-dns/zones') return json({ zones });

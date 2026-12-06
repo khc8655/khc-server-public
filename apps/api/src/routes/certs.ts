@@ -9,6 +9,7 @@ import {
   certificateSyncResponseSchema,
   certificateUsagesResponseSchema,
   createCertificateRequestSchema,
+  expiringCertsResponseSchema,
   issueCfDnsCertificateRequestSchema,
   patchCertificateRequestSchema,
   updateCertificateRequestSchema,
@@ -20,6 +21,8 @@ import {
 import type { AppBindings, AppDeps, Env } from '../types';
 import type { CertificateMaterial, StoredNode } from '../domain/repos';
 import { issueAcmeDns01, parseLeafCertNotAfter } from '../lib/acme-dns01';
+import { nowSec } from '../lib/ids';
+import { collectExpiringCerts } from '../lib/node-overview';
 import { resolveSecretRefs } from '../lib/secret-refs';
 import { loadCfAccounts, type CfAccountRuntime } from './cfDns';
 import { newIdempotencyKey } from '../lib/crypto';
@@ -250,6 +253,13 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
 
   router.get('/certs', async (c) => {
     return c.json(certificateListResponseSchema.parse({ certificates: await deps.certs.list() }));
+  });
+
+  router.get('/certs/expiring', async (c) => {
+    const checkedAt = nowSec();
+    const certs = await deps.certs.list();
+    const expiringCerts = collectExpiringCerts(certs, checkedAt, 15);
+    return c.json(expiringCertsResponseSchema.parse({ checkedAt, expiringCerts }));
   });
 
   router.post('/certs', async (c) => {

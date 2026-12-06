@@ -11,8 +11,10 @@ import {
   nodeStateResponseSchema,
   nodeWithTokenResponseSchema,
   okResponseSchema,
+  singleNodeProbeResponseSchema,
   updateNodeRequestSchema,
   type AgentState,
+  type Certificate,
   type NodeAccessMode,
   type NodeProbeApp,
   type NodeProbeItem,
@@ -782,6 +784,44 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
   });
 
   /**
+   * POST /nodes/:id/probe —— 单节点轻量探活（首页按节点并发调用，快的先渲染）。
+   * 仅探目标节点并并发读取本节点 D1 配置与证书；成功才写 lastSeenAt，缺位置时后台 waitUntil 回填。
+   */
+  router.post('/nodes/:id/probe', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const node = await getNodeCached(deps, c.req.param('id'));
+    const probedAt = nowSec();
+    const touchedNodeIds: string[] = [];
+    const probedPublicIpByNode = new Map<string, string>();
+    const configsPromise = deps.apps.listByNode(node.id);
+    const certsPromise = deps.certs.list();
+    const item = await probeSingleNode(c.env, deps, node, {
+      configs: configsPromise,
+      certs: certsPromise,
+      probedAt,
+      touchedNodeIds,
+      probedPublicIpByNode,
+    });
+
+    if (touchedNodeIds.length > 0) {
+      if (deps.nodes.touchLastSeenBatch) {
+        await deps.nodes.touchLastSeenBatch(touchedNodeIds, probedAt);
+      } else {
+        await deps.nodes.update(node.id, { lastSeenAt: probedAt });
+      }
+    }
+
+    if (!node.location && deps.geoFetch) {
+      const ip = probedPublicIpByNode.get(node.id);
+      if (ip) {
+        scheduleBackground(c, backfillNodeLocation(deps, node.id, ip));
+      }
+    }
+
+    return c.json(singleNodeProbeResponseSchema.parse({ probedAt, node: item }));
+  });
+
+  /**
    * 打开面板时并发拉取：单节点失败只影响自己这一行。
    * 返回 200 + reachable:false，而不是 5xx，方便前端 fan-out。
    */
@@ -840,12 +880,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       now,
     });
     if (!node.location && overview.publicIp && deps.geoFetch) {
-      const detected = await lookupIpLocation(overview.publicIp, deps.geoFetch);
-      if (detected) {
-        const saved = await deps.nodes.update(node.id, { location: detected });
-        forgetNode(deps, node.id);
-        publicNode.location = saved?.location ?? detected;
-      }
+      scheduleBackground(c, backfillNodeLocation(deps, node.id, overview.publicIp));
     }
     const mode = buildNodeMode({
       nodeId: node.id,
@@ -873,20 +908,52 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
   return router;
 }
 
-/** 单节点轻量探活（供 /nodes/probe 滑动并发池调用）。 */
+/** 投递后台任务到 Worker ExecutionContext.waitUntil；无执行上下文的单测中安全降级。 */
+function scheduleBackground(
+  c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  task: Promise<unknown>,
+): void {
+  const safeTask = task.catch(() => undefined);
+  try {
+    c.executionCtx.waitUntil(safeTask);
+  } catch {
+    // Hono 在未传入 ExecutionContext 的 app.request 单测中会同步抛错，忽略即可
+  }
+}
+
+/** 后台反查公网 IP 并一次性回填节点位置（仅在 location 仍为空时写入，不覆盖手填值）。 */
+async function backfillNodeLocation(
+  deps: AppDeps,
+  nodeId: string,
+  publicIp: string,
+): Promise<void> {
+  const detected = await lookupIpLocation(publicIp, deps.geoFetch);
+  if (!detected) return;
+  const latest = await deps.nodes.get(nodeId);
+  if (!latest || latest.location) return;
+  await deps.nodes.update(nodeId, { location: detected });
+  forgetNode(deps, nodeId);
+}
+
+/** 单节点轻量探活（供 /nodes/probe 并发池与 /nodes/:id/probe 单节点端点数共用）。 */
 async function probeSingleNode(
   env: Env,
   deps: AppDeps,
   node: StoredNode,
   opts: {
-    configs: AppConfigSummaryRow[];
-    certs: Awaited<ReturnType<AppDeps['certs']['list']>>;
+    configs: AppConfigSummaryRow[] | Promise<AppConfigSummaryRow[]>;
+    certs: Certificate[] | Promise<Certificate[]>;
     probedAt: number;
     touchedNodeIds: string[];
     probedPublicIpByNode?: Map<string, string>;
   },
 ): Promise<NodeProbeItem> {
-  const { configs: nodeConfigs, certs, probedAt, touchedNodeIds, probedPublicIpByNode } = opts;
+  const { configs: configsInput, certs: certsInput, probedAt, touchedNodeIds, probedPublicIpByNode } =
+    opts;
+  const configsPromise = Promise.resolve(configsInput);
+  const certsPromise = Promise.resolve(certsInput);
+  configsPromise.catch(() => undefined);
+  certsPromise.catch(() => undefined);
   const probeEndpoint = node.preferredRoute === 'tunnel' ? node.tunnelEndpoint : node.endpoint;
   try {
     const token = await nodeToken(env, node);
@@ -909,6 +976,7 @@ async function probeSingleNode(
         error,
         now: probedAt,
       });
+      const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
       return {
         id: node.id,
         reachable: false,
@@ -944,6 +1012,7 @@ async function probeSingleNode(
       reachable: true,
       now: probedAt,
     });
+    const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
     return {
       id: node.id,
       reachable: true,
@@ -974,6 +1043,7 @@ async function probeSingleNode(
       error: message,
       now: probedAt,
     });
+    const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
     return {
       id: node.id,
       reachable: false,

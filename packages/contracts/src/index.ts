@@ -453,6 +453,18 @@ export const nodeProbeResponseSchema = z.object({
 });
 export type NodeProbeResponse = z.infer<typeof nodeProbeResponseSchema>;
 
+export const singleNodeProbeResponseSchema = z.object({
+  probedAt: z.number().int().nonnegative(),
+  node: nodeProbeItemSchema,
+});
+export type SingleNodeProbeResponse = z.infer<typeof singleNodeProbeResponseSchema>;
+
+export const expiringCertsResponseSchema = z.object({
+  checkedAt: z.number().int().nonnegative(),
+  expiringCerts: z.array(expiringCertSummarySchema),
+});
+export type ExpiringCertsResponse = z.infer<typeof expiringCertsResponseSchema>;
+
 // ---------------------------------------------------------------------------
 // 应用配置 / Agent 契约（Worker 对 config 只存储不解析）
 // ---------------------------------------------------------------------------
