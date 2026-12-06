@@ -11,6 +11,7 @@
 - 修复 Agent（`0.20.0`）同步 `apply` 12 秒截止时间传给 `systemd-run apt-get` 导致首次补装 `iptables` 超时回滚的问题，补装任务改走独立异步超时控制。
 - 修复 WireGuard（`1.2.0`）缺 `iptables` 时 `installed` 仍报告为 true、启动前未 `reset-failed` 旧单元以及卸载漏清无 `.conf` 残留单元与 `KHC_WG` 链的问题；无配置节点也支持调用 `uninstall`。
 - 修复诊断 `khc.config.pending_apply` 在 `wireguard（apply_failed）` 时无法识别模块名与 `[重新应用]` 动作的缺陷，并对无应用权限的 `DELETE /apps/:app` 与 `rotate-token` 对齐写保护。
+- 修复未安装 `socat` 或 WireGuard 时仍可直接添加转发/Peer 及下游展示不可达 Peer 目标的问题：收敛空态引导、禁用前置动作并支持安装 `socat` 后自动轮询解锁。
 
 ## [0.56.0] - 2026-12-06
 ### Added

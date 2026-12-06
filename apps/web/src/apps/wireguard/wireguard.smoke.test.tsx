@@ -941,4 +941,78 @@ describe('WireGuard 页', () => {
       expect(calls.some((c) => c.url.endsWith('/apps/wireguard') && c.method === 'DELETE')).toBe(true);
     });
   });
+
+  it('未安装 WireGuard 且无 Peer 时隐藏空列表、禁用添加 Peer，并过滤添加转发里的 Peer 目标', async () => {
+    mockApi({
+      peers: [peerConfig],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: { installed: false, missingDeps: ['wireguard-tools'], running: false, interface: null, peers: [], rotations: [] },
+              },
+              {
+                name: 'port-forward',
+                version: '1.2.1',
+                status: { installed: true, socatAvailable: true, forwards: [] },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    expect(await screen.findByText('节点上尚未安装 WireGuard')).toBeTruthy();
+
+    const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
+    if (!pageHeader) throw new Error('missing page header');
+    const addPeerBtn = within(pageHeader).getByRole('button', { name: '添加 Peer' }) as HTMLButtonElement;
+    expect(addPeerBtn.disabled).toBe(true);
+    const moreBtn = within(pageHeader).getByRole('button', { name: '更多操作' }) as HTMLButtonElement;
+    expect(moreBtn.disabled).toBe(false);
+
+    // 添加转发目标来源下拉不应列出不可用的 WireGuard Peer
+    await userEvent.click(screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLElement);
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing forward drawer');
+    const targetSelect = within(drawer).getByLabelText(/目标来源/);
+    expect(within(targetSelect).queryByRole('option', { name: /pixel-8/ })).toBeNull();
+  });
+
+  it('未安装 WireGuard 且 0 Peer 时不渲染「还没有 Peer」空表重复引导', async () => {
+    mockApi({
+      peers: [],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: { installed: false, missingDeps: ['wireguard-tools'], running: false, interface: null, peers: [], rotations: [] },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    expect(await screen.findByText('节点上尚未安装 WireGuard')).toBeTruthy();
+    expect(screen.queryByText('还没有 Peer')).toBeNull();
+  });
 });

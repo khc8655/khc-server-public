@@ -1461,6 +1461,8 @@ export default function WireGuardPage() {
     priority: number;
   }
 
+  const wireguardMissing = Boolean(status && !status.installed);
+
   const banners: PageBanner[] = [];
   if (caddyMode && !hidePeers) {
     banners.push({
@@ -1585,7 +1587,6 @@ export default function WireGuardPage() {
         priority: 4,
       });
     }
-    const wireguardMissing = Boolean(status && !status.installed);
     const activeInstallTask = lifecycleTask?.kind === 'install' ? lifecycleTask.response : null;
     if (!configQuery.isLoading && !appsQuery.isLoading && (!configState?.exists || wireguardMissing)) {
       const missingDepsText = status?.missingDeps.length ? status.missingDeps.join('、') : '';
@@ -1641,8 +1642,14 @@ export default function WireGuardPage() {
             label={actionLabel(action('wg.apply'))}
             size="sm"
             loading={busy === 'wg.apply'}
-            disabled={unreachable || caddyMode}
-            disabledReason={caddyMode ? zh.mode.wireguardReadOnly : writeDisabledReason}
+            disabled={unreachable || caddyMode || wireguardMissing}
+            disabledReason={
+              caddyMode
+                ? zh.mode.wireguardReadOnly
+                : wireguardMissing
+                  ? zh.wireguard.installRequiredReason
+                  : writeDisabledReason
+            }
             onClick={() => handlePageAction(action('wg.apply'))}
           />
         ),
@@ -1666,10 +1673,14 @@ export default function WireGuardPage() {
       ? (config.peers.find((peer) => peer.name === peerForm.originalName) ?? null)
       : null;
 
-  // 端口转发卡：目标来源下拉用（与原 /forwards 页同源逻辑）
-  const peerTargets = config.peers
-    .map((peer) => ({ name: peer.name, host: (peer.allowedIps[0] ?? '').split('/')[0] ?? '' }))
-    .filter((peer) => peer.host);
+  // 端口转发卡：目标来源下拉用（节点未安装或已停用 WireGuard 时过滤 Peer 目标）
+  const peerTargets =
+    caddyMode || wireguardMissing
+      ? []
+      : config.peers
+          .map((peer) => ({ name: peer.name, host: (peer.allowedIps[0] ?? '').split('/')[0] ?? '' }))
+          .filter((peer) => peer.host);
+  const hideEmptyPeers = !configQuery.isLoading && rows.length === 0 && wireguardMissing;
   const peerDrawerActive = Boolean(peerForm || exportState || ifaceForm);
 
   return (
@@ -1702,6 +1713,11 @@ export default function WireGuardPage() {
         }
         actionsDisabled={!channels.canApply}
         actionsDisabledReason={zh.channels.controlUnavailableDesc}
+        actionDisabled={(act) =>
+          act.id === 'peer.create' && wireguardMissing
+            ? zh.wireguard.installRequiredReason
+            : undefined
+        }
         onAction={handlePageAction}
       />
 
@@ -1728,7 +1744,7 @@ export default function WireGuardPage() {
         />
       ))}
 
-      {!hidePeers ? (
+      {!hidePeers && !hideEmptyPeers ? (
         <Table
           rows={configQuery.isLoading ? undefined : rows}
           columns={columns}

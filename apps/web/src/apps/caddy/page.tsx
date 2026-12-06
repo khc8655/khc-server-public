@@ -503,10 +503,15 @@ export default function SitesPage() {
     configState.rev !== null &&
     configState.appliedRev !== configState.rev;
   const certs = certsQuery.data ?? [];
-  const peerTargets = (wgQuery.data?.config.peers ?? []).map((peer) => ({
-    name: peer.name,
-    host: (peer.allowedIps[0] ?? '').split('/')[0] ?? '',
-  })).filter((peer) => peer.host);
+  const wgUnavailable = wgQuery.data?.mode === 'caddy' || (wgRuntime !== null && !wgRuntime.installed);
+  const peerTargets = wgUnavailable
+    ? []
+    : (wgQuery.data?.config.peers ?? [])
+        .map((peer) => ({
+          name: peer.name,
+          host: (peer.allowedIps[0] ?? '').split('/')[0] ?? '',
+        }))
+        .filter((peer) => peer.host);
 
   const rows: SiteRow[] = useMemo(
     () =>

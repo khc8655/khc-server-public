@@ -2479,7 +2479,9 @@ export const zh = {
     installSocat: '安装 socat',
     installSocatRefresh: '刷新安装结果',
     installSocatSubmitted: '已提交 socat 安装，节点后台执行',
+    installSocatDoneToast: 'socat 已安装就绪，现在可以添加转发规则',
     installSocatFailed: '提交 socat 安装失败',
+    socatMissingActionReason: '节点尚未安装 socat，请先安装后再添加或生效转发规则',
     installSocatTaskState: '任务 {id}：{state} · {progress}%',
     statusError: '转发服务状态失败',
     detailsTitle: '应用错误详情',
@@ -2967,6 +2969,7 @@ export const zh = {
     notConfiguredDesc: '保存并生效后会创建接口并启动服务。',
     notConfiguredRunningDesc: '节点上已有运行中的 WireGuard 接口；保存并生效后会按面板配置同步。',
     installAction: '安装 / 修复运行环境',
+    installRequiredReason: '节点尚未安装或修复 WireGuard 运行环境，请先执行安装 / 修复',
     installTitle: '安装或修复 WireGuard 运行环境？',
     installBody:
       '将在节点上通过系统包管理器自动检查并安装缺失的 wireguard-tools 与 iptables（可能需要 10～60 秒）。若面板已有配置，完成后会自动重新下发并启动接口。',
