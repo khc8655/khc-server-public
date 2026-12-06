@@ -1,6 +1,13 @@
 import { apiErrorSchema } from '@khc/contracts';
 import { assertHubWriteAllowed } from './writeGuard';
 import { isSessionExpiredResponse, notifySessionExpired } from './session';
+import {
+  DEBUG_TIMING_HEADER,
+  isDebugTimingEnabled,
+  parseServerTimingHeader,
+  recordApiTiming,
+  type ParsedServerTiming,
+} from './timing';
 
 export class ApiError extends Error {
   constructor(
@@ -31,12 +38,41 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   // 浏览器/Curl 对无 body 的 POST/DELETE 仍会给出非空空流，只补头仍可能被判 415。
   const body = isWrite && init.body == null ? '{}' : init.body;
 
-  const res = await fetch(path, {
-    ...init,
-    body,
-    headers,
-    credentials: 'same-origin',
-  });
+  const debugTiming = isDebugTimingEnabled();
+  if (debugTiming && !headers.has(DEBUG_TIMING_HEADER)) {
+    headers.set(DEBUG_TIMING_HEADER, '1');
+  }
+  const startedAt = debugTiming ? performance.now() : 0;
+  let recordedStatus = 0;
+  let recordedOk = false;
+  let recordedServerTiming: ParsedServerTiming | null = null;
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      body,
+      headers,
+      credentials: 'same-origin',
+    });
+    recordedStatus = res.status;
+    recordedOk = res.ok;
+    recordedServerTiming = debugTiming
+      ? parseServerTimingHeader(res.headers.get('server-timing'))
+      : null;
+  } finally {
+    if (debugTiming) {
+      recordApiTiming({
+        method,
+        path,
+        status: recordedStatus,
+        ok: recordedOk,
+        wallMs: Math.max(0, performance.now() - startedAt),
+        serverTiming: recordedServerTiming,
+        at: new Date().toISOString(),
+      });
+    }
+  }
 
   const text = await res.text();
   let data: unknown = null;

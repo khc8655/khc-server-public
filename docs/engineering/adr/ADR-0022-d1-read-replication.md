@@ -2,6 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-23
+- 最后核验：2026-12-06
 - 决策者：主人
 - 关联：`docs/design-v3.md`、`docs/data-layering.md`、`docs/security-boundaries.md`、`apps/api/src/middleware/d1-session.ts`
 
@@ -25,13 +26,14 @@
 ## 决策
 
 1. **按请求开启 D1 会话（`apps/api/src/middleware/d1-session.ts`）**：
-   - 若请求带有效 `khc_d1bm` Cookie（过滤空白、控制字符与 `first-*` 保留关键词），调用 `env.DB.withSession(bookmark)`，确保本次读或写至少能看到该浏览器此前确认的最新状态；
+   - `/api/v1/health`、`/api/v1/version`、`/api/v1/auth/*`、`/api/v1/bootstrap*` 与 `/api/v1/nodes/:id/bootstrap*` 在进入会话前直接放行并跳过 `withSession`（即使请求携带 `khc_d1bm` 也不经读副本）；
+   - 其余 `/api/v1/*` 若带有效 `khc_d1bm` Cookie（过滤空白、控制字符与 `first-*` 保留关键词），调用 `env.DB.withSession(bookmark)`，确保本次读或写至少能看到该浏览器此前确认的最新状态；
    - 无合法书签时，`GET` / `HEAD` 调用 `withSession('first-unconstrained')`（就近副本优先），写方法（`POST`/`PUT`/`PATCH`/`DELETE` 等）调用 `withSession('first-primary')`（直连主库并获取新书签）；
-   - 请求完成后若 `session.getBookmark()` 非空，且响应尚未显式下发/清理 `khc_d1bm`（例如 `/api/v1/auth/logout` 与 `/logout-all` 主动以 `Max-Age=0` 清除 `khc_d1bm`），则追加 `Set-Cookie: khc_d1bm=<bookmark>; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800`（HTTPS 加 `Secure`，不设 `Domain`）回写浏览器。不触发 D1 查询的接口（如 `/api/v1/health`）不回写该 Cookie。
+   - 请求完成后若 `session.getBookmark()` 非空，且响应尚未显式下发/清理 `khc_d1bm`（`/api/v1/auth/logout` 与 `/logout-all` 主动以 `Max-Age=0` 清除 `khc_d1bm`），则追加 `Set-Cookie: khc_d1bm=<bookmark>; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800`（HTTPS 加 `Secure`，不设 `Domain`）回写浏览器。不触发 D1 查询或直连主库的接口不回写该 Cookie。
 2. **异步上下文透明代理（`apps/api/src/lib/d1-session.ts`）**：
    - 在 `apps/api/src/index.ts` 通过 `instrumentD1(createSessionAwareD1(env.DB))` 注入仓储：`prepare`、`batch` 与（若会话实现则包括）`exec` 自动转发到当前 `AsyncLocalStorage` 会话，不挂载在 isolate 单例状态上，无请求上下文时直接回退原生 `env.DB`。
 3. **直连主库例外**：
-   - 登录防爆破限流（`apps/api/src/routes/auth.ts` 的 `allowRequest({ db: c.env.DB })`）继续使用原始 `c.env.DB` 原子 upsert，不经读副本会话。
+   - `/api/v1/auth/*`（登录、登出、全部登出、`me`）、`/api/v1/bootstrap*`、`/api/v1/nodes/:id/bootstrap*` 整体跳过 `d1Session` 中间件，使 TOTP 时间步防重放（`auth.totp_last_step`）、`auth.session_epoch` 变更、一次性引导票据/nonce 与登录/引导防爆破限流（`c.env.DB`）始终直连主库读写，不受客户端 `khc_d1bm` 或副本延迟影响；`/api/v1/auth/logout` 与 `/logout-all` 同步下发 `Max-Age=0` 清理 `khc_d1bm`。
 4. **一致性边界**：
    - **顺序一致与跨设备延迟**：单个浏览器在同一会话期内通过 `khc_d1bm` 书签获得**顺序一致（Read-Your-Writes）**体验；不同浏览器/设备之间对刚提交的配置可能出现数秒内副本复制滞后，结合本系统“低频单运维遥控器”定位属于可接受权衡。
    - **会话撤销延迟窗口**：「全部登出」或启用/禁用 TOTP 递增 `auth.session_epoch` 后，当前浏览器立刻清除会话且当前 isolate 刷新缓存，但其他设备 / 其他 isolate 上的既有旧会话受 `SESSION_EPOCH_CACHE_TTL_MS`（15 秒 isolate 缓存）叠加 D1 读副本同步延迟（通常数秒）影响，最多还可继续生效该窗口时长。

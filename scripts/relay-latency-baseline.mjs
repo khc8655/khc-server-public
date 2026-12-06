@@ -57,7 +57,7 @@ async function timedFetch(
   path,
   { method = 'GET', cookie = null, jar = null, body = undefined } = {},
 ) {
-  const headers = {};
+  const headers = { 'X-KHC-Debug-Timing': '1' };
   const cookieHeader = cookie ?? jar?.header() ?? null;
   if (cookieHeader) headers.Cookie = cookieHeader;
   if (body !== undefined) headers['Content-Type'] = 'application/json';

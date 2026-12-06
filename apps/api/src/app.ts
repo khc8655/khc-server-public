@@ -8,7 +8,10 @@ import {
 } from '@khc/contracts';
 import type { AppBindings, AppDeps } from './types';
 import { AppError } from './lib/errors';
+import { instrumentAgent } from './lib/timing';
 import { requireAuth } from './middleware/auth';
+import { d1Session } from './middleware/d1-session';
+import { serverTiming } from './middleware/timing';
 import { authRoutes } from './routes/auth';
 import { nodeRoutes } from './routes/nodes';
 import { appRoutes } from './routes/apps';
@@ -87,9 +90,16 @@ function allowedOriginSet(raw: string | undefined): Set<string> {
   return set;
 }
 
-export function createApp(deps: AppDeps): Hono<AppBindings> {
+export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
+  const deps: AppDeps = {
+    ...rawDeps,
+    agent: instrumentAgent(rawDeps.agent),
+  };
   const sharedDeps: AppDeps = deps.bootstrap ? deps : { ...deps, bootstrap: bootstrapRepoFor(deps) };
   const app = new Hono<AppBindings>();
+
+  // ---- 外层分段计时（仅对已鉴权且显式携带 X-KHC-Debug-Timing: 1 的请求下发 Server-Timing）----
+  app.use('/api/*', serverTiming);
 
   // ---- 所有 /api/* 响应默认禁止缓存与 MIME 嗅探 ----
   app.use('/api/*', async (c, next) => {
@@ -124,6 +134,9 @@ export function createApp(deps: AppDeps): Hono<AppBindings> {
       }),
     ),
   );
+
+  // ---- D1 Read Replication：按请求绑定读副本会话并维护 khc_d1bm 书签（auth/bootstrap 直连主库）----
+  app.use('/api/v1/*', d1Session);
 
   // ---- A-3：/api/v1/* 默认鉴权（白名单外一律 401）----
   // 各路由内部既有的 requireAuth 保留（纵深防御）；新增路由天然受保护。
