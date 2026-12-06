@@ -49,6 +49,7 @@ export function OverviewPage() {
   useAutoRenewCerts(expiringCerts);
   const visibleExpiringCerts = expiringCerts.filter((cert) => isExpiringSoon(cert.daysLeft));
   const probing = phase === 'probing';
+  const refreshing = probing || hubsQuery.isFetching;
   const runProbe = () => void probe({ force: true });
 
   // 聚合「需要处理」分诊列表（R3：离线节点只报节点离线，不重复拆成应用/Peer 离线）。
@@ -341,7 +342,7 @@ export function OverviewPage() {
               variant="default"
               size="sm"
               label={zh.overview.refreshStatus}
-              loading={probing}
+              loading={refreshing}
               onClick={() => void runProbe()}
             />
           }
@@ -395,7 +396,7 @@ export function OverviewPage() {
                 variant="ghost"
                 size="sm"
                 label={zh.overview.refreshStatus}
-                loading={probing}
+                loading={refreshing}
                 onClick={() => void runProbe()}
               />
               <Button

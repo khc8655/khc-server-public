@@ -22,7 +22,7 @@ export const appManifestsQueryOptions = () =>
   queryOptions({
     queryKey: ['appManifests'],
     queryFn: fetchAppManifests,
-    staleTime: 10_000,
+    staleTime: 5 * 60_000,
   });
 
 export const appManifestSecretsQueryOptions = (id: string) =>
@@ -30,5 +30,5 @@ export const appManifestSecretsQueryOptions = (id: string) =>
     queryKey: ['appManifestSecrets', id],
     queryFn: () => fetchAppManifestSecrets(id),
     enabled: Boolean(id),
-    staleTime: 10_000,
+    staleTime: 5 * 60_000,
   });

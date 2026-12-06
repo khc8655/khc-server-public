@@ -27,6 +27,7 @@ import {
   type HostOpsKey,
   type HostOpsLogEntry,
   type HostOpsProcess,
+  type HostOpsResult,
   type HostOpsService,
   type HostOpsSlimService,
 } from '../../data/hostOps';
@@ -591,22 +592,50 @@ export function CronSegment({
   };
 
   const toggle = async (entry: HostOpsCronEntry) => {
-    const result = await callHostOps(hubId, 'self', 'cron.set', {
-      name: entry.name,
-      enabled: !entry.enabled,
+    const cronKey = hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'cron.list', {});
+    const prevCron = queryClient.getQueryData<HostOpsResult<unknown>>(cronKey);
+    const nextEnabled = !entry.enabled;
+    queryClient.setQueryData<HostOpsResult<unknown> | undefined>(cronKey, (old) => {
+      if (!old?.data || typeof old.data !== 'object') return old;
+      const record = old.data as Record<string, unknown>;
+      if (!Array.isArray(record.managed)) return old;
+      return {
+        ...old,
+        data: {
+          ...record,
+          managed: record.managed.map((item) =>
+            item && typeof item === 'object' && (item as { name?: unknown }).name === entry.name
+              ? { ...(item as Record<string, unknown>), enabled: nextEnabled }
+              : item,
+          ),
+        },
+      };
     });
-    if (!result.ok) {
-      if (result.error) setActionError(result.error);
-      return;
+    try {
+      const result = await callHostOps(hubId, 'self', 'cron.set', {
+        name: entry.name,
+        enabled: nextEnabled,
+      });
+      if (!result.ok) {
+        queryClient.setQueryData(cronKey, prevCron);
+        if (result.error) setActionError(result.error);
+        return;
+      }
+      setActionError(null);
+      toast.show({
+        message: fmt(nextEnabled ? zh.hostOps.cron.enabled : zh.hostOps.cron.disabled, {
+          name: entry.name,
+        }),
+      });
+      void invalidateCronList();
+    } catch (error) {
+      queryClient.setQueryData(cronKey, prevCron);
+      setActionError({
+        code: 'E_UNKNOWN',
+        message: error instanceof Error ? error.message : String(error),
+        details: null,
+      });
     }
-    setActionError(null);
-    toast.show({
-      message: fmt(
-        !entry.enabled ? zh.hostOps.cron.enabled : zh.hostOps.cron.disabled,
-        { name: entry.name },
-      ),
-    });
-    await invalidateCronList();
   };
 
   const columns: ColumnDef<HostOpsCronEntry>[] = [

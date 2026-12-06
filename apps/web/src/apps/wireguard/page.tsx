@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AgentState, Node, TaskResponse } from '@khc/contracts';
+import type { AgentState, AppConfig, Node, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
 import { createBootstrapCommand } from '../../data/agent';
@@ -18,7 +18,14 @@ import {
   type PeerSiteImpact,
 } from '../../data/sites';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
-import { hubAppsQueryOptions, hubQueryOptions, hubsQueryOptions, refreshHubRuntime } from '../../data/queries';
+import {
+  hubAppsQueryOptions,
+  hubQueryOptions,
+  hubsQueryOptions,
+  markAppConfigApplied,
+  refreshHubRuntime,
+  writeBackAppConfig,
+} from '../../data/queries';
 import {
   WIREGUARD_APP,
   clientConfigText,
@@ -465,7 +472,8 @@ export default function WireGuardPage() {
     if (!envelope.ok) throw new Error(envelope.error?.message ?? zh.wireguard.applyFailed);
     // 回显主机 iptables 自动放行结果（“已自动放行 …”，批次 S）。
     hostFwMessages(envelope).forEach((message) => toast.show({ message }));
-    await Promise.all([invalidateConfig(), invalidateState()]);
+    markAppConfigApplied(queryClient, hubId, WIREGUARD_APP);
+    void invalidateState();
     // apply 结果写回 D1 可能短暂滞后；后台再补两次拉取，避免页面停在「有未应用的改动」。
     // 不阻塞当前动作（删除/保存的成功提示要立即出现）。
     void runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
@@ -824,7 +832,8 @@ export default function WireGuardPage() {
       }
     }
     try {
-      await saveWireGuardConfig(hubId, configToSave);
+      const saved = await saveWireGuardConfig(hubId, configToSave);
+      writeBackAppConfig(queryClient, hubId, saved);
     } catch (error) {
       setPeerError(errorMessage(error, zh.wireguard.saveFailed));
       if (input.form) {
@@ -846,15 +855,14 @@ export default function WireGuardPage() {
           input.siteSync.newIp,
         );
         if (result.updated.length > 0) {
-          await saveCaddyConfig(hubId, result.config);
-          await queryClient.invalidateQueries({
-            queryKey: ['hubs', hubId, 'apps', CADDY_SITE_APP],
-          });
+          const savedCaddy = await saveCaddyConfig(hubId, result.config);
+          writeBackAppConfig(queryClient, hubId, savedCaddy);
           if (input.apply) {
             const envelope = await runCaddyAction(hubId, 'apply');
             if (!envelope.ok) {
               throw new Error(envelopeErrorText(envelope) ?? zh.wireguard.applyFailed);
             }
+            markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
           }
           toast.show({
             message: fmt(zh.wireguard.syncSitesUpdated, { count: result.updated.length }),
@@ -871,9 +879,6 @@ export default function WireGuardPage() {
         );
       }
     }
-    // 两个写请求（Peer 配置、受影响站点上游）都发出后再统一重拉配置：
-    // 之前把它排在站点 PUT 之前，跨区 GET 会让站点写请求推迟数秒。
-    await invalidateConfig();
     if (input.apply) {
       try {
         await applyNow();
@@ -945,8 +950,8 @@ export default function WireGuardPage() {
     setIfaceSaving(true);
     setIfaceError(null);
     try {
-      await saveWireGuardConfig(hubId, nextConfig);
-      await invalidateConfig();
+      const saved = await saveWireGuardConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
       toast.show({ message: zh.wireguard.savedToast });
       setIfaceForm(null);
     } catch (error) {
@@ -1150,8 +1155,8 @@ export default function WireGuardPage() {
       publicKey: rotation.newPublicKey,
       privateKey,
     });
-    await saveWireGuardConfig(hubId, nextConfig);
-    await invalidateConfig();
+    const saved = await saveWireGuardConfig(hubId, nextConfig);
+    writeBackAppConfig(queryClient, hubId, saved);
   };
 
   const startRotation = async (peer: WgPeer) => {
@@ -1278,8 +1283,8 @@ export default function WireGuardPage() {
             publicKey: oldPublicKey,
             privateKey: oldPrivateKey,
           });
-          await saveWireGuardConfig(hubId, nextConfig);
-          await invalidateConfig();
+          const saved = await saveWireGuardConfig(hubId, nextConfig);
+          writeBackAppConfig(queryClient, hubId, saved);
         }
       } catch {
         /* D1 回滚失败不阻断取消；下一次保存/应用会重新对齐 */
@@ -1299,10 +1304,24 @@ export default function WireGuardPage() {
     if (unreachable) return;
     setBusy(`toggle:${row.peer.name}`);
     setPageError(null);
+    const appKey = ['hubs', hubId, 'apps', WIREGUARD_APP] as const;
+    const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
+    const nextConfig = setPeerEnabled(config, row.peer.name, !row.peer.enabled);
+    if (prevApp) {
+      const nextRev = prevApp.rev + 1;
+      queryClient.setQueryData<AppConfig>(appKey, {
+        ...prevApp,
+        config: nextConfig as unknown as Record<string, unknown>,
+        rev: nextRev,
+        appliedRev: nextRev,
+        lastApplyError: null,
+      });
+    }
+    let d1Saved = false;
     try {
-      const nextConfig = setPeerEnabled(config, row.peer.name, !row.peer.enabled);
-      await saveWireGuardConfig(hubId, nextConfig);
-      await invalidateConfig();
+      const saved = await saveWireGuardConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
+      d1Saved = true;
       await applyNow();
       toast.show({
         message: fmt(row.peer.enabled ? zh.wireguard.disabledToast : zh.wireguard.enabledToast, {
@@ -1310,6 +1329,16 @@ export default function WireGuardPage() {
         }),
       });
     } catch (error) {
+      if (d1Saved) {
+        try {
+          const rolledBack = await saveWireGuardConfig(hubId, config);
+          writeBackAppConfig(queryClient, hubId, rolledBack);
+        } catch {
+          queryClient.setQueryData(appKey, prevApp);
+        }
+      } else {
+        queryClient.setQueryData(appKey, prevApp);
+      }
       setPageError(errorMessage(error, zh.wireguard.saveFailed));
     } finally {
       setBusy(null);
@@ -1320,8 +1349,8 @@ export default function WireGuardPage() {
     setBusy(`delete:${peer.name}`);
     setPageError(null);
     try {
-      await saveWireGuardConfig(hubId, removePeer(config, peer.name));
-      await invalidateConfig();
+      const saved = await saveWireGuardConfig(hubId, removePeer(config, peer.name));
+      writeBackAppConfig(queryClient, hubId, saved);
       await applyNow();
       setConfirmTarget(null);
       toast.show({ message: fmt(zh.wireguard.deletedToast, { name: peer.name }) });
@@ -1961,8 +1990,8 @@ export default function WireGuardPage() {
           }}
           onConfirm={async () => {
             if (applyConfirm.kind === 'interface') {
-              await saveWireGuardConfig(hubId, applyConfirm.config);
-              await invalidateConfig();
+              const saved = await saveWireGuardConfig(hubId, applyConfirm.config);
+              writeBackAppConfig(queryClient, hubId, saved);
             }
             await applyNow();
             toast.show({ message: zh.wireguard.appliedToast });
@@ -2436,9 +2465,11 @@ function MigrationDrawer({
     setBusy(true);
     setError(null);
     try {
-      await saveWireGuardConfig(targetId, upsertPeer(targetState.config, planned));
+      const saved = await saveWireGuardConfig(targetId, upsertPeer(targetState.config, planned));
+      writeBackAppConfig(queryClient, targetId, saved);
       const applied = await runWireGuardAction(targetId, 'apply');
       if (!applied.ok) throw new Error(applied.error?.message ?? zh.wireguard.applyFailed);
+      markAppConfigApplied(queryClient, targetId, WIREGUARD_APP);
       const envelope = await runWireGuardAction(targetId, 'peer_install_script', {
         peer: planned.name,
       });
@@ -2465,7 +2496,7 @@ function MigrationDrawer({
         script,
         command,
       });
-      await queryClient.invalidateQueries({ queryKey: ['hubs', targetId] });
+      void queryClient.invalidateQueries({ queryKey: ['hubs', targetId] });
       await onDone();
     } catch (err) {
       setError(errorMessage(err, zh.wireguard.migrateFailed));

@@ -65,5 +65,5 @@ export const sshKeysQueryOptions = () =>
   queryOptions({
     queryKey: ['sshKeys'],
     queryFn: fetchSshKeys,
-    staleTime: 10_000,
+    staleTime: 2 * 60_000,
   });

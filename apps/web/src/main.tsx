@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { createAppRouter } from './app/router';
+import { installQueryPersistence } from './data/queryPersistence';
 import { installNumberWheelGuard } from './ui/forms';
 import './styles/tokens.css';
 import './styles/global.css';
@@ -22,6 +23,8 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+installQueryPersistence(queryClient);
 
 const router = createAppRouter(queryClient);
 

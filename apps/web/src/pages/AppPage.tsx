@@ -8,8 +8,10 @@ import {
   appConfigQueryOptions,
   hubAppsQueryOptions,
   hubQueryOptions,
+  markAppConfigApplied,
   refreshHubRuntime,
   revisionsQueryOptions,
+  writeBackAppConfig,
 } from '../data/queries';
 import {
   fetchTask,
@@ -115,12 +117,8 @@ export default function AppPage() {
     });
   };
 
-  const invalidate = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
-      refreshHubRuntime(queryClient, hubId),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', app, 'revisions'] }),
-    ]);
+  const invalidate = () => {
+    void refreshHubRuntime(queryClient, hubId);
   };
 
   const withBusy = async (key: string, work: () => Promise<void>) => {
@@ -138,7 +136,8 @@ export default function AppPage() {
   const save = async (quiet = false) => {
     const saved = await saveAppConfig(hubId, app, form);
     setForm(saved.config);
-    await invalidate();
+    writeBackAppConfig(queryClient, hubId, saved);
+    invalidate();
     if (!quiet) {
       toast.show({
         message:
@@ -157,7 +156,8 @@ export default function AppPage() {
       setTaskId(envelope.taskId);
       if (kind !== 'plan') setTab('task');
     }
-    if (kind !== 'plan') await invalidate();
+    if (kind === 'apply') markAppConfigApplied(queryClient, hubId, app);
+    if (kind !== 'plan') invalidate();
   };
 
   const handleAction = (ref: ActionRef) => {

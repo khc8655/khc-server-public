@@ -139,7 +139,7 @@ export function SshKeys({
         const result = await generateSshKey({ name });
         queryClient.setQueryData<SshKey[]>(['sshKeys'], (old) => [...(old ?? []), result.sshKey]);
         toast.show({ message: zh.sshKeys.generatedToast });
-        await queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
+        void queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
         setForm((prev) => (prev ? { ...prev, busy: false, error: null, generated: result } : prev));
         return;
       }
@@ -159,7 +159,7 @@ export function SshKeys({
         );
         toast.show({ message: zh.sshKeys.updatedToast });
       }
-      await queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
+      void queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
       setForm(null);
     } catch (error) {
       setForm((prev) =>
@@ -184,7 +184,7 @@ export function SshKeys({
       queryClient.setQueryData<SshKey[]>(['sshKeys'], (old) =>
         (old ?? []).filter((item) => item.id !== key.id),
       );
-      await queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
+      void queryClient.invalidateQueries({ queryKey: ['sshKeys'] });
       toast.show({ message: zh.sshKeys.deletedToast });
       setDeleteTarget(null);
     } catch (error) {

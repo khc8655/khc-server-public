@@ -92,8 +92,8 @@ export function Tunnels({
     });
   };
 
-  const invalidate = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['tunnels'] });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['tunnels'] });
   };
 
   const validate = (form: TunnelForm): string | null => {
@@ -134,16 +134,20 @@ export function Tunnels({
         originPort: Number(drawer.originPort),
       };
       if (drawer.mode === 'create') {
-        await createTunnel({ ...input, token: drawer.token.trim() });
+        const created = await createTunnel({ ...input, token: drawer.token.trim() });
+        queryClient.setQueryData<Tunnel[]>(['tunnels'], (old) => [...(old ?? []), created]);
         toast.show({ message: zh.tunnels.createdToast });
       } else {
-        await updateTunnel(drawer.id!, {
+        const updated = await updateTunnel(drawer.id!, {
           ...input,
           ...(drawer.token.trim() ? { token: drawer.token.trim() } : {}),
         });
+        queryClient.setQueryData<Tunnel[]>(['tunnels'], (old) =>
+          (old ?? []).map((item) => (item.id === updated.id ? updated : item)),
+        );
         toast.show({ message: zh.tunnels.updatedToast });
       }
-      await invalidate();
+      invalidate();
       setDrawer(null);
     } catch (error) {
       setDrawer((prev) =>
@@ -155,7 +159,10 @@ export function Tunnels({
   const remove = async (tunnel: Tunnel) => {
     try {
       await deleteTunnel(tunnel.id);
-      await invalidate();
+      queryClient.setQueryData<Tunnel[]>(['tunnels'], (old) =>
+        (old ?? []).filter((item) => item.id !== tunnel.id),
+      );
+      invalidate();
       toast.show({ message: zh.tunnels.deletedToast });
       setDeleteTarget(null);
     } catch (error) {

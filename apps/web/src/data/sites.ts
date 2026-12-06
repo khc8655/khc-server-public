@@ -561,7 +561,7 @@ export const caddyConfigQueryOptions = (hubId: string) =>
       appliedRev: data?.appliedRev ?? null,
       exists: Boolean(data),
     }),
-    staleTime: 5_000,
+    staleTime: 60_000,
     enabled: Boolean(hubId),
   });
 

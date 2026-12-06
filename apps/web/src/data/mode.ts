@@ -114,7 +114,7 @@ export const nodeModeQueryOptions = (hubId: string) =>
   queryOptions({
     queryKey: ['hubs', hubId, 'mode'],
     queryFn: () => fetchNodeMode(hubId),
-    staleTime: 10_000,
+    staleTime: 60_000,
     retry: false,
     enabled: Boolean(hubId),
   });
