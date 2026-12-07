@@ -1051,7 +1051,7 @@ class ScriptFirewallTests(ScriptTestBase):
         locked = {rule["id"]: rule for rule in data["lockedRules"]}
         self.assertIn("__ssh_22", locked)
         self.assertIn("__ssh_2222", locked)
-        self.assertIn("__wg_51820", locked)
+        self.assertNotIn("__wg_51820", locked)
         self.assertIn("__wg_51821", locked)
         # 无 khc_agent 进程时不生成 __fixed 条目（端口按进程实测，非硬编码）
         self.assertFalse([rule_id for rule_id in locked if rule_id.startswith("__fixed_")])
@@ -1072,9 +1072,9 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertTrue(result["ok"], result)
         data = result["data"]
         self.assertTrue(data["token"])
-        # nft -c -f -> nft -n list table -> systemd-run -> nft -f 顺序
+        # nft -c -f -> nft list table -> systemd-run -> nft -f 顺序
         nft_calls = self.runner.commands("nft")
-        self.assertEqual([call[1] for call in nft_calls][:3], ["-c", "-n", "-f"])
+        self.assertEqual([call[1] for call in nft_calls][:3], ["-c", "list", "-f"])
         self.assertTrue(self.runner.commands("systemd-run"))
         state = json.loads(read_text(os.path.join(self.state_dir, "fw.state.json")) or "{}")
         self.assertEqual(state["rules"][0]["id"], "r1")
@@ -1223,19 +1223,21 @@ class ScriptFirewallTests(ScriptTestBase):
         result = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": "web"}])
         self.assertTrue(result["ok"], result)
         nft_calls = [call[1] for call in self.runner.commands("nft")]
-        self.assertEqual(nft_calls[:4], ["-c", "-n", "-f", "-n"])  # 末次为 -n 回读校验
+        self.assertEqual(nft_calls[:4], ["-c", "list", "-f", "list"])  # 末次为回读校验
 
     def test_apply_readback_silent_failure_rejected(self) -> None:
         # nft -f 返回 0 但规则没进表（静默失败）→ E_FW_VERIFY；
-        # 不写新状态、不取消 60s 回滚定时器（等待自动恢复）
+        # 立即取消定时器并当场恢复备份表（不依赖未写 pending 的 60s 定时器）
         self.apply_goes_live = False
         result = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": ""}])
         self.assertFalse(result["ok"], result)
         self.assertEqual(result["error"]["code"], "E_FW_VERIFY")
         self.assertIn("回读校验失败", result["error"]["message"])
-        self.assertIn("自动回滚", result["error"]["message"])
-        self.assertTrue(self.runner.commands("systemd-run"))  # 定时器未取消
-        self.assertFalse([call for call in self.runner.commands("systemctl") if call[1] == "stop"])
+        self.assertIn("已立即回滚", result["error"]["message"])
+        self.assertTrue(self.runner.commands("systemd-run"))
+        self.assertEqual(len([call for call in self.runner.commands("systemctl") if call[1] == "stop"]), 1)
+        applies = [call for call in self.runner.commands("nft") if call[1] == "-f"]
+        self.assertEqual(len(applies), 2)  # 失败的 apply + 立即恢复备份
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, "fw.state.json")))
         # 幂等：rev 仍为 none，下一次 apply 不需要刷新 baseRev
         again = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": ""}])
@@ -1374,7 +1376,7 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertIn('iifname "lo" accept', text)
         self.assertIn("ip saddr 10.8.0.1 accept", text)
         self.assertIn("tcp dport { 22, 2222 } accept", text)
-        self.assertIn("udp dport { 51820, 51821 } accept", text)
+        self.assertIn("udp dport { 51821 } accept", text)
         # 无 khc_agent 进程时不生成 Agent 入口 accept 行（端口按进程实测）
         self.assertNotIn("8880", text)
         self.assertIn("ip saddr 1.2.3.0/24 tcp dport 9000-9100 drop", text)
@@ -1548,7 +1550,7 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertIn('iifname "wg0" accept', ruleset)
         self.assertNotIn("\n        tcp dport { 22, 2222 } accept", ruleset)
         self.assertIn("tcp dport { 8443 } accept", ruleset)
-        self.assertIn("udp dport { 51820, 51821 } accept", ruleset)
+        self.assertIn("udp dport { 51821 } accept", ruleset)
 
         shown_locked = {rule["id"]: rule for rule in self.run_verb("fw.show")["data"]["lockedRules"]}
         self.assertIn("wg0", shown_locked["__ssh_22"]["source"])
@@ -1676,7 +1678,7 @@ class ScriptFirewallTests(ScriptTestBase):
             '\t\tiifname "wg0" accept\n'
             "\t\tip saddr 10.8.0.1 accept\n"
             "\t\ttcp dport { 22, 2222 } accept\n"
-            "\t\tudp dport { 51820, 51821 } accept\n"
+            "\t\tudp dport 51821 accept\n"
             "\t\tip saddr 1.2.3.4 tcp dport 8080 accept\n"
             "\t\tip6 saddr 2001:db8::1 udp dport 9000 accept\n"
             "\t\tip saddr 10.20.30.40 ip protocol tcp accept\n"
@@ -1684,6 +1686,32 @@ class ScriptFirewallTests(ScriptTestBase):
             "}\n"
         )
         self.assertEqual(HOST_SCRIPT._fw_readback_issues(ruleset), [])
+
+        # 回归：兼容数字协议号（nft -n 输出 meta l4proto 1 / 58 / 6）与服务名端口（http -> 80）
+        self.live_table = (
+            "table inet khc_fw {\n"
+            "\tchain input {\n"
+            "\t\ttype filter hook input priority -5; policy drop;\n"
+            "\t\tct state 0x2,0x4 accept\n"
+            '\t\tiifname "lo" accept\n'
+            "\t\tmeta l4proto 1 accept\n"
+            "\t\tmeta l4proto 58 accept\n"
+            '\t\tiifname "wg0" accept\n'
+            "\t\tip saddr 10.8.0.1 accept\n"
+            "\t\ttcp dport { 22, 2222 } accept\n"
+            "\t\tudp dport 51821 accept\n"
+            "\t\tip saddr 1.2.3.4 tcp dport 8080 accept\n"
+            "\t\tip6 saddr 2001:db8::1 udp dport 9000 accept\n"
+            "\t\tip saddr 10.20.30.40 meta l4proto 6 accept\n"
+            "\t}\n"
+            "}\n"
+        )
+        self.assertEqual(HOST_SCRIPT._fw_readback_issues(ruleset), [])
+        self.assertEqual(HOST_SCRIPT._canonical_port_token("http", "tcp"), "80")
+
+        # 回归：无 WireGuard 配置时不强锁 udp/51820
+        os.remove(os.path.join(self.etc_root, "wireguard", "wg0.conf"))
+        self.assertEqual(HOST_SCRIPT._wg_ports(), [])
 
         # fw.show 在表不存在时返回 liveRuleset=None
         self.table_present = False

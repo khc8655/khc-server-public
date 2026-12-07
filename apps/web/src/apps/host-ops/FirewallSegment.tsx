@@ -772,6 +772,16 @@ export function FirewallSegment({
   const [closeSshConfirmOpen, setCloseSshConfirmOpen] = useState(false);
   const [quickAllowlistRevert, setQuickAllowlistRevert] = useState(false);
   const [vncConfirmed, setVncConfirmed] = useState(false);
+  const waitingBannerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (
+      fw.phase === 'waiting' &&
+      typeof waitingBannerRef.current?.scrollIntoView === 'function'
+    ) {
+      waitingBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [fw.phase]);
 
   const reason = fw.version?.nftUnavailableReason;
   const canInstallNft = fw.version?.nftInstallable === true || reason === 'missing_pkg';
@@ -844,22 +854,24 @@ export function FirewallSegment({
   return (
     <Stack gap={3}>
       {fw.phase === 'waiting' ? (
-        <Banner
-          tone="warn"
-          title={fmt(zh.hostOps.firewallRules.waitingTitle, {
-            seconds: String(fw.countdown),
-          })}
-          description={zh.hostOps.firewallRules.waitingDesc}
-          action={
-            <Button
-              label={actionLabel(action('hostOps.fwConfirm'))}
-              size="sm"
-              variant="primary"
-              loading={fw.confirming}
-              onClick={() => void fw.confirm()}
-            />
-          }
-        />
+        <div ref={waitingBannerRef}>
+          <Banner
+            tone="warn"
+            title={fmt(zh.hostOps.firewallRules.waitingTitle, {
+              seconds: String(fw.countdown),
+            })}
+            description={zh.hostOps.firewallRules.waitingDesc}
+            action={
+              <Button
+                label={actionLabel(action('hostOps.fwConfirm'))}
+                size="sm"
+                variant="primary"
+                loading={fw.confirming}
+                onClick={() => void fw.confirm()}
+              />
+            }
+          />
+        </div>
       ) : null}
       {fw.phase === 'verifying' ? (
         <Banner tone="info" title={zh.hostOps.firewallRules.verifying} />
@@ -1177,30 +1189,43 @@ export function FirewallSegment({
           }
           onClick={fw.discardServer}
         />
-        <Button
-          label={fw.applying ? zh.hostOps.firewallRules.applying : zh.hostOps.firewallRules.applyNow}
-          variant="primary"
-          loading={fw.applying}
-          disabled={disabled || !fw.pendingApply || !fw.canEdit || fw.applying}
-          disabledReason={
-            disabled
-              ? zh.channels.controlFailed
-              : !fw.pendingApply
-                ? zh.common.noChanges
-                : fw.readOnly
-                  ? zh.hostOps.noPriv
-                  : zh.hostOps.firewallRules.waitConfirmFirst
-          }
-          onClick={() => {
-            if (fw.closePublicSsh && !fw.serverClosePublicSsh) {
-              setVncConfirmed(false);
-              setCloseSshConfirmOpen(true);
-              return;
+        {fw.phase === 'waiting' ? (
+          <Button
+            label={fmt(zh.hostOps.firewallRules.confirmConnectionWithSeconds, {
+              seconds: String(fw.countdown),
+            })}
+            variant="primary"
+            loading={fw.confirming}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void fw.confirm()}
+          />
+        ) : (
+          <Button
+            label={fw.applying ? zh.hostOps.firewallRules.applying : zh.hostOps.firewallRules.applyNow}
+            variant="primary"
+            loading={fw.applying}
+            disabled={disabled || !fw.pendingApply || !fw.canEdit || fw.applying}
+            disabledReason={
+              disabled
+                ? zh.channels.controlFailed
+                : !fw.pendingApply
+                  ? zh.common.noChanges
+                  : fw.readOnly
+                    ? zh.hostOps.noPriv
+                    : zh.hostOps.firewallRules.waitConfirmFirst
             }
-            // 注册表 hostOps.fwApply = L2：应用前先确认变更摘要（#06）。
-            setApplyConfirmOpen(true);
-          }}
-        />
+            onClick={() => {
+              if (fw.closePublicSsh && !fw.serverClosePublicSsh) {
+                setVncConfirmed(false);
+                setCloseSshConfirmOpen(true);
+                return;
+              }
+              // 注册表 hostOps.fwApply = L2：应用前先确认变更摘要（#06）。
+              setApplyConfirmOpen(true);
+            }}
+          />
+        )}
       </Row>
 
       {/* 锁定规则提示放行内徽章集合之外的信息位 */}

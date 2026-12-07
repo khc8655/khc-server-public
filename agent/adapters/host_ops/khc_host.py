@@ -61,6 +61,7 @@ import pwd
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.2"
+SCRIPT_VERSION = "1.12.3"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -1996,18 +1997,17 @@ def _ssh_ports() -> list[int]:
 
 
 def _wg_ports() -> list[int]:
-    ports: set[int] = {DEFAULT_WG_PORT}
+    ports: set[int] = set()
     recorded = _script_config().get("wgPort")
     if isinstance(recorded, int) and not isinstance(recorded, bool) and 1 <= recorded <= 65535:
         ports.add(recorded)
     directory = os.path.join(ETC_ROOT, "wireguard")
     try:
-        names = os.listdir(directory)
+        names = [name for name in os.listdir(directory) if name.endswith(".conf")]
     except OSError:
         names = []
-    for name in names:
-        if not name.endswith(".conf"):
-            continue
+    for name in sorted(names):
+        found_port = False
         for line in _read_text(os.path.join(directory, name), 256 * 1024).splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
@@ -2020,6 +2020,9 @@ def _wg_ports() -> list[int]:
                     continue
                 if 1 <= port <= 65535:
                     ports.add(port)
+                    found_port = True
+        if not found_port:
+            ports.add(DEFAULT_WG_PORT)
     return sorted(ports)
 
 
@@ -2447,7 +2450,7 @@ def _write_fw_state(state: Mapping[str, Any]) -> None:
 
 
 def _read_live_table() -> tuple[bool, Optional[str]]:
-    rc, stdout, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=5)
+    rc, stdout, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=5)
     if rc != 0:
         return False, None
     text = stdout.strip()
@@ -2681,8 +2684,27 @@ def _apply_ruleset(ruleset: str) -> tuple[bool, str]:
     return rc == 0, (stderr or stdout or "").strip()
 
 
+def _restore_fw_backup(backup_text: str) -> bool:
+    restore_text = _replace_table_prefix() + (backup_text or "")
+    rc, _, _ = _run([NFT_BIN, "-f", "-"], restore_text, timeout=10)
+    return rc == 0
+
+
+_PROTO_NUM_MAP = {
+    "1": "icmp",
+    "6": "tcp",
+    "17": "udp",
+    "58": "ipv6-icmp",
+}
+
+
+def _canonical_proto(raw: str) -> str:
+    token = raw.strip().lower()
+    return _PROTO_NUM_MAP.get(token, token)
+
+
 def _canonical_saddr(raw: str) -> str:
-    """将源地址规范化为与 nft -n list table 一致的形态（/32、/128 去掉前缀长度）。"""
+    """将源地址规范化为与 nft list table 一致的形态（/32、/128 去掉前缀长度）。"""
     try:
         net = ipaddress.ip_network(raw, strict=False)
     except ValueError:
@@ -2692,14 +2714,19 @@ def _canonical_saddr(raw: str) -> str:
     return str(net)
 
 
-def _canonical_port_token(raw: str) -> str:
-    token = raw.strip()
+def _canonical_port_token(raw: str, proto: str = "") -> str:
+    token = raw.strip().strip('"')
     m = re.fullmatch(r"(\d+)-(\d+)", token)
     if m:
         low, high = int(m.group(1)), int(m.group(2))
         return str(low) if low == high else f"{low}-{high}"
     if token.isdigit():
         return str(int(token))
+    if token and proto in ("tcp", "udp"):
+        try:
+            return str(socket.getservbyname(token, proto))
+        except OSError:
+            pass
     return token
 
 
@@ -2708,8 +2735,8 @@ def _parse_fw_rule_line(line: str) -> Optional[tuple[str, str, str, str]]:
 
     回读校验专用（走查 #5：apply 后必须比对线上真实规则）。兼容 set 写法
     （``tcp dport { 22, 80 } accept``）与裸写法（``tcp dport 22 accept``）、
-    单 IP 省略 /32 /128、单端口区间 ``8080-8080``、接口限定
-    （``iifname "wg0" accept``）、ICMP 与纯源规则。
+    单 IP 省略 /32 /128、单端口区间 ``8080-8080``、数字协议号（1/6/17/58）、
+    服务名端口（http/https）、接口限定（``iifname "wg0" accept``）与纯源规则。
     """
     text = " ".join(line.split())
     verdict = ""
@@ -2733,36 +2760,38 @@ def _parse_fw_rule_line(line: str) -> Optional[tuple[str, str, str, str]]:
     scope = f"iif:{iif}+{saddr}" if iif and saddr else (f"iif:{iif}" if iif else saddr)
     match = re.search(r"(tcp|udp) dport \{ ?([^{}]+?) ?\}", text)
     if match:
+        proto = match.group(1)
         ports = sorted(
-            (_canonical_port_token(part) for part in match.group(2).split(",") if part.strip()),
+            (_canonical_port_token(part, proto) for part in match.group(2).split(",") if part.strip()),
             key=lambda p: (0, int(p)) if p.isdigit() else (1, p),
         )
-        return scope, match.group(1), ",".join(ports), verdict
+        return scope, proto, ",".join(ports), verdict
     match = re.search(r"(tcp|udp) dport (\S+)", text)
     if match:
-        return scope, match.group(1), _canonical_port_token(match.group(2)), verdict
+        proto = match.group(1)
+        return scope, proto, _canonical_port_token(match.group(2), proto), verdict
     match = re.search(r"meta l4proto (\S+)", text)
     if match:
-        return scope, match.group(1), "", verdict
-    match = re.search(r"ip protocol (tcp|udp|icmp)\b", text)
+        return scope, _canonical_proto(match.group(1)), "", verdict
+    match = re.search(r"ip protocol (\S+)", text)
     if match:
-        return scope, match.group(1), "", verdict
-    match = re.search(r"ip6 nexthdr (tcp|udp|ipv6-icmp)\b", text)
+        return scope, _canonical_proto(match.group(1)), "", verdict
+    match = re.search(r"ip6 nexthdr (\S+)", text)
     if match:
-        return scope, match.group(1), "", verdict
+        return scope, _canonical_proto(match.group(1)), "", verdict
     if not text:
         return scope, "", "", verdict
     return None
 
 
 def _fw_readback_issues(ruleset: str) -> list[str]:
-    """apply 后回读 ``nft -n list table`` 实际内容与生成的 ruleset 比对。
+    """apply 后回读 ``nft list table`` 实际内容与生成的 ruleset 比对。
 
     返回差异清单（空 = 校验通过）。禁止"面板已应用、线上没生效"的静默假成功
     （走查 #5）；基线（ct state / lo / policy）用子串校验，用户、ICMP 与保护端口
-    规则用签名集合比对，避免依赖 nft 输出的空格/花括号/服务名映射排版。
+    规则用签名集合比对，避免依赖 nft 输出的空格/花括号/数字协议号排版。
     """
-    rc, stdout, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=8)
+    rc, stdout, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=8)
     if rc != 0 or f"table inet {FW_TABLE}" not in stdout:
         return ["线上 nft 表读取失败（表不存在或 nft 无响应），规则未确认生效"]
     live_lines = stdout.splitlines()
@@ -2849,7 +2878,7 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
 
     _ensure_state_dir()
     # 备份当前表（不存在时备份文件为空 -> 回滚时删除表）
-    backup_rc, backup_out, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=8)
+    backup_rc, backup_out, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=8)
     backup_text = backup_out if backup_rc == 0 else ""
     _atomic_write(_fw_backup_path(), backup_text, mode=0o600)
     if os.path.isfile(_fw_state_path()):
@@ -2861,20 +2890,24 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     ok_apply, apply_error = _apply_ruleset(ruleset)
     if not ok_apply:
         _cancel_rollback(token)
-        if backup_text:
-            _run([NFT_BIN, "-f", "-"], _replace_table_prefix() + backup_text, timeout=10)
+        _restore_fw_backup(backup_text)
         raise HostError("E_INVALID", f"应用防火墙规则失败: {apply_error[:300]}")
 
-    # 回读校验（走查 #5）：nft -f 成功不代表规则真在表里；不一致直接判失败，
-    # 不写新状态、不取消 60 秒回滚定时器——原规则会被自动恢复，面板不会出现
-    # 假"已应用"。
+    # 回读校验（走查 #5）：nft -f 成功不代表规则真在表里；不一致时立即取消定时器
+    # 并当场恢复备份表（无备份则删除新建表），避免未写 pending 导致 60 秒回滚失效、
+    # 内核永久残留错误 policy。
     readback_issues = _fw_readback_issues(ruleset)
     if readback_issues:
+        _cancel_rollback(token)
+        restored = _restore_fw_backup(backup_text)
+        tail = (
+            "已立即回滚至原规则；请在主机执行 nft list ruleset 检查后重试。"
+            if restored
+            else "立即回滚原规则失败；请尽快通过主机控制台执行 nft list ruleset 检查并恢复。"
+        )
         raise HostError(
             "E_FW_VERIFY",
-            "防火墙规则已下发但回读校验失败："
-            + "；".join(readback_issues[:5])
-            + "。旧规则将在 60 秒内自动回滚；请等待回滚完成、在主机执行 nft -c -f 校验或检查 nft 日志后重试。",
+            "防火墙规则已下发但回读校验失败：" + "；".join(readback_issues[:5]) + "。" + tail,
         )
 
     new_rev = fw_state_rev(rules, mode=mode, close_public_ssh=close_public_ssh)
@@ -2988,12 +3021,16 @@ def fw_sync_apps_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, A
     rc, stderr = _apply_ruleset_check(ruleset)
     if rc != 0:
         raise HostError("E_INVALID", f"nft 语法检查失败: {stderr[:300]}")
+    backup_rc, backup_out, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=8)
+    backup_text = backup_out if backup_rc == 0 else ""
     ok_apply, apply_err = _apply_ruleset(ruleset)
     if not ok_apply:
+        _restore_fw_backup(backup_text)
         raise HostError("E_INVALID", f"同步应用防火墙规则失败: {apply_err[:300]}")
     issues = _fw_readback_issues(ruleset)
     if issues:
-        raise HostError("E_FW_VERIFY", "防火墙规则同步回读校验失败：" + "；".join(issues[:5]))
+        _restore_fw_backup(backup_text)
+        raise HostError("E_FW_VERIFY", "防火墙规则同步回读校验失败（已回滚）：" + "；".join(issues[:5]))
     _ensure_state_dir()
     _atomic_write(_fw_nft_path(), ruleset, mode=0o644)
     if not os.path.isfile(_fw_unit_path()):
