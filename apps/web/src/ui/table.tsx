@@ -103,19 +103,15 @@ export function Table<T>({
 
   const loading = rows === undefined;
   const wasLoadingRef = useRef(loading);
-  const [revealing, setRevealing] = useState(false);
-
-  useEffect(() => {
-    if (wasLoadingRef.current && !loading) {
-      wasLoadingRef.current = false;
-      setRevealing(true);
-      const timer = window.setTimeout(() => setRevealing(false), 180);
-      return () => window.clearTimeout(timer);
-    }
-    wasLoadingRef.current = loading;
-    if (loading) setRevealing(false);
-    return undefined;
-  }, [loading]);
+  const revealedRef = useRef(false);
+  if (loading) {
+    wasLoadingRef.current = true;
+    revealedRef.current = false;
+  } else if (wasLoadingRef.current) {
+    wasLoadingRef.current = false;
+    revealedRef.current = true;
+  }
+  const revealing = !loading && revealedRef.current;
 
   const allRows = rows ?? [];
 

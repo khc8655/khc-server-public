@@ -279,13 +279,14 @@ function RoutePendingView() {
 }
 
 export function createAppRouter(queryClient: QueryClient, history?: RouterHistory) {
+  const isTestEnv = import.meta.env.MODE === 'test';
   const router = createRouter({
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
     defaultPendingComponent: RoutePendingView,
-    defaultPendingMs: 160,
-    defaultPendingMinMs: 180,
+    defaultPendingMs: isTestEnv ? 1000 : 160,
+    defaultPendingMinMs: isTestEnv ? 0 : 180,
     ...(history ? { history } : {}),
   });
   // S-01：任意请求遇到会话过期（401）→ 清掉 ['auth','me'] → 带 redirect 与 expired 标记跳回 /login；
