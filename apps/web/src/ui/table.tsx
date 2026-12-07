@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button, Icon, SyncStatus, Truncate, type SyncStatusProps, type Tone, type TruncateMode } from './primitives';
 import { EmptyState, Skeleton } from './feedback';
 import { CopyIcon } from './card';
@@ -24,10 +24,12 @@ export interface ColumnDef<T> {
   value?: (row: T) => string | number | null | undefined;
   /** name 列左侧状态点 */
   dot?: (row: T) => Tone | undefined;
+  /** name 列左侧状态点是否在异步变更中脉动 */
+  dotPulse?: (row: T) => boolean;
   /** name 列：名称旁放复制按钮，复制完整值（显示值可被缩略，如指纹中段省略）。 */
   copy?: (row: T) => string | null | undefined;
   /** status 列的徽章 */
-  status?: (row: T) => { tone: Tone; label: string };
+  status?: (row: T) => { tone: Tone; label: string; pulse?: boolean };
   /** sync 列的同步状态 */
   sync?: (row: T) => SyncStatusProps;
   /** 窄屏补充文案：<1024 时并入名称列第二段（低优先列被隐藏时信息不丢）。
@@ -100,6 +102,17 @@ export function Table<T>({
   }, [search?.value]);
 
   const loading = rows === undefined;
+  const wasLoadingRef = useRef(loading);
+  const revealedRef = useRef(false);
+  if (loading) {
+    wasLoadingRef.current = true;
+    revealedRef.current = false;
+  } else if (wasLoadingRef.current) {
+    wasLoadingRef.current = false;
+    revealedRef.current = true;
+  }
+  const revealing = !loading && revealedRef.current;
+
   const allRows = rows ?? [];
 
   const filtered = allRows.filter((row) => {
@@ -195,7 +208,7 @@ export function Table<T>({
           <thead>
             <tr>{headerCells}</tr>
           </thead>
-          <tbody>
+          <tbody className={revealing ? 'is-revealing' : undefined}>
             {loading
               ? Array.from({ length: loadingRows }, (_, rowIndex) => (
                   <tr key={`skeleton-${rowIndex}`}>
@@ -246,7 +259,7 @@ export function Table<T>({
           </tbody>
         </table>
       </div>
-      <div className="ui-list">
+      <div className={`ui-list${revealing ? ' is-revealing' : ''}`}>
         {loading
           ? Array.from({ length: 3 }, (_, index) => (
               <div className="ui-list-row" key={`mobile-skeleton-${index}`}>
@@ -335,8 +348,9 @@ function MobileRow<T>({
     .join(' · ');
   const narrow = nameColumn?.narrow?.(row);
   const status = statusColumn?.status?.(row);
-  const statusNode = statusColumn?.render?.(row) ?? (status ? <Badge tone={status.tone} label={status.label} /> : null);
+  const statusNode = statusColumn?.render?.(row) ?? (status ? <Badge tone={status.tone} label={status.label} pulse={status.pulse} /> : null);
   const dot = nameColumn?.dot?.(row);
+  const dotPulse = nameColumn?.dotPulse?.(row) ?? false;
 
   return (
     <div
@@ -358,7 +372,7 @@ function MobileRow<T>({
     >
       <div className="ui-list-main">
         <div className="ui-list-title">
-          {dot ? <span className={`ui-dot ui-dot-${dot}`} aria-hidden="true" /> : null}
+          {dot ? <span className={`ui-dot ui-dot-${dot}${dotPulse ? ' ui-dot-pulse' : ''}`} aria-hidden="true" /> : null}
           <Truncate text={String(nameColumn?.value?.(row) ?? '—')} focusable={!onRowOpen} />
           <CopyCell value={nameColumn?.copy?.(row)} />
         </div>
@@ -447,12 +461,13 @@ function Cell<T>({
   switch (column.type) {
     case 'name': {
       const dot = column.dot?.(row);
+      const dotPulse = column.dotPulse?.(row) ?? false;
       const narrow = column.narrow?.(row);
       return (
         <span className="ui-cell-stack">
           <span className="ui-cell-main">
             {dot ? (
-              <span className={`ui-dot ui-dot-${dot}`} aria-hidden="true" />
+              <span className={`ui-dot ui-dot-${dot}${dotPulse ? ' ui-dot-pulse' : ''}`} aria-hidden="true" />
             ) : null}
             <span className="ui-cell-name">
               <Truncate text={String(column.value?.(row) ?? '—')} focusable={!nested} />
@@ -465,7 +480,7 @@ function Cell<T>({
     }
     case 'status': {
       const status = column.status?.(row);
-      return status ? <Badge tone={status.tone} label={status.label} /> : <span className="ui-cell-empty">—</span>;
+      return status ? <Badge tone={status.tone} label={status.label} pulse={status.pulse} /> : <span className="ui-cell-empty">—</span>;
     }
     case 'mono': {
       const value = column.value?.(row);

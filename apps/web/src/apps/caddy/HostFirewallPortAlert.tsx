@@ -174,6 +174,24 @@ export function HostFirewallPortAlert({
     );
   }
 
+  if (show.mode === 'allowlist') {
+    const explicitlyDenied = show.rules.some(
+      (rule) =>
+        rule.action === 'deny' &&
+        (rule.proto.toLowerCase() === 'tcp' || rule.proto === '') &&
+        portMatchesSpec(rule.port, targetPort),
+    );
+    if (!explicitlyDenied) {
+      return (
+        <Banner
+          tone="info"
+          title={fmt(zh.sites.fwAllowlistAutoTitle, { port: String(targetPort) })}
+          description={zh.sites.fwAllowlistAutoDesc}
+        />
+      );
+    }
+  }
+
   if (fwQuery.data.readOnly) {
     return (
       <Banner

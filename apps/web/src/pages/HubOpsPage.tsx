@@ -37,8 +37,10 @@ import {
   processStartTime,
 } from '../apps/host-ops/OpsSegments';
 import { useFirewallState, FirewallSegment } from '../apps/host-ops/FirewallSegment';
+import { PortsEditDrawer, PortsSegment } from '../apps/host-ops/PortsSegment';
 import { FirewallRulesEditor } from '../apps/host-ops/FirewallRulesEditor';
 import { SwapTuneDrawerBody, TuneSegment } from '../apps/host-ops/TuneSegment';
+import { collectListeningItems } from '../data/openPorts';
 import {
   DiagnosticsCheckDetail,
   DiagnosticsIssueList,
@@ -62,10 +64,11 @@ import { zh, fmt } from '../i18n/zh';
 import { formatBytes, formatDuration, formatPercent } from '../i18n/format';
 import { resourceTone } from '../registry/thresholds';
 
-type Segment = 'services' | 'processes' | 'firewall' | 'keys' | 'cron' | 'tune';
+type Segment = 'services' | 'processes' | 'ports' | 'firewall' | 'keys' | 'cron' | 'tune';
 
 type OpsDrawer =
   | { kind: 'process'; process: HostOpsProcess; hostUptime: number | null }
+  | { kind: 'ports-edit' }
   | { kind: 'fw-edit' }
   | { kind: 'key-add' }
   | { kind: 'svc-logs'; unit: string; user?: string | null }
@@ -122,6 +125,7 @@ export default function HubOpsPage() {
     if (
       seg === 'services' ||
       seg === 'processes' ||
+      seg === 'ports' ||
       seg === 'firewall' ||
       seg === 'keys' ||
       seg === 'cron' ||
@@ -138,6 +142,10 @@ export default function HubOpsPage() {
     const items = parseListeningItems(metrics);
     return items.length > 0 ? items : null;
   }, [metrics]);
+  const mergedListening = useMemo(
+    () => collectListeningItems(state?.ports ?? [], listening ?? []),
+    [state?.ports, listening],
+  );
   // Agent 入口端口（节点 endpoint 上的端口）在 allowlist 下始终保留，不算「将被拦截」。
   const agentPorts = useMemo(() => {
     const endpoint = hubQuery.data?.endpoint;
@@ -278,6 +286,7 @@ export default function HubOpsPage() {
   const segmentOptions = [
     { value: 'services', label: zh.hostOps.services },
     { value: 'processes', label: zh.hostOps.processes },
+    { value: 'ports', label: zh.hostOps.ports },
     { value: 'firewall', label: zh.hostOps.firewall },
     { value: 'keys', label: zh.hostOps.sshKeys },
     { value: 'cron', label: zh.hostOps.cron.title },
@@ -359,6 +368,17 @@ export default function HubOpsPage() {
           </Drawer>
         );
       }
+      case 'ports-edit':
+        return (
+          <PortsEditDrawer
+            key={hubId}
+            open
+            hubId={hubId}
+            hubName={hubName}
+            openPorts={hubQuery.data?.openPorts ?? []}
+            onClose={() => setDrawer(null)}
+          />
+        );
       case 'fw-edit':
         return (
           <Drawer
@@ -586,6 +606,7 @@ export default function HubOpsPage() {
           onChange={(value) => {
             if (
               value === 'processes' ||
+              value === 'ports' ||
               value === 'firewall' ||
               value === 'keys' ||
               value === 'services' ||
@@ -614,6 +635,13 @@ export default function HubOpsPage() {
           sort={processSort}
           onSortChange={setProcessSort}
           onOpenProcess={(process, hostUptime) => setDrawer({ kind: 'process', process, hostUptime })}
+        />
+      ) : null}
+      {segment === 'ports' ? (
+        <PortsSegment
+          hubId={hubId}
+          listening={mergedListening}
+          onOpenEdit={() => setDrawer({ kind: 'ports-edit' })}
         />
       ) : null}
       {segment === 'firewall' ? (

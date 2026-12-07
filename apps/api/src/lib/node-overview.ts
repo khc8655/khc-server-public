@@ -733,10 +733,40 @@ export function deriveNodePublicIp(
   const host = asRecord(state?.host);
   const reported = isRoutablePublicIp(typeof host?.publicIp === 'string' ? host.publicIp : null);
   if (reported) return reported;
+  const reportedV6 = isRoutablePublicIp(
+    typeof host?.publicIpv6 === 'string' ? host.publicIpv6 : null,
+  );
+  if (reportedV6) return reportedV6;
 
   const hostLiteral = extractHostname(node.endpoint);
   const literalIp = isRoutablePublicIp(hostLiteral);
   if (literalIp && (node.accessMode === 'ip' || !isCloudflareEdgeIp(literalIp))) {
+    return literalIp;
+  }
+  return null;
+}
+
+/** 推导节点公网 IPv6（优先采用 Agent 上报 `publicIpv6` 或 IPv6 主 `publicIp`，次之裸 IPv6 endpoint）。 */
+export function deriveNodePublicIpv6(
+  node: Pick<StoredNode, 'endpoint' | 'accessMode'>,
+  state: AgentState | null,
+): string | null {
+  const host = asRecord(state?.host);
+  const reportedV6 = isRoutablePublicIp(
+    typeof host?.publicIpv6 === 'string' ? host.publicIpv6 : null,
+  );
+  if (reportedV6 && reportedV6.includes(':')) return reportedV6;
+
+  const reported = isRoutablePublicIp(typeof host?.publicIp === 'string' ? host.publicIp : null);
+  if (reported && reported.includes(':')) return reported;
+
+  const hostLiteral = extractHostname(node.endpoint);
+  const literalIp = isRoutablePublicIp(hostLiteral);
+  if (
+    literalIp &&
+    literalIp.includes(':') &&
+    (node.accessMode === 'ip' || !isCloudflareEdgeIp(literalIp))
+  ) {
     return literalIp;
   }
   return null;
@@ -914,6 +944,7 @@ export function projectNodeOverview(input: NodeProjectionInput): NodeOverviewDat
     expiresAt,
     expiresDaysLeft,
     publicIp: deriveNodePublicIp(input.node, input.state),
+    publicIpv6: deriveNodePublicIpv6(input.node, input.state),
     host: projectHost(input.state),
     managedServices: projectManagedServices(input.state),
     installedServices: projectInstalledServices(input.node, caddyRow, input.state),

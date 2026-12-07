@@ -242,8 +242,27 @@
   background: var(--text-3);
 }
 
+@keyframes ui-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 2px var(--surface-3);
+  }
+  50% {
+    opacity: 0.48;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
 .ui-dot-pulse {
-  box-shadow: 0 0 0 3px var(--surface-3);
+  box-shadow: 0 0 0 2px var(--surface-3);
+  animation: ui-dot-pulse 1.1s var(--ease) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-dot-pulse {
+    animation: none;
+  }
 }
 
 .ui-badge {
@@ -1275,7 +1294,8 @@
   font-size: var(--fs-sm);
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
 }
 
 .ui-seg-item:not(.is-active):hover {
@@ -1807,6 +1827,11 @@
   animation: ui-scrim-in var(--t-base) var(--ease);
 }
 
+.ui-scrim.is-closing {
+  animation: ui-scrim-out var(--t-fast) var(--ease) forwards;
+  pointer-events: none;
+}
+
 .ui-drawer {
   position: fixed;
   top: 0;
@@ -1821,6 +1846,11 @@
   display: flex;
   flex-direction: column;
   animation: ui-drawer-in var(--t-base) var(--ease);
+}
+
+.ui-drawer.is-closing {
+  animation: ui-drawer-out var(--t-fast) var(--ease) forwards;
+  pointer-events: none;
 }
 
 .ui-drawer[data-size="wide"] {
@@ -1891,6 +1921,11 @@
   box-shadow: var(--shadow-overlay);
   z-index: 21;
   animation: ui-dialog-in var(--t-base) var(--ease);
+}
+
+.ui-dialog.is-closing {
+  animation: ui-dialog-out var(--t-fast) var(--ease) forwards;
+  pointer-events: none;
 }
 
 .ui-dialog-b {
@@ -2029,6 +2064,15 @@
   }
 }
 
+@keyframes ui-scrim-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes ui-drawer-in {
   from {
     opacity: 0.4;
@@ -2037,6 +2081,17 @@
   to {
     opacity: 1;
     transform: translateX(0);
+  }
+}
+
+@keyframes ui-drawer-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(24px);
   }
 }
 
@@ -2049,6 +2104,22 @@
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
+}
+
+@keyframes ui-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+}
+
+.ui-table tbody.is-revealing,
+.ui-list.is-revealing {
+  animation: ui-content-in var(--t-fast) var(--ease);
 }
 
 @keyframes ui-menu-in {
@@ -2408,6 +2479,23 @@
   to {
     background-position: -200% 0;
   }
+}
+
+@keyframes ui-content-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ui-route-pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s2) 0;
+  animation: ui-content-in var(--t-fast) var(--ease);
 }
 
 /* ============================== 命令面板 ============================== */
@@ -3917,6 +4005,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2) var(--s5);
+  min-height: 46px;
   padding: var(--s3) var(--s4);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -4040,6 +4129,9 @@
 }
 
 .ui-node-stat-empty {
+  display: inline-flex;
+  align-items: center;
+  min-height: 39px;
   font-size: var(--fs-xs);
   line-height: 1.3;
 }
@@ -4049,6 +4141,7 @@
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--s3) var(--s6);
+  min-height: 52px;
   padding-top: var(--s3);
   border-top: 1px solid var(--line);
 }
@@ -4079,6 +4172,9 @@
 }
 
 .ui-node-stat-val.is-danger {
+  display: inline-flex;
+  align-items: center;
+  min-height: calc(var(--fs-lg) * 1.3);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   color: var(--danger);
@@ -4736,6 +4832,17 @@
   color: var(--danger);
 }
 
+@keyframes ui-triage-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .ui-triage-strip {
   display: flex;
   flex-wrap: wrap;
@@ -4746,6 +4853,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-sm);
+  animation: ui-triage-in var(--t-base) var(--ease);
 }
 
 .ui-triage-strip-head {
@@ -4773,6 +4881,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   cursor: pointer;
+  animation: ui-triage-in var(--t-fast) var(--ease);
   transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 

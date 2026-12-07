@@ -538,20 +538,22 @@ describe('网络页 · 端口转发卡', () => {
     await userEvent.click(within(sshRow).getByRole('button', { name: '更多操作' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '启用/停用' }));
 
-    // PUT 挂起期间：表格行已乐观切换为「停用」
+    // PUT 挂起期间：表格行已乐观切换为「停用」，且名称状态点出现脉动微反馈
     await waitFor(() => {
       expect(releaseHeldPut).not.toBeNull();
       const latestSshRow = screen.getAllByText('ssh')[0]?.closest('tr');
       expect(latestSshRow && within(latestSshRow).getByText('停用')).toBeTruthy();
+      expect(latestSshRow?.querySelector('.ui-dot-pulse')).toBeTruthy();
     });
     expect(currentApp.config.forwards.find((f) => f.name === 'ssh')?.enabled).toBe(true);
 
-    // 放行 PUT 后，plan 失败触发 D1 与 UI 双重回滚并展示报错
+    // 放行 PUT 后，plan 失败触发 D1 与 UI 双重回滚并展示报错，同时清除脉动
     releaseHeldPut?.();
     expect((await screen.findAllByText('监听端口冲突')).length).toBeGreaterThan(0);
     await waitFor(() => {
       const latestSshRow = screen.getAllByText('ssh')[0]?.closest('tr');
       expect(latestSshRow && within(latestSshRow).queryByText('停用')).toBeNull();
+      expect(latestSshRow?.querySelector('.ui-dot-pulse')).toBeNull();
     });
     expect(currentApp.config.forwards.find((f) => f.name === 'ssh')?.enabled).toBe(true);
   });

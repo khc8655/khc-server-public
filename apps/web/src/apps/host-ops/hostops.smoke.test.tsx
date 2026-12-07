@@ -114,6 +114,8 @@ let versionNftReason: string | null = null;
 let fwShowUnsupported = false;
 let fwModeState: 'open' | 'allowlist' = 'open';
 let fwClosePublicSshState = false;
+let fwSshPortsState: number[] = [22];
+let nodeOpenPortsState: Array<{ port: string; proto: 'tcp' | 'udp' | 'both'; note: string }> = [];
 /** fw.apply 成功后 fw.show 回读的 pending（模拟服务端回滚计时）；null = 不返回 pending。 */
 let fwPendingSecondsLeft: number | null = null;
 let fwPendingActive = false;
@@ -322,8 +324,25 @@ function mockApi() {
         });
       }
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
-      const currentNode = hubOffline ? { ...node, status: 'offline' } : node;
+      const currentNode = {
+        ...node,
+        ...(hubOffline ? { status: 'offline' as const } : {}),
+        openPorts: nodeOpenPortsState,
+      };
       if (url === '/api/v1/nodes') return json({ nodes: [currentNode] });
+      if (url === '/api/v1/nodes/tyo-1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          openPorts?: Array<{ port: string; proto?: 'tcp' | 'udp' | 'both'; note?: string }>;
+        };
+        if (Array.isArray(body.openPorts)) {
+          nodeOpenPortsState = body.openPorts.map((item) => ({
+            port: item.port,
+            proto: item.proto ?? 'both',
+            note: item.note ?? '',
+          }));
+        }
+        return json({ node: { ...currentNode, openPorts: nodeOpenPortsState } });
+      }
       if (url === '/api/v1/nodes/tyo-1') return json({ node: currentNode });
       if (url === '/api/v1/nodes/tyo-1/overview') {
         if (overviewOffline) {
@@ -706,8 +725,21 @@ function mockApi() {
               ],
               wgInterfaces: ['wg0'],
               wgSubnets: ['10.99.0.0/24'],
+              protected: {
+                sshPorts: fwSshPortsState,
+                wgPorts: [51820],
+                fixedPorts: [8880],
+              },
               rules: [
-                { id: '__ssh_22', action: 'allow', proto: 'tcp', port: '22', source: '0.0.0.0/0', note: 'SSH', locked: true },
+                ...fwSshPortsState.map((port) => ({
+                  id: `__ssh_${port}`,
+                  action: 'allow',
+                  proto: 'tcp',
+                  port: String(port),
+                  source: '0.0.0.0/0',
+                  note: 'SSH',
+                  locked: true,
+                })),
                 { id: 'r2', action: 'allow', proto: 'tcp', port: '443', source: '0.0.0.0/0', note: 'web' },
               ],
               otherTables: ['table ip filter { chain INPUT { } }'],
@@ -899,6 +931,8 @@ beforeEach(() => {
   fwShowUnsupported = false;
   fwModeState = 'open';
   fwClosePublicSshState = false;
+  fwSshPortsState = [22];
+  nodeOpenPortsState = [];
   fwPendingSecondsLeft = null;
   fwPendingActive = false;
   fwConfirmConflict = false;
@@ -1265,7 +1299,7 @@ const LOGS_SECTION_TITLE = '近 24 小时日志错误';
 
 function expectFiveSegments() {
   const group = screen.getByRole('group', { name: '主机运维' });
-  expect(within(group).getAllByRole('button')).toHaveLength(6);
+  expect(within(group).getAllByRole('button')).toHaveLength(7);
   expect(within(group).queryByRole('button', { name: '日志错误' })).toBeNull();
   expect(screen.queryByRole('button', { name: '日志错误' })).toBeNull();
 }
@@ -2317,5 +2351,55 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
         .map((req) => JSON.parse(String(req.init!.body)) as { params: { verb: string } });
       expect(calls.some((c) => c.params.verb === 'keys.list')).toBe(true);
     });
+  });
+
+  it('深链 ?seg=ports：录入开放端口区间、从当前监听导入并持久化到节点 openPorts', async () => {
+    await renderRoute('/hubs/tyo-1/ops?seg=ports');
+    expect(await screen.findByText('已开放端口池')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: '录入开放端口' }));
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.type(within(drawer).getByLabelText('端口 / 区间'), '20000-20005');
+    await userEvent.click(within(drawer).getByRole('button', { name: '加入列表' }));
+    await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(nodeOpenPortsState).toEqual([
+        { port: '20000-20005', proto: 'both', note: '' },
+      ]);
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '从当前监听导入' }));
+    await waitFor(() => {
+      // 回环 127.0.0.1:2019 被过滤，公网 22/443/8388/8880 导入
+      expect(nodeOpenPortsState.some((item) => item.port === '443')).toBe(true);
+      expect(nodeOpenPortsState.some((item) => item.port === '2019')).toBe(false);
+    });
+  });
+
+  it('防火墙展示非 22 受保护 SSH 端口，支持「一键关闭非应用端口」L2 确认并在取消时还原', async () => {
+    fwSshPortsState = [22222];
+    await renderRoute('/hubs/tyo-1/ops?seg=firewall');
+    expect(await screen.findByText('TCP/22222')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: '一键关闭非应用端口' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/当前自动保留 SSH 端口：22222/)).toBeTruthy();
+    expect(within(dialog).getByText('TCP/8388 · sing-box')).toBeTruthy();
+
+    // 取消后恢复回宽松放行（不残留未确认草稿）
+    await userEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('button', { name: '一键关闭非应用端口' })).toBeTruthy();
+
+    // 再次点击并确认下发
+    await userEvent.click(screen.getByRole('button', { name: '一键关闭非应用端口' }));
+    await confirmFirewallApply();
+    const applyTask = requests.find(
+      (req) =>
+        req.url.endsWith('/apps/host-ops/call_task') &&
+        String(req.init?.body ?? '').includes('"verb":"fw.apply"'),
+    );
+    expect(applyTask).toBeTruthy();
+    expect(String(applyTask?.init?.body)).toContain('"mode":"allowlist"');
   });
 });

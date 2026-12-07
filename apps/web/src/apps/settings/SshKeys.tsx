@@ -30,6 +30,7 @@ import {
   Textarea,
   downloadTextFile,
   useErrorNotice,
+  usePreservedValue,
   useToast,
   type ColumnDef,
 } from '../../ui';
@@ -72,6 +73,7 @@ export function SshKeys({
   const errorNotice = useErrorNotice();
   const query = useQuery(sshKeysQueryOptions());
   const [form, setForm] = useState<KeyForm | null>(null);
+  const activeForm = usePreservedValue(form);
   const [fieldErrors, setFieldErrors] = useState<FormFieldErrors>({});
   const [deleteTarget, setDeleteTarget] = useState<SshKey | null>(null);
 
@@ -305,39 +307,40 @@ export function SshKeys({
         }}
       />
 
-      {form ? (
+      {activeForm ? (
         <Drawer
-          open
-          title={form.mode === 'create' ? zh.sshKeys.addTitle : zh.sshKeys.renameTitle}
+          open={Boolean(form)}
+          title={activeForm.mode === 'create' ? zh.sshKeys.addTitle : zh.sshKeys.renameTitle}
           context={zh.sshKeys.context}
-          dirty={
-            !form.generated &&
-            (form.name.trim().length > 0 ||
-              form.publicKey.trim().length > 0 ||
-              form.privateKey.trim().length > 0)
-          }
+          dirty={Boolean(
+            form &&
+              !form.generated &&
+              (form.name.trim().length > 0 ||
+                form.publicKey.trim().length > 0 ||
+                form.privateKey.trim().length > 0),
+          )}
           onClose={() => setForm(null)}
           footer={
-            form.generated ? (
+            activeForm.generated ? (
               <Button label={zh.common.finish} variant="primary" onClick={() => setForm(null)} />
             ) : (
               <Row gap={2}>
                 <Button label={zh.common.cancel} onClick={() => setForm(null)} />
                 <Button
                   label={
-                    form.mode === 'create' && form.createKind === 'generate'
+                    activeForm.mode === 'create' && activeForm.createKind === 'generate'
                       ? zh.sshKeys.generateSubmit
                       : zh.common.save
                   }
                   variant="primary"
-                  loading={form.busy}
+                  loading={activeForm.busy}
                   onClick={() => void save()}
                 />
               </Row>
             )
           }
         >
-          {form.generated ? (
+          {activeForm.generated ? (
             <Stack gap={4}>
               <Banner
                 tone="ok"
@@ -346,27 +349,32 @@ export function SshKeys({
               />
               <KeyValue
                 items={[
-                  { key: zh.sshKeys.colName, value: form.generated.sshKey.name },
+                  { key: zh.sshKeys.colName, value: activeForm.generated.sshKey.name },
                   {
                     key: zh.sshKeys.colFingerprint,
-                    value: form.generated.sshKey.fingerprint,
+                    value: activeForm.generated.sshKey.fingerprint,
                     mono: true,
                     mode: 'middle',
-                    copyValue: form.generated.sshKey.fingerprint,
+                    copyValue: activeForm.generated.sshKey.fingerprint,
                   },
                 ]}
               />
               <Row gap={2}>
                 <Button
-                  label={fmt(zh.sshKeys.downloadPemLabel, { filename: form.generated.filename })}
+                  label={fmt(zh.sshKeys.downloadPemLabel, {
+                    filename: activeForm.generated.filename,
+                  })}
                   variant="primary"
                   icon="download"
                   onClick={() => {
-                    if (!form.generated) return;
-                    downloadTextFile(form.generated.privateKey, form.generated.filename);
+                    if (!activeForm.generated) return;
+                    downloadTextFile(
+                      activeForm.generated.privateKey,
+                      activeForm.generated.filename,
+                    );
                     toast.show({
                       message: fmt(zh.sshKeys.downloadedToast, {
-                        filename: form.generated.filename,
+                        filename: activeForm.generated.filename,
                       }),
                     });
                   }}
@@ -374,15 +382,15 @@ export function SshKeys({
               </Row>
               <CodeBlock
                 label={zh.sshKeys.chmodLabel}
-                code={`chmod 600 ~/Downloads/${form.generated.filename}`}
+                code={`chmod 600 ~/Downloads/${activeForm.generated.filename}`}
               />
-              <CodeBlock label={zh.sshKeys.publicKey} code={form.generated.sshKey.publicKey} />
+              <CodeBlock label={zh.sshKeys.publicKey} code={activeForm.generated.sshKey.publicKey} />
             </Stack>
           ) : (
             <Stack gap={4}>
-              {form.mode === 'create' ? (
+              {activeForm.mode === 'create' ? (
                 <Segmented
-                  value={form.createKind}
+                  value={activeForm.createKind}
                   ariaLabel={zh.sshKeys.modeLabel}
                   options={[
                     { value: 'generate', label: zh.sshKeys.modeGenerate },
@@ -411,12 +419,12 @@ export function SshKeys({
               >
                 <TextInput
                   id="ssh-key-name"
-                  value={form.name}
+                  value={activeForm.name}
                   onChange={(value) => setForm((prev) => (prev ? { ...prev, name: value } : prev))}
                 />
               </Field>
 
-              {form.mode === 'create' && form.createKind === 'import' ? (
+              {activeForm.mode === 'create' && activeForm.createKind === 'import' ? (
                 <>
                   <Field
                     id="ssh-key-public"
@@ -426,7 +434,7 @@ export function SshKeys({
                   >
                     <Textarea
                       id="ssh-key-public"
-                      value={form.publicKey}
+                      value={activeForm.publicKey}
                       mono
                       rows={4}
                       placeholder="ssh-ed25519 AAAA..."
@@ -442,7 +450,7 @@ export function SshKeys({
                   >
                     <Textarea
                       id="ssh-key-private"
-                      value={form.privateKey}
+                      value={activeForm.privateKey}
                       mono
                       rows={5}
                       placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
@@ -452,11 +460,11 @@ export function SshKeys({
                     />
                   </Field>
                 </>
-              ) : form.mode === 'rename' ? (
+              ) : activeForm.mode === 'rename' ? (
                 <Field id="ssh-key-public" label={zh.sshKeys.publicKey} help={zh.sshKeys.publicKeyHelp}>
                   <Textarea
                     id="ssh-key-public"
-                    value={form.publicKey}
+                    value={activeForm.publicKey}
                     mono
                     rows={3}
                     readOnly
@@ -465,7 +473,7 @@ export function SshKeys({
                 </Field>
               ) : null}
 
-              {form.error ? <InlineError message={form.error} /> : null}
+              {activeForm.error ? <InlineError message={activeForm.error} /> : null}
             </Stack>
           )}
         </Drawer>

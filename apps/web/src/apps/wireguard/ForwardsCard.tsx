@@ -4,6 +4,7 @@ import { fetchTask, hostFwMessages } from '../../data/apps';
 import type { AppConfig, TaskResponse } from '@khc/contracts';
 import {
   hubAppsQueryOptions,
+  hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
   writeBackAppConfig,
@@ -37,6 +38,7 @@ import {
   InlineError,
   Stack,
   Table,
+  usePreservedValue,
   useToast,
   type ColumnDef,
   type Tone,
@@ -122,6 +124,7 @@ export function ForwardsCard({
   const toast = useToast();
 
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
+  const hubQuery = useQuery(hubQueryOptions(hubId));
   // 未配置 port-forward 时不预取配置（避免每次打开内网穿透页产生 404 噪音）；
   // 已配置或应用清单读取失败时才按需拉取。
   const forwardConfigured = appsQuery.data?.apps.some((item) => item.app === PORT_FORWARD_APP);
@@ -159,10 +162,12 @@ export function ForwardsCard({
   );
 
   const [form, setForm] = useState<ForwardFormState | null>(null);
+  const activeForm = usePreservedValue(form);
   const [errors, setErrors] = useState<ForwardErrors>({});
   const [saveError, setSaveError] = useState<ForwardError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [togglingForwards, setTogglingForwards] = useState<Set<string>>(() => new Set());
   const [applyError, setApplyError] = useState<ForwardError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ForwardRule | null>(null);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
@@ -368,6 +373,11 @@ export function ForwardsCard({
   const toggle = async (forward: ForwardRule) => {
     if (nodeOffline) return;
     setPageError(null);
+    setTogglingForwards((prev) => {
+      const next = new Set(prev);
+      next.add(forward.name);
+      return next;
+    });
     const appKey = ['hubs', hubId, 'apps', PORT_FORWARD_APP] as const;
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
     const nextConfig = setForwardEnabled(config, forward.name, !forward.enabled);
@@ -404,6 +414,13 @@ export function ForwardsCard({
         queryClient.setQueryData(appKey, prevApp);
       }
       setPageError(forwardApiError(error, zh.forwards.applyFailed).message);
+    } finally {
+      setTogglingForwards((prev) => {
+        if (!prev.has(forward.name)) return prev;
+        const next = new Set(prev);
+        next.delete(forward.name);
+        return next;
+      });
     }
   };
 
@@ -425,6 +442,7 @@ export function ForwardsCard({
       header: zh.forwards.colName,
       value: (row) => row.forward.name,
       dot: (row) => forwardStatusBadge(row, unapplied, status).tone,
+      dotPulse: (row) => togglingForwards.has(row.forward.name),
     },
     {
       key: 'listen',
@@ -449,7 +467,10 @@ export function ForwardsCard({
       key: 'status',
       type: 'status',
       header: zh.forwards.colStatus,
-      status: (row) => forwardStatusBadge(row, unapplied, status),
+      status: (row) => ({
+        ...forwardStatusBadge(row, unapplied, status),
+        pulse: togglingForwards.has(row.forward.name),
+      }),
     },
     { key: 'actions', type: 'actions', header: '' },
   ];
@@ -640,15 +661,31 @@ export function ForwardsCard({
         />
       ) : null}
 
-      {form ? (
+      {activeForm ? (
         <ForwardDrawer
-          form={form}
+          key={`${activeForm.mode}:${activeForm.originalName ?? 'new'}`}
+          open={Boolean(form)}
+          form={activeForm}
           errors={errors}
           saveError={saveError}
           saving={saving}
+          hubId={hubId}
           hubName={hubName}
           offlineReason={writeDisabledReason}
           peers={peers}
+          openPorts={hubQuery.data?.openPorts}
+          usedPorts={[
+            ...config.forwards
+              .filter(
+                (item) =>
+                  item.name !== activeForm.originalName &&
+                  item.protocol === activeForm.protocol,
+              )
+              .map((item) => item.listenPort),
+            ...(stateQuery.data?.state?.ports ?? [])
+              .filter((p) => p.proto.toLowerCase().startsWith(activeForm.protocol))
+              .map((p) => p.port),
+          ]}
           onChange={(patch) => setForm((prev) => (prev ? { ...prev, ...patch } : prev))}
           onClose={closeDrawer}
           onSave={(apply) => void save(apply)}

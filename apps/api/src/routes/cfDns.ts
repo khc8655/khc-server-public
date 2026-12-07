@@ -405,25 +405,68 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
    */
   router.post('/cf-dns/resolve-check', async (c) => {
     const body = await parseJsonBody(c, cfDnsResolveCheckRequestSchema);
-    const type = body.type ?? 'A';
-    let result;
-    try {
-      result = await resolveDnsName(body.name, type);
-    } catch (error) {
+    const name = body.name.trim().toLowerCase().replace(/\.$/, '');
+    if (body.type !== undefined) {
+      let result;
+      try {
+        result = await resolveDnsName(body.name, body.type);
+      } catch (error) {
+        throw new AppError(
+          502,
+          'dns_resolve_failed',
+          `解析检测失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return c.json(
+        cfDnsResolveCheckResponseSchema.parse({
+          name,
+          type: body.type,
+          resolved: result.status === 0 && result.answers.length > 0,
+          answers: result.answers,
+          status: result.status,
+          checkedAt: nowSec(),
+        }),
+      );
+    }
+
+    // 未指定记录类型时并发探测 A 与 AAAA，避免纯 IPv6 域名默认查 A 误报未解析
+    const [aRes, aaaaRes] = await Promise.allSettled([
+      resolveDnsName(body.name, 'A'),
+      resolveDnsName(body.name, 'AAAA'),
+    ]);
+    const aAnswers = aRes.status === 'fulfilled' && aRes.value.status === 0 ? aRes.value.answers : [];
+    const aaaaAnswers =
+      aaaaRes.status === 'fulfilled' && aaaaRes.value.status === 0 ? aaaaRes.value.answers : [];
+    const answers = [...new Set([...aAnswers, ...aaaaAnswers])];
+
+    if (answers.length === 0 && (aRes.status === 'rejected' || aaaaRes.status === 'rejected')) {
+      const reason =
+        aRes.status === 'rejected'
+          ? aRes.reason
+          : (aaaaRes as PromiseRejectedResult).reason;
       throw new AppError(
         502,
         'dns_resolve_failed',
-        `解析检测失败：${error instanceof Error ? error.message : String(error)}`,
+        `解析检测失败：${reason instanceof Error ? reason.message : String(reason)}`,
       );
     }
-    const name = body.name.trim().toLowerCase().replace(/\.$/, '');
+
+    const status =
+      answers.length > 0
+        ? 0
+        : aRes.status === 'fulfilled' && aRes.value.status !== 0
+          ? aRes.value.status
+          : aaaaRes.status === 'fulfilled'
+            ? aaaaRes.value.status
+            : 0;
+    const type: 'A' | 'AAAA' = aAnswers.length > 0 ? 'A' : aaaaAnswers.length > 0 ? 'AAAA' : 'A';
     return c.json(
       cfDnsResolveCheckResponseSchema.parse({
         name,
         type,
-        resolved: result.status === 0 && result.answers.length > 0,
-        answers: result.answers,
-        status: result.status,
+        resolved: answers.length > 0,
+        answers,
+        status,
         checkedAt: nowSec(),
       }),
     );

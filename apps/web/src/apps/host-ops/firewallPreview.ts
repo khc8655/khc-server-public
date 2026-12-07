@@ -138,8 +138,12 @@ export function blockedListeningPorts(input: {
   rules: readonly HostOpsFirewallRule[];
   closePublicSsh: boolean;
   keepPorts?: readonly number[];
+  sshPorts?: readonly number[];
 }): ListeningPort[] {
   const keep = new Set<number>(input.keepPorts ?? []);
+  if (!input.closePublicSsh && input.sshPorts && input.sshPorts.length > 0) {
+    for (const port of input.sshPorts) keep.add(port);
+  }
   for (const item of input.appPorts) {
     if (item.proto.toLowerCase() === 'tcp') keep.add(item.port);
   }

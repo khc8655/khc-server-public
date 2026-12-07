@@ -133,8 +133,8 @@ for f in migrations/0*.sql; do
   esac
 done
 apply_batch "$LEGACY" "${POST_0004[@]}" || bad "应用 0005+ 迁移失败"
-ROWS_JSON="$(query "$LEGACY" "SELECT id, rev_epoch, access_mode, allow_insecure, domain, last_state_json, expires_at, tls_cert_id, location FROM nodes ORDER BY id")"
-ROWS="$(json_values "id,rev_epoch,access_mode,allow_insecure,domain,last_state_json,expires_at,tls_cert_id,location" "$ROWS_JSON")"
+ROWS_JSON="$(query "$LEGACY" "SELECT id, rev_epoch, access_mode, allow_insecure, domain, last_state_json, expires_at, tls_cert_id, location, provider, open_ports_json FROM nodes ORDER BY id")"
+ROWS="$(json_values "id,rev_epoch,access_mode,allow_insecure,domain,last_state_json,expires_at,tls_cert_id,location,provider,open_ports_json" "$ROWS_JSON")"
 EPOCHS="$(printf '%s\n' "$ROWS" | cut -f2)"
 COUNT="$(printf '%s\n' "$EPOCHS" | wc -l | tr -d ' ')"
 UNIQUE="$(printf '%s\n' "$EPOCHS" | sort -u | wc -l | tr -d ' ')"
@@ -154,10 +154,10 @@ if printf '%s\n' "$ROWS" | cut -f4 | grep -Eqv '^0$'; then
 else
   ok "0010 allow_insecure 默认 0"
 fi
-if printf '%s\n' "$ROWS" | cut -f3 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f5 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f7 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f8 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f9 | grep -Eqv '^$'; then
-  bad "0010/0008/0014/0016/0017 新列默认值不是 NULL"
+if printf '%s\n' "$ROWS" | cut -f3 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f5 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f7 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f8 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f9 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f10 | grep -Eqv '^$' || printf '%s\n' "$ROWS" | cut -f11 | grep -Eqv '^$'; then
+  bad "0010/0008/0014/0016/0017/0020 新列默认值不是 NULL"
 else
-  ok "0010/0008/0014/0016/0017 新列默认 NULL（兼容旧节点）"
+  ok "0010/0008/0014/0016/0017/0020 新列默认 NULL（兼容旧节点）"
 fi
 
 section "4) scripts/d1-baseline.mjs 基线演练（真本地 wrangler D1）"

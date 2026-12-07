@@ -126,4 +126,71 @@ describe('POST /api/v1/cf-dns/resolve-check', () => {
     expect(body.error.code).toBe('validation_failed');
     expect(body.error.fields?.name).toBeTruthy();
   });
+
+  it('未指定 type 时并发探测 A + AAAA：仅 IPv6（AAAA）或双栈域名均可检出', async () => {
+    const doh = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('v6only.example.com')) {
+        if (url.includes('type=A&') || url.endsWith('type=A')) {
+          return new Response(JSON.stringify({ Status: 0, Answer: [] }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ Status: 0, Answer: [{ type: 28, data: '2408:4005::10' }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('type=A&') || url.endsWith('type=A')) {
+        return new Response(
+          JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '198.51.100.20' }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ Status: 0, Answer: [{ type: 28, data: '2408:4005::20' }] }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', doh);
+
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+
+    const v6Res = await ctx.app.request(
+      '/api/v1/cf-dns/resolve-check',
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({ name: 'v6only.example.com' }),
+      },
+      ctx.env,
+    );
+    expect(v6Res.status).toBe(200);
+    const v6Body = (await v6Res.json()) as {
+      type: string;
+      resolved: boolean;
+      answers: string[];
+    };
+    expect(v6Body.type).toBe('AAAA');
+    expect(v6Body.resolved).toBe(true);
+    expect(v6Body.answers).toEqual(['2408:4005::10']);
+
+    const dualRes = await ctx.app.request(
+      '/api/v1/cf-dns/resolve-check',
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({ name: 'dual.example.com' }),
+      },
+      ctx.env,
+    );
+    expect(dualRes.status).toBe(200);
+    const dualBody = (await dualRes.json()) as {
+      type: string;
+      resolved: boolean;
+      answers: string[];
+    };
+    expect(dualBody.type).toBe('A');
+    expect(dualBody.resolved).toBe(true);
+    expect(dualBody.answers).toEqual(['198.51.100.20', '2408:4005::20']);
+  });
 });

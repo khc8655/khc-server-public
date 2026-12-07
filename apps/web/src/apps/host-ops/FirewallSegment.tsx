@@ -12,6 +12,7 @@ import {
   type HostOpsError,
   type HostOpsFirewallAppPort,
   type HostOpsFirewallMode,
+  type HostOpsFirewallProtectedPorts,
   type HostOpsFirewallRule,
   type HostOpsFirewallShow,
   type HostOpsTaskProgress,
@@ -105,6 +106,11 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
   const [appPorts, setAppPorts] = useState<HostOpsFirewallAppPort[]>([]);
   const [wgInterfaces, setWgInterfaces] = useState<string[]>([]);
   const [wgSubnets, setWgSubnets] = useState<string[]>([]);
+  const [protectedPorts, setProtectedPorts] = useState<HostOpsFirewallProtectedPorts>({
+    sshPorts: [],
+    wgPorts: [],
+    fixedPorts: [],
+  });
   const [version, setVersion] = useState<HostOpsVersion | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadedAt, setLoadedAt] = useState(0);
@@ -166,6 +172,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     setAppPorts(data.appPorts);
     setWgInterfaces(data.wgInterfaces);
     setWgSubnets(data.wgSubnets);
+    setProtectedPorts(data.protected ?? { sshPorts: [], wgPorts: [], fixedPorts: [] });
     setLoadedAt(Date.now());
     if (!preserveLocal) {
       setRules(data.rules);
@@ -600,6 +607,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     rules, draft, version, loading, loadedAt, installingNft, error, phase, countdown,
     rollbackReason,
     mode, serverMode, closePublicSsh, serverClosePublicSsh, appPorts, wgInterfaces, wgSubnets,
+    protectedPorts,
     applying, confirming, taskProgress, validationError, draftError, fieldErrors,
     readOnly, unsupported, canEdit, awaiting, dirtyDraft, pendingApply, changedCount, summary,
     errorRetry,
@@ -657,6 +665,17 @@ function FirewallApplySummary({
     );
   }
   const toAllowlist = summary.modeTo === 'allowlist' && summary.modeFrom !== 'allowlist';
+  if (
+    fw.protectedPorts.sshPorts.length > 0 &&
+    (toAllowlist || summary.closeSshTo !== summary.closeSshFrom)
+  ) {
+    const sshText = fw.protectedPorts.sshPorts.join('、');
+    lines.push(
+      fw.mode === 'allowlist' && fw.closePublicSsh
+        ? fmt(zh.hostOps.firewallRules.protectedSshSummaryClose, { ports: sshText })
+        : fmt(zh.hostOps.firewallRules.protectedSshSummary, { ports: sshText }),
+    );
+  }
   const blocked =
     toAllowlist && listening
       ? blockedListeningPorts({
@@ -665,6 +684,7 @@ function FirewallApplySummary({
           rules: fw.rules,
           closePublicSsh: fw.closePublicSsh,
           keepPorts,
+          sshPorts: fw.protectedPorts.sshPorts,
         })
       : [];
   return (
@@ -727,6 +747,7 @@ export function FirewallSegment({
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [closeSshConfirmOpen, setCloseSshConfirmOpen] = useState(false);
+  const [quickAllowlistRevert, setQuickAllowlistRevert] = useState(false);
   const [vncConfirmed, setVncConfirmed] = useState(false);
 
   const reason = fw.version?.nftUnavailableReason;
@@ -912,6 +933,43 @@ export function FirewallSegment({
                 ? zh.hostOps.firewallRules.modeAllowlistHint
                 : zh.hostOps.firewallRules.modeOpenHint}
             </span>
+            {fw.protectedPorts.sshPorts.length > 0 ? (
+              <Row gap={2} wrap align="center">
+                <span className="ui-field-label">{zh.hostOps.firewallRules.protectedSshLabel}</span>
+                {fw.protectedPorts.sshPorts.map((port) => (
+                  <Badge key={port} tone="info" label={`TCP/${port}`} />
+                ))}
+              </Row>
+            ) : null}
+            {fw.mode === 'open' && fw.serverMode === 'open' ? (
+              <Row gap={3} wrap align="center" justify="between">
+                <span className="ui-field-help">
+                  {zh.hostOps.firewallRules.quickAllowlistHint}
+                </span>
+                <Button
+                  label={zh.hostOps.firewallRules.quickAllowlistLabel}
+                  icon="shield"
+                  variant="primary"
+                  size="sm"
+                  loading={fw.applying}
+                  disabled={disabled || !fw.canEdit || fw.applying}
+                  disabledReason={
+                    disabled
+                      ? zh.channels.controlFailed
+                      : fw.readOnly
+                        ? zh.hostOps.noPriv
+                        : fw.awaiting
+                          ? zh.hostOps.firewallRules.waitConfirmFirst
+                          : zh.hostOps.firewallRules.unsupported
+                  }
+                  onClick={() => {
+                    setQuickAllowlistRevert(true);
+                    fw.changeMode('allowlist');
+                    setApplyConfirmOpen(true);
+                  }}
+                />
+              </Row>
+            ) : null}
             {fw.mode === 'allowlist' ? (
               <Stack gap={2}>
                 <Row gap={2} wrap>
@@ -928,6 +986,9 @@ export function FirewallSegment({
                     <span className="ui-field-help">{zh.hostOps.firewallRules.appPortsEmpty}</span>
                   )}
                 </Row>
+                <span className="ui-field-help">
+                  {zh.hostOps.firewallRules.allowlistAutoSyncHint}
+                </span>
                 <Checkbox
                   checked={fw.closePublicSsh}
                   disabled={disabled || !fw.canEdit}
@@ -1060,8 +1121,15 @@ export function FirewallSegment({
         title={fmt(zh.hostOps.firewallRules.applyConfirmTitle, { name: hubName })}
         body={zh.hostOps.firewallRules.applyConfirmBody}
         confirmLabel={zh.hostOps.firewallRules.applyConfirmLabel}
-        onCancel={() => setApplyConfirmOpen(false)}
+        onCancel={() => {
+          setApplyConfirmOpen(false);
+          if (quickAllowlistRevert) {
+            fw.changeMode('open');
+            setQuickAllowlistRevert(false);
+          }
+        }}
         onConfirm={async () => {
+          setQuickAllowlistRevert(false);
           setApplyConfirmOpen(false);
           await fw.apply();
         }}

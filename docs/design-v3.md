@@ -1,6 +1,6 @@
 # khc-server v3：冻结核心 + 应用适配器 + 无损密钥轮换
 
-> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-07 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
 > 范围：架构与冻结契约（核心/适配器/连接/数据模型）
 > **取代**：`design-v1.md`（现 `docs/archive/2026-11/design-v1.md`）的连接层、插件包、transports 抽象；`design-v2-simple.md`（现 `docs/archive/2026-11/design-v2-simple.md`）的接口清单。v2 的原则（按需连接、无心跳、失败要快）继续有效。
 > **定位**：面板**不是监控面板**，是"替我安装 / 卸载 / 配置常用软件"的遥控器 + 配置仓库。一个月大约打开 10 次。
@@ -102,7 +102,7 @@
 
 | 路由 | 说明 | 文件 |
 |---|---|---|
-| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次经 `waitUntil` 后台异步回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
+| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`publicIpv6`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次经 `waitUntil` 后台异步回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
 | `GET /nodes/:id/mode` | 节点模式（wg/caddy/unknown，见 `docs/dual-mode.md`） | `mode.ts` |
 | `GET /nodes/:id/audit` | 节点操作审计查询 | `nodes.ts` |
 | `GET /diagnostics/hints`，`GET /nodes/:id/diagnostics` | 诊断（7 核心码，见 `docs/diagnostics.md`） | `diagnostics.ts` |
@@ -147,11 +147,11 @@
 
 **返回结构（冻结）**
 
-- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem, publicIp? }, adapters: [{ name, version, appliedRev, status }], ports: [{ proto, port, app }] }`
+- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem, publicIp?, publicIpv6? }, adapters: [{ name, version, appliedRev, status }], ports: [{ proto, port, app }] }`
 - `tasks`（可选，ADR-0018）→ `{ items: [{ id, app, action, state, progress, createdAt, updatedAt, logs[], errorCode?, errorMessage? }], total, truncated }`：进行中优先、最多 5 条、日志末 4 行（每行 ≤160 字符）、整段 ≤6 KiB、已脱敏；旧 Agent 不返回该字段
 - `GET /adapters` → `[{ name, version, api, schema, actions, requires_root }]`
 - 任务状态机：`pending → running → done | error | canceled`；任务状态落盘（`<data>/tasks/<id>.json`，0600），Agent 重启后 `/tasks/:id` 仍可查历史任务，未完成任务一律改写为 `error(agent_restarted)`；记录按数量上限与保留期（7 天）清理
-- 端口登记：Agent 本地 `ports.json`（`{proto,port} → app`），冲突返回 `409 busy` 并说明占用者
+- 端口登记：Agent 本地 `ports.json`（`{proto,port} → app`），冲突返回 `409 busy` 并说明占用者；端口变更后在白名单且已确认状态下自动触发 `host-ops` 联动放行（`__fw_sync_apps`）
 - 并发写锁：同一节点同一时间只允许一个写动作；冲突返回 `409 busy`
 - 幂等键：写动作必须带 `Idempotency-Key`，Agent 保留 10 分钟内的结果，重复请求直接回放
 - **rev epoch（纪元，D-2/R-2）**：节点记录带 `rev_epoch`（创建时生成；节点重建/恢复 =
@@ -219,6 +219,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0017_node_location.sql` | `nodes` 加可空 `location`（主机位置，支持 IP 自动识别回填与手动覆盖） |
 | `0018_ssh_key_private.sql` | `ssh_keys` 加可空 `private_key_enc`（AES-256-GCM 托管私钥，见 ADR-0024） |
 | `0019_bootstrap_tickets.sql` | 新增 `bootstrap_tickets` 与分片表 `bootstrap_ticket_parts`（AES-256-GCM 加密暂存短期 1 行安装/卸载引导脚本，见 ADR-0025） |
+| `0020_node_provider_and_ports.sql` | `nodes` 加可空 `provider`（云厂商/提供商）与 `open_ports_json`（已开放端口池声明） |
 
 **rev 语义（冻结）**：`PUT` 配置时 Worker 将 `rev = max+1`；`apply` 必须带 `expectRev`，Agent 成功返回 `appliedRev`，不匹配返回 `409 conflict`；`rollback` = 用旧 config 生成**新 rev** 再 apply，不直接改 `applied_rev`。节点重建/恢复后 rev 从低重新计数时，由 `rev_epoch` 纪元判定旧纪元并自动重置 Agent 的 `appliedRev` 基线（§2.2），`409 conflict` 不再永久卡死恢复流程。
 

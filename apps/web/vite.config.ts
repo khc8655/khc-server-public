@@ -15,5 +15,23 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (!normalized.includes('/node_modules/')) return undefined;
+          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) {
+            return 'vendor-react';
+          }
+          if (/\/node_modules\/@tanstack\//.test(normalized)) {
+            return 'vendor-tanstack';
+          }
+          if (/\/node_modules\/zod\//.test(normalized)) {
+            return 'vendor-zod';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

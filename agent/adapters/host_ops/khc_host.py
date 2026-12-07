@@ -69,7 +69,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.11.0"
+SCRIPT_VERSION = "1.12.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -229,7 +229,7 @@ PEER_SAFE_WRITE_VERBS = frozenset(
 )
 PEER_ALLOWED_VERBS = (frozenset(PUBLIC_VERBS) - frozenset(WRITE_VERBS)) | PEER_SAFE_WRITE_VERBS
 # 所有动词统一经控制面（Worker HMAC -> Agent）转发，不再维护浏览器直连通道分类（ADR-0021）。
-INTERNAL_VERBS = ("__fw_rollback",)
+INTERNAL_VERBS = ("__fw_rollback", "__fw_sync_apps")
 
 ERROR_CODES = (
     "E_NOT_ONBOARDED",
@@ -1825,12 +1825,34 @@ def _pid_socket_ports(pid: int, by_inode: Mapping[str, int]) -> list[int]:
     return ports
 
 
+def _established_server_ports_by_inode(listen_ports: set[int]) -> dict[str, int]:
+    """从 /proc/net/tcp{,6} 取匹配服务端监听端口的 ESTABLISHED socket（兼容 systemd ssh.socket 子进程）。"""
+
+    if not listen_ports:
+        return {}
+    result: dict[str, int] = {}
+    for name in ("tcp", "tcp6"):
+        for line in _read_text(os.path.join(PROC_ROOT, "net", name), 1024 * 1024).splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "01":  # 01 = ESTABLISHED
+                continue
+            try:
+                port = int(parts[1].split(":")[1], 16)
+            except (ValueError, IndexError):
+                continue
+            if port in listen_ports and 1 <= port <= 65535:
+                result[parts[9]] = port
+    return result
+
+
 def _actual_ssh_ports() -> list[int]:
-    """SSH 实际监听端口：sshd 进程持有的 LISTEN socket（设计 §5.2）。"""
+    """SSH 实际服务端口：sshd 持有的 LISTEN socket 及命中监听表的 ESTABLISHED 连接端口。"""
 
     by_inode = _listening_ports_by_inode()
     if not by_inode:
         return []
+    combined = dict(by_inode)
+    combined.update(_established_server_ports_by_inode(set(by_inode.values())))
     ports: set[int] = set()
     try:
         entries = os.listdir(PROC_ROOT)
@@ -1842,27 +1864,135 @@ def _actual_ssh_ports() -> list[int]:
         comm = _read_text(os.path.join(PROC_ROOT, entry, "comm"), 256).strip()
         if not comm.startswith("sshd"):
             continue
-        ports.update(_pid_socket_ports(int(entry), by_inode))
+        ports.update(_pid_socket_ports(int(entry), combined))
+    return sorted(ports)
+
+
+def _systemd_socket_dirs() -> list[str]:
+    if ETC_ROOT == "/etc" and SYSTEMD_UNIT_DIR == "/etc/systemd/system":
+        candidates = ["/lib/systemd/system", "/usr/lib/systemd/system", "/etc/systemd/system"]
+    else:
+        candidates = [os.path.join(ETC_ROOT, "systemd", "system"), SYSTEMD_UNIT_DIR]
+    out: list[str] = []
+    for d in candidates:
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
+def _extract_systemd_listen_port(raw: str) -> Optional[int]:
+    value = raw.strip()
+    if not value or value.startswith(("/", "@")):
+        return None
+    port_text = value.rsplit(":", 1)[1].strip() if ":" in value else value
+    if not port_text.isdigit():
+        return None
+    port = int(port_text)
+    return port if 1 <= port <= 65535 else None
+
+
+def _parse_socket_unit_ports(text: str, current_ports: list[int]) -> list[int]:
+    in_socket = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_socket = line[1:-1].strip().lower() == "socket"
+            continue
+        if not in_socket:
+            continue
+        key, sep, val = line.partition("=")
+        if not sep or key.strip().lower() != "listenstream":
+            continue
+        if not val.strip():
+            current_ports.clear()
+            continue
+        port = _extract_systemd_listen_port(val)
+        if port is not None and port not in current_ports:
+            current_ports.append(port)
+    return current_ports
+
+
+def _systemd_ssh_socket_ports() -> list[int]:
+    """读取已启用或存在覆写的 systemd ssh.socket / sshd.socket 监听端口（Ubuntu 22.04+/24.04）。"""
+
+    dirs = _systemd_socket_dirs()
+    override_dirs = []
+    for d in (os.path.join(ETC_ROOT, "systemd", "system"), SYSTEMD_UNIT_DIR):
+        if d and d not in override_dirs:
+            override_dirs.append(d)
+
+    ports: set[int] = set()
+    for unit_name in ("ssh.socket", "sshd.socket"):
+        # 若单位在 /etc 被 symlink 指向 /dev/null 屏蔽，则跳过
+        masked = False
+        has_override_or_want = False
+        for d in override_dirs:
+            unit_path = os.path.join(d, unit_name)
+            dropin_dir = os.path.join(d, f"{unit_name}.d")
+            want_path = os.path.join(d, "sockets.target.wants", unit_name)
+            if os.path.islink(unit_path) and os.path.realpath(unit_path) == "/dev/null":
+                masked = True
+                break
+            if os.path.isfile(unit_path):
+                has_override_or_want = True
+            if os.path.isdir(dropin_dir) and glob.glob(os.path.join(dropin_dir, "*.conf")):
+                has_override_or_want = True
+            if os.path.lexists(want_path):
+                has_override_or_want = True
+        if masked or not has_override_or_want:
+            continue
+
+        base_path: Optional[str] = None
+        for d in dirs:
+            candidate = os.path.join(d, unit_name)
+            if os.path.isfile(candidate):
+                base_path = candidate
+        unit_ports: list[int] = []
+        if base_path:
+            _parse_socket_unit_ports(_read_text(base_path, 256 * 1024), unit_ports)
+
+        dropin_by_name: dict[str, str] = {}
+        for d in dirs:
+            ddir = os.path.join(d, f"{unit_name}.d")
+            if not os.path.isdir(ddir):
+                continue
+            for conf in sorted(glob.glob(os.path.join(ddir, "*.conf"))):
+                dropin_by_name[os.path.basename(conf)] = conf
+        for fname in sorted(dropin_by_name):
+            _parse_socket_unit_ports(_read_text(dropin_by_name[fname], 256 * 1024), unit_ports)
+        ports.update(unit_ports)
     return sorted(ports)
 
 
 def _ssh_ports() -> list[int]:
-    ports: set[int] = set(_actual_ssh_ports())
-    ports.add(DEFAULT_SSH_PORT)
-    config = _read_text(_sshd_config_file(), 1024 * 1024)
-    for line in config.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            continue
-        parts = stripped.split()
-        if len(parts) >= 2 and parts[0].lower() == "port":
+    configured: set[int] = set()
+    main_path = _sshd_config_file()
+    base_dir = os.path.dirname(main_path)
+    seen: set[str] = set()
+    for key, val, _src in _sshd_iter_directives(main_path, seen, base_dir):
+        if key == "port":
             try:
-                port = int(parts[1])
-            except ValueError:
+                port = int(val.split()[0])
+            except (ValueError, IndexError):
                 continue
             if 1 <= port <= 65535:
-                ports.add(port)
-    return sorted(ports)
+                configured.add(port)
+    dropin_dir = _sshd_dropin_dir()
+    if os.path.isdir(dropin_dir):
+        for conf_path in sorted(glob.glob(os.path.join(dropin_dir, "*.conf"))):
+            for key, val, _src in _sshd_iter_directives(conf_path, seen, base_dir):
+                if key == "port":
+                    try:
+                        port = int(val.split()[0])
+                    except (ValueError, IndexError):
+                        continue
+                    if 1 <= port <= 65535:
+                        configured.add(port)
+    configured.update(_systemd_ssh_socket_ports())
+    detected = set(_actual_ssh_ports()) | configured
+    return sorted(detected) if detected else [DEFAULT_SSH_PORT]
 
 
 def _wg_ports() -> list[int]:
@@ -1985,31 +2115,64 @@ def _wg_ssh_access() -> dict[str, list[str]]:
 
 
 def _managed_app_ports() -> list[dict[str, Any]]:
-    """读取 Agent 端口登记表（<DATA_DIR>/ports.json），返回白名单模式自动放行端口。"""
+    """读取端口登记表（<DATA_DIR>/ports.json）与已装应用清单公网端口，返回白名单自动放行端口。"""
 
+    dedup: dict[tuple[str, int], str] = {}
     path = os.path.join(DATA_DIR, "ports.json")
     payload = _load_json_file(path, default=None)
-    if not isinstance(payload, Mapping):
-        return []
-    raw_ports = payload.get("ports")
-    if isinstance(raw_ports, Mapping):
-        items = raw_ports.values()
-    elif isinstance(raw_ports, list):
-        items = raw_ports
-    else:
-        return []
-    dedup: dict[tuple[str, int], str] = {}
-    for entry in items:
-        if not isinstance(entry, Mapping):
-            continue
-        proto = _as_text(entry.get("proto")).lower()
-        port = entry.get("port")
-        app = _as_text(entry.get("app")) or "app"
-        if proto not in ("tcp", "udp"):
-            continue
-        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            continue
-        dedup.setdefault((proto, int(port)), app)
+    if isinstance(payload, Mapping):
+        raw_ports = payload.get("ports")
+        if isinstance(raw_ports, Mapping):
+            items: Iterable[Any] = raw_ports.values()
+        elif isinstance(raw_ports, list):
+            items = raw_ports
+        else:
+            items = ()
+        for entry in items:
+            if not isinstance(entry, Mapping):
+                continue
+            proto = _as_text(entry.get("proto")).lower()
+            port = entry.get("port")
+            app = _as_text(entry.get("app")) or "app"
+            if proto not in ("tcp", "udp"):
+                continue
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                continue
+            dedup.setdefault((proto, int(port)), app)
+
+    manifests_dir = os.path.join(DATA_DIR, "manifests")
+    if os.path.isdir(manifests_dir):
+        for record_path in sorted(glob.glob(os.path.join(manifests_dir, "*.json"))):
+            rec = _load_json_file(record_path, default=None)
+            if not isinstance(rec, Mapping):
+                continue
+            manifest_app = _as_text(rec.get("manifestId")) or "manifest"
+            raw_eps = rec.get("endpoints")
+            if isinstance(raw_eps, list):
+                for ep in raw_eps:
+                    if not isinstance(ep, Mapping):
+                        continue
+                    bind = _as_text(ep.get("bind")).lower()
+                    publish = _as_text(ep.get("publish")).lower()
+                    if bind != "any" and publish != "direct":
+                        continue
+                    protocol = _as_text(ep.get("protocol")).lower()
+                    proto = "udp" if protocol == "udp" else ("tcp" if protocol in ("tcp", "http") else "")
+                    port = ep.get("port")
+                    if proto and not isinstance(port, bool) and isinstance(port, int) and 1 <= port <= 65535:
+                        dedup.setdefault((proto, int(port)), manifest_app)
+            facts = rec.get("facts")
+            if isinstance(facts, Mapping):
+                pub_raw = _as_text(facts.get("publicPorts"))
+                if pub_raw:
+                    for token in re.split(r"[\s,]+", pub_raw):
+                        m = re.match(r"^(\d{1,5})/(tcp|udp)$", token.strip().lower())
+                        if not m:
+                            continue
+                        port_num = int(m.group(1))
+                        if 1 <= port_num <= 65535:
+                            dedup.setdefault((m.group(2), port_num), manifest_app)
+
     return [
         {"app": app, "proto": proto, "port": port}
         for (proto, port), app in sorted(dedup.items(), key=lambda kv: (kv[0][0], kv[0][1]))
@@ -2742,6 +2905,37 @@ def fw_rollback_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
             {"rev": "none", "mode": "open", "closePublicSsh": False, "rules": [], "pending": None, "rolledBackAt": int(time.time())}
         )
     return ok({"rolledBack": True, "token": token, "restored": restored, "rev": "rolled-back"})
+
+
+def fw_sync_apps_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    """白名单（allowlist）生效中自动重渲染并同步最新受管应用端口到 nftables。"""
+
+    _require_nft()
+    state = _fw_state()
+    if state.get("mode") != "allowlist" or state.get("pending") is not None:
+        return ok({"synced": False, "reason": "not_active_allowlist"})
+    rules = normalize_rules(state.get("rules", []))
+    close_public_ssh = bool(state.get("closePublicSsh", False))
+    ruleset = build_ruleset(rules, mode="allowlist", close_public_ssh=close_public_ssh)
+    if ruleset == state.get("ruleset") and _table_present():
+        return ok({"synced": False, "reason": "unchanged"})
+    rc, stderr = _apply_ruleset_check(ruleset)
+    if rc != 0:
+        raise HostError("E_INVALID", f"nft 语法检查失败: {stderr[:300]}")
+    ok_apply, apply_err = _apply_ruleset(ruleset)
+    if not ok_apply:
+        raise HostError("E_INVALID", f"同步应用防火墙规则失败: {apply_err[:300]}")
+    issues = _fw_readback_issues(ruleset)
+    if issues:
+        raise HostError("E_FW_VERIFY", "防火墙规则同步回读校验失败：" + "；".join(issues[:5]))
+    _ensure_state_dir()
+    _atomic_write(_fw_nft_path(), ruleset, mode=0o644)
+    if not os.path.isfile(_fw_unit_path()):
+        _persist_firewall(ruleset)
+    updated = dict(state)
+    updated["ruleset"] = ruleset
+    _write_fw_state(updated)
+    return ok({"synced": True, "appPorts": _managed_app_ports()})
 
 
 # ---------------------------------------------------------------------------
@@ -5054,6 +5248,7 @@ _VERB_HANDLERS = {
     "tune.apt-clean": tune_apt_clean_verb,
     "self.upgrade": self_upgrade_verb,
     "__fw_rollback": fw_rollback_verb,
+    "__fw_sync_apps": fw_sync_apps_verb,
 }
 
 
@@ -5064,7 +5259,7 @@ def run_verb(verb: str, params: Optional[Mapping[str, Any]] = None, args: Option
     handler = _VERB_HANDLERS.get(clean)
     if handler is None:
         return fail("E_UNKNOWN_VERB", f"未知动词: {clean or '(空)'}")
-    if clean in WRITE_VERBS and not is_root():
+    if (clean in WRITE_VERBS or clean == "__fw_sync_apps") and not is_root():
         return fail("E_NO_PRIV", "写操作需要 root（Peer 上通过 sudo 执行 khc-host）")
     try:
         payload = params if isinstance(params, Mapping) else {}

@@ -10,12 +10,14 @@ from unittest import mock
 
 from khc import Adapter, File
 from khc.state import (
+    _has_global_ipv6,
     agent_info,
     build_snapshot,
     build_state,
     host_info,
     is_routable_public_ip,
     probe_public_ip,
+    probe_public_ips,
     tasks_summary,
 )
 
@@ -285,6 +287,45 @@ class StateTests(unittest.TestCase):
         second = build_state(kernel)
         self.assertEqual(second["host"].get("publicIp"), "198.51.100.42")
         self.assertEqual(probe_public_ip(kernel), "198.51.100.42")
+
+    def test_dual_stack_ipv6_probing_and_proc_inet6_gate(self) -> None:
+        # 1) _has_global_ipv6：仅 loopback / link-local 时返回 False；存在公网 IPv6 时返回 True
+        net_dir = os.path.join(self.paths.root, "proc_v6", "net")
+        os.makedirs(net_dir, exist_ok=True)
+        inet6 = os.path.join(net_dir, "if_inet6")
+        with open(inet6, "w", encoding="ascii") as handle:
+            handle.write("00000000000000000000000000000001 01 80 10 80       lo\n")
+            handle.write("fe800000000000000000000000000001 02 40 20 80     eth0\n")
+        self.assertFalse(_has_global_ipv6(os.path.join(self.paths.root, "proc_v6")))
+
+        with open(inet6, "a", encoding="ascii") as handle:
+            handle.write("24084005000000000000000000000088 02 40 00 80     eth0\n")
+        self.assertTrue(_has_global_ipv6(os.path.join(self.paths.root, "proc_v6")))
+
+        # 2) 双栈节点：simultaneous publicIp (v4) + publicIpv6 (v6)
+        dual_kernel = make_kernel(
+            self.paths,
+            [ModeAdapter()],
+            runner=self.runner,
+            public_ip_fetcher=lambda: "198.51.100.10",
+        )
+        dual_kernel.public_ipv6_fetcher = lambda: "2408:4005::10"  # type: ignore[attr-defined]
+        dual_state = build_state(dual_kernel)
+        self.assertEqual(dual_state["host"].get("publicIp"), "198.51.100.10")
+        self.assertEqual(dual_state["host"].get("publicIpv6"), "2408:4005::10")
+        self.assertEqual(probe_public_ips(dual_kernel), ("198.51.100.10", "2408:4005::10"))
+
+        # 3) 纯 IPv6 节点（v4 无返回）：publicIp 与 publicIpv6 同为 IPv6
+        v6_kernel = make_kernel(
+            self.paths,
+            [ModeAdapter()],
+            runner=self.runner,
+            public_ip_fetcher=lambda: None,
+        )
+        v6_kernel.public_ipv6_fetcher = lambda: "2408:4005::88"  # type: ignore[attr-defined]
+        v6_state = build_state(v6_kernel)
+        self.assertEqual(v6_state["host"].get("publicIp"), "2408:4005::88")
+        self.assertEqual(v6_state["host"].get("publicIpv6"), "2408:4005::88")
 
 
 if __name__ == "__main__":

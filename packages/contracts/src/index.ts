@@ -176,6 +176,38 @@ export const calendarDateSchema = z
   .regex(CALENDAR_DATE_RE, '日期格式应为 YYYY-MM-DD')
   .refine(isValidCalendarDate, '无效的公历日期');
 
+export const nodeLocationSchema = z.string().trim().min(1).max(64);
+export const nodeProviderSchema = z.string().trim().min(1).max(64);
+export const nodeOpenPortProtoSchema = z.enum(['tcp', 'udp', 'both']);
+export type NodeOpenPortProto = z.infer<typeof nodeOpenPortProtoSchema>;
+
+const OPEN_PORT_SPEC_RE = /^\d{1,5}(?:-\d{1,5})?$/;
+export const nodeOpenPortSpecSchema = z
+  .string()
+  .trim()
+  .regex(OPEN_PORT_SPEC_RE, '端口格式应为单端口或区间（如 443 或 20000-20010）')
+  .refine((val) => {
+    const [startRaw, endRaw] = val.split('-');
+    const start = Number(startRaw);
+    const end = endRaw === undefined ? start : Number(endRaw);
+    return (
+      Number.isInteger(start) &&
+      Number.isInteger(end) &&
+      start >= 1 &&
+      start <= 65535 &&
+      end >= start &&
+      end <= 65535
+    );
+  }, '端口范围须在 1-65535 之间且起始不大于结束');
+
+export const nodeOpenPortItemSchema = z.object({
+  port: nodeOpenPortSpecSchema,
+  proto: nodeOpenPortProtoSchema.default('both'),
+  note: z.string().trim().max(64).default(''),
+});
+export type NodeOpenPortItem = z.infer<typeof nodeOpenPortItemSchema>;
+export const nodeOpenPortsSchema = z.array(nodeOpenPortItemSchema).max(64);
+
 export const nodeSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -197,6 +229,10 @@ export const nodeSchema = z.object({
   expiresAt: calendarDateSchema.nullable().optional(),
   /** 节点主机位置（可选，支持 IP 自动识别与手动覆盖；最长 64 字符） */
   location: z.string().max(64).nullable().optional(),
+  /** 节点云厂商/提供商（可选，如 阿里云 / AWS / GCP；最长 64 字符） */
+  provider: z.string().max(64).nullable().optional(),
+  /** 节点已开放端口池声明（可选，供应用发布与端口转发快速选填） */
+  openPorts: nodeOpenPortsSchema.optional(),
   /** 节点绑定的全局证书库 ID（accessMode=domain 时可选；首次安装直拉与续期自动同步） */
   tlsCertId: z.string().nullable().optional(),
   lastSeenAt: z.number().int().nonnegative().nullable(),
@@ -206,8 +242,6 @@ export const nodeSchema = z.object({
   summary: nodeAppSummarySchema.optional(),
 });
 export type Node = z.infer<typeof nodeSchema>;
-
-export const nodeLocationSchema = z.string().trim().min(1).max(64);
 
 /** Agent 入口地址：允许域名或裸 IP（IP 由 Worker 走 TCP socket，域名走 fetch），不允许凭据/路径/查询串 */
 const endpointUrlSchema = z
@@ -247,6 +281,10 @@ export const createNodeRequestSchema = z.object({
   expiresAt: calendarDateSchema.nullable().optional(),
   /** 节点主机位置（可选；支持 IP 自动识别或手动填入） */
   location: nodeLocationSchema.nullable().optional(),
+  /** 节点云厂商/提供商（可选） */
+  provider: nodeProviderSchema.nullable().optional(),
+  /** 节点已开放端口池声明（可选） */
+  openPorts: nodeOpenPortsSchema.optional(),
   /** 绑定全局证书库记录（仅 accessMode=domain 时有效） */
   tlsCertId: z.string().trim().min(1).max(64).nullish(),
 });
@@ -277,6 +315,10 @@ export const updateNodeRequestSchema = z.object({
   expiresAt: calendarDateSchema.nullable().optional(),
   /** 节点主机位置（传 null 表示清除） */
   location: nodeLocationSchema.nullable().optional(),
+  /** 节点云厂商/提供商（传 null 表示清除） */
+  provider: nodeProviderSchema.nullable().optional(),
+  /** 节点已开放端口池声明（全量替换；传空数组表示清空） */
+  openPorts: nodeOpenPortsSchema.optional(),
   /** 绑定/更换/解绑全局证书库记录（仅 accessMode=domain 时有效；传 null 表示解绑） */
   tlsCertId: z.string().trim().min(1).max(64).nullish(),
 });
@@ -686,6 +728,7 @@ export const agentHostSchema = z
     disk: z.record(z.string(), z.unknown()).optional(),
     mem: z.record(z.string(), z.unknown()).optional(),
     publicIp: z.string().max(64).optional(),
+    publicIpv6: z.string().max(64).optional(),
   })
   .passthrough();
 export type AgentHost = z.infer<typeof agentHostSchema>;
@@ -954,6 +997,7 @@ export type OverviewInstalledService = z.infer<typeof overviewInstalledServiceSc
 export const nodeGeoIpResponseSchema = z.object({
   ip: z.string().min(1),
   location: z.string().max(64).nullable(),
+  provider: z.string().max(64).nullable().optional(),
 });
 export type NodeGeoIpResponse = z.infer<typeof nodeGeoIpResponseSchema>;
 
@@ -966,6 +1010,7 @@ export const nodeOverviewDataSchema = z.object({
   expiresAt: calendarDateSchema.nullable().optional(),
   expiresDaysLeft: z.number().int().nullable().optional(),
   publicIp: z.string().nullable().optional(),
+  publicIpv6: z.string().nullable().optional(),
   host: overviewHostInfoSchema.nullable(),
   managedServices: z.array(overviewManagedServiceSchema),
   installedServices: z.array(overviewInstalledServiceSchema).optional(),

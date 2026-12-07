@@ -61,7 +61,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -1670,6 +1670,52 @@ class HostOps(Adapter):
         if rc == 255:
             return "E_SSH_DENIED"
         return "E_BAD_REQUEST"
+
+    def on_ports_changed(self, ctx: Ctx) -> Optional[dict[str, Any]]:
+        """通用端口变更钩子：若本机处于已确认的白名单（allowlist）模式，自动同步应用放行端口。"""
+
+        state_file = os.path.join(self.self_state_dir(ctx), "fw.state.json")
+        raw = read_text(state_file)
+        if not raw:
+            return None
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(state, Mapping):
+            return None
+        if state.get("mode") != "allowlist" or state.get("pending") is not None:
+            return None
+        try:
+            self._ensure_local_script(ctx)
+        except Exception as exc:  # noqa: BLE001 - 防火墙自动同步失败不能阻断主流程
+            return {
+                "degraded": True,
+                "messages": [f"主机防火墙白名单自动同步跳过：{exc}"],
+            }
+        result = ctx.run(
+            [sys.executable, self.script_path(ctx), "__fw_sync_apps"],
+            input="{}",
+            timeout=15.0,
+            check=False,
+            env={
+                "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),
+                "KHC_DATA_DIR": ctx.data,
+            },
+        )
+        stdout = str(getattr(result, "stdout", "") or "").strip()
+        try:
+            envelope = json.loads(stdout) if stdout else None
+        except ValueError:
+            envelope = None
+        if getattr(result, "rc", 1) != 0 or not isinstance(envelope, Mapping) or envelope.get("ok") is not True:
+            err = envelope.get("error") if isinstance(envelope, Mapping) else None
+            msg = _text(err.get("message")) if isinstance(err, Mapping) else tail(getattr(result, "stderr", "") or stdout, 200)
+            return {
+                "degraded": True,
+                "messages": [f"主机防火墙白名单自动同步应用端口失败（{msg or '请前往主机防火墙核对'}）"],
+            }
+        return {"synced": bool((envelope.get("data") or {}).get("synced"))}
 
 
 def _strip_future(text: str) -> str:

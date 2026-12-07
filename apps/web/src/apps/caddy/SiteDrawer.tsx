@@ -2,12 +2,14 @@
  * 站点抽屉（B4 抽取）：站点页与「对外服务」页共用同一表单与交互范式。
  * 只做展示与本地校验提示；保存/应用/删除由页面控制器注入。
  */
-import { useEffect, useState, type ReactNode } from 'react';
-import type { Node } from '@khc/contracts';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import type { Node, NodeStateResponse } from '@khc/contracts';
 import { DEFAULT_REDIRECT_CODE, parseList, type CaddySite } from '../../data/sites';
 import { pickPreferredCertId } from '../../data/certs';
+import { hubStateQueryOptions } from '../../data/queries';
 import { paths } from '../../registry/routes';
-import { AdvancedSection } from '../../patterns';
+import { AdvancedSection, OpenPortPicker } from '../../patterns';
 import {
   Banner,
   Button,
@@ -280,6 +282,18 @@ export function SiteDrawer({
     ),
   ];
   const nodeAgentPort = parseEndpointPort(node?.endpoint);
+  const queryClient = useContext(QueryClientContext) ?? null;
+  const cachedState = hubId
+    ? queryClient?.getQueryData<NodeStateResponse>(hubStateQueryOptions(hubId).queryKey)?.state
+    : undefined;
+  const usedTcpPorts: number[] = [];
+  if (nodeAgentPort !== null) usedTcpPorts.push(nodeAgentPort);
+  if (upstreamPort !== null && isLocalUpstreamHost(upstreamHost)) usedTcpPorts.push(upstreamPort);
+  for (const entry of cachedState?.ports ?? []) {
+    if (entry.app !== 'caddy' && entry.proto.toLowerCase().startsWith('tcp')) {
+      usedTcpPorts.push(entry.port);
+    }
+  }
   const recommendedPort = pickRecommendedListenPort({
     agentPort: nodeAgentPort,
     localPort: isLocalUpstreamHost(upstreamHost) ? upstreamPort : null,
@@ -479,6 +493,16 @@ export function SiteDrawer({
               onChange={(value) => onChange({ listenPort: value })}
             />
           </Field>
+          {node?.openPorts && node.openPorts.length > 0 ? (
+            <OpenPortPicker
+              hubId={hubId}
+              openPorts={node.openPorts}
+              proto="tcp"
+              usedPorts={usedTcpPorts}
+              currentPort={form.listenPort}
+              onSelect={(port) => onChange({ listenPort: port })}
+            />
+          ) : null}
           {portFieldError ? (
             <Row gap={2}>
               <Button

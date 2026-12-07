@@ -80,9 +80,27 @@ export interface NodeAccessDraft {
   dnsSubdomain: string;
   /** 节点主机位置（可选，最长 64 字符） */
   location: string;
+  /** 节点云厂商/提供商（可选，最长 64 字符） */
+  provider: string;
   /** 节点固定到期日期 YYYY-MM-DD（可选） */
   expiresAt: string;
 }
+
+export const NODE_PROVIDER_PRESETS = [
+  '阿里云',
+  '腾讯云',
+  'AWS',
+  'GCP',
+  'Oracle',
+  'Azure',
+  '华为云',
+  'DMIT',
+  '搬瓦工',
+  'Hetzner',
+  'DigitalOcean',
+  'Vultr',
+  'Linode',
+] as const;
 
 const DOMAIN_RE = /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
@@ -118,27 +136,52 @@ function portValid(value: string): boolean {
 }
 
 /** 去掉协议/路径/端口，只留主机；用于 IP 直连输入与校验。 */
-export function cleanHost(input: string): string {
-  const text = input.trim();
-  if (!text) return '';
+function isValidIpv4(host: string): boolean {
+  if (!IPV4_RE.test(host)) return false;
+  return host.split('.').every((part) => Number(part) <= 255);
+}
+
+function isValidIpv6(host: string): boolean {
+  if (!host.includes(':') || host.includes(':::')) return false;
+  if (host.startsWith('[') || host.endsWith(']')) return false;
   try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
-    return url.hostname.toLowerCase();
+    const parsed = new URL(`http://[${host}]`);
+    return parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']');
   } catch {
-    return text
-      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
-      .split('/')[0]!
-      .split(':')[0]!
-      .toLowerCase();
+    return false;
   }
 }
 
-function hostValid(host: string): boolean {
+export function cleanHost(input: string): string {
+  const text = input.trim();
+  if (!text) return '';
+  const noScheme = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const authority = noScheme.split(/[/?#]/)[0] ?? '';
+  // 裸 IPv6（不含方括号且至少有两个冒号）：禁止按单冒号切分，否则会把 2408:4005::1 截成 2408。
+  if (!authority.startsWith('[') && authority.indexOf(':') !== authority.lastIndexOf(':')) {
+    return authority.toLowerCase();
+  }
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${authority}`);
+    const hostname = url.hostname.toLowerCase();
+    return hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1)
+      : hostname;
+  } catch {
+    if (authority.startsWith('[')) {
+      const closeIdx = authority.indexOf(']');
+      if (closeIdx > 1) return authority.slice(1, closeIdx).toLowerCase();
+    }
+    return authority.split(':')[0]!.toLowerCase();
+  }
+}
+
+export function hostValid(host: string): boolean {
   const clean = cleanHost(host);
   if (!clean) return false;
   if (clean === 'localhost') return true;
-  if (IPV4_RE.test(clean)) return true;
-  if (clean.includes(':')) return true;
+  if (isValidIpv4(clean)) return true;
+  if (clean.includes(':')) return isValidIpv6(clean);
   return DOMAIN_RE.test(clean);
 }
 
@@ -191,6 +234,7 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
       dnsZoneId: '',
       dnsSubdomain: '',
       location: '',
+      provider: '',
       expiresAt: '',
     };
   }
@@ -238,12 +282,13 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
     tlsCertId: node.tlsCertId ?? '',
     tunnelId: node.tunnelId ?? '',
     tunnelHostname: '',
-    ipHost: host,
+    ipHost: cleanHost(host),
     ipPort,
     insecureConfirmed: node.allowInsecure || protocol === 'http:',
     dnsZoneId: '',
     dnsSubdomain: '',
     location: node.location ?? '',
+    provider: node.provider ?? '',
     expiresAt: node.expiresAt ?? '',
   };
 }
@@ -255,6 +300,7 @@ export function accessDraftIssue(
 ): string | null {
   if (options?.requireName && !draft.name.trim()) return zh.access.nameRequired;
   if (draft.location.trim().length > 64) return zh.access.locationTooLong;
+  if (draft.provider.trim().length > 64) return zh.access.providerTooLong;
   if (draft.expiresAt.trim() && daysLeftFromDate(draft.expiresAt) === null) {
     return zh.access.expiresAtInvalid;
   }
@@ -304,6 +350,7 @@ export function accessDraftDirty(draft: NodeAccessDraft): boolean {
     draft.dnsZoneId.length > 0 ||
     draft.dnsSubdomain.trim().length > 0 ||
     draft.location.trim().length > 0 ||
+    draft.provider.trim().length > 0 ||
     draft.expiresAt.trim().length > 0
   );
 }
@@ -311,9 +358,11 @@ export function accessDraftDirty(draft: NodeAccessDraft): boolean {
 export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
   const name = draft.name.trim();
   const location = draft.location.trim();
+  const provider = draft.provider.trim();
   const expiresAt = draft.expiresAt.trim();
   const meta = {
     ...(location ? { location } : {}),
+    ...(provider ? { provider } : {}),
     ...(expiresAt ? { expiresAt } : {}),
   };
   if (draft.accessMode === 'domain') {
@@ -347,15 +396,21 @@ export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
 
 export function toPatchPayload(
   draft: NodeAccessDraft,
-  baseline?: Pick<NodeAccessDraft, 'location' | 'expiresAt'>,
+  baseline?: Pick<NodeAccessDraft, 'location' | 'expiresAt'> & { provider?: string },
 ): UpdateNodeRequest {
   const location = draft.location.trim();
+  const provider = draft.provider.trim();
   const expiresAt = draft.expiresAt.trim();
-  const metaPatch: Partial<Pick<UpdateNodeRequest, 'location' | 'expiresAt'>> = {};
+  const metaPatch: Partial<Pick<UpdateNodeRequest, 'location' | 'provider' | 'expiresAt'>> = {};
   if (location) {
     metaPatch.location = location;
   } else if (baseline && baseline.location.trim()) {
     metaPatch.location = null;
+  }
+  if (provider) {
+    metaPatch.provider = provider;
+  } else if (baseline?.provider?.trim()) {
+    metaPatch.provider = null;
   }
   if (expiresAt) {
     metaPatch.expiresAt = expiresAt;
@@ -446,6 +501,13 @@ export function AccessForm({
   } | null>(null);
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoHint, setGeoHint] = useState<string | null>(null);
+  const [customProviderMode, setCustomProviderMode] = useState(() => {
+    const trimmed = draft.provider.trim();
+    return (
+      trimmed.length > 0 &&
+      !(NODE_PROVIDER_PRESETS as readonly string[]).includes(trimmed)
+    );
+  });
 
   const update = (patch: Partial<NodeAccessDraft>) => onChange({ ...draft, ...patch });
 
@@ -512,7 +574,7 @@ export function AccessForm({
 
   const isLiteralIp = (host: string): boolean => {
     const clean = cleanHost(host);
-    return IPV4_RE.test(clean) || (clean.includes(':') && clean !== '::1');
+    return isValidIpv4(clean) || (isValidIpv6(clean) && clean !== '::1');
   };
   const cleanProbedIp = probedIp && isLiteralIp(probedIp) ? cleanHost(probedIp) : null;
 
@@ -529,10 +591,26 @@ export function AccessForm({
     if (!opts.auto) setGeoHint(null);
     try {
       const res = await fetchNodeGeoIp(clean);
-      if (res.location) {
-        if (!opts.auto || !draftRef.current.location.trim()) {
-          onChange({ ...draftRef.current, location: res.location });
+      const nextLocation =
+        res.location && (!opts.auto || !draftRef.current.location.trim())
+          ? res.location
+          : null;
+      const nextProvider =
+        res.provider && !draftRef.current.provider.trim() ? res.provider : null;
+      if (nextLocation || nextProvider) {
+        onChange({
+          ...draftRef.current,
+          ...(nextLocation ? { location: nextLocation } : {}),
+          ...(nextProvider ? { provider: nextProvider } : {}),
+        });
+        if (
+          nextProvider &&
+          (NODE_PROVIDER_PRESETS as readonly string[]).includes(nextProvider)
+        ) {
+          setCustomProviderMode(false);
         }
+      }
+      if (res.location || res.provider) {
         setGeoHint(null);
         return true;
       }
@@ -625,7 +703,11 @@ export function AccessForm({
         answers: res.answers,
         dnsStatus: res.status,
       });
-      if (res.resolved && res.answers[0] && !draftRef.current.location.trim()) {
+      if (
+        res.resolved &&
+        res.answers[0] &&
+        (!draftRef.current.location.trim() || !draftRef.current.provider.trim())
+      ) {
         void lookupAndFillGeo(res.answers[0], { auto: true });
       }
     } catch (error) {
@@ -1089,7 +1171,10 @@ export function AccessForm({
               placeholder={zh.access.ipHostPlaceholder}
               onChange={(value) => update({ ipHost: value })}
               onBlur={() => {
-                if (!draftRef.current.location.trim() && isLiteralIp(draftRef.current.ipHost)) {
+                if (
+                  (!draftRef.current.location.trim() || !draftRef.current.provider.trim()) &&
+                  isLiteralIp(draftRef.current.ipHost)
+                ) {
                   void lookupAndFillGeo(draftRef.current.ipHost, { auto: true });
                 }
               }}
@@ -1208,6 +1293,66 @@ export function AccessForm({
             onClick={() => void handleDetectLocation()}
           />
         </Row>
+      </Field>
+
+      <Field
+        id="access-provider"
+        label={zh.access.providerLabel}
+        help={zh.access.providerHelp}
+        error={draft.provider.trim().length > 64 ? zh.access.providerTooLong : undefined}
+      >
+        <Stack gap={2}>
+          {(() => {
+            const trimmedProvider = draft.provider.trim();
+            const isPreset = (NODE_PROVIDER_PRESETS as readonly string[]).includes(trimmedProvider);
+            const showCustom = customProviderMode || (trimmedProvider.length > 0 && !isPreset);
+            const selectValue = showCustom ? '__custom__' : trimmedProvider;
+            return (
+              <>
+                <Select
+                  id="access-provider"
+                  value={selectValue}
+                  placeholder={zh.access.providerPlaceholder}
+                  options={[
+                    ...NODE_PROVIDER_PRESETS.map((preset) => ({ value: preset, label: preset })),
+                    { value: '__custom__', label: zh.access.providerCustomOption },
+                  ]}
+                  onChange={(next) => {
+                    if (next === '__custom__') {
+                      setCustomProviderMode(true);
+                      if (isPreset) update({ provider: '' });
+                      return;
+                    }
+                    setCustomProviderMode(false);
+                    update({ provider: next });
+                  }}
+                />
+                {showCustom ? (
+                  <Row gap={2} align="center">
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <TextInput
+                        id="access-provider-custom"
+                        value={draft.provider}
+                        invalid={trimmedProvider.length > 64}
+                        placeholder={zh.access.providerCustomPlaceholder}
+                        onChange={(provider) => update({ provider })}
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      label={zh.access.clearValue}
+                      onClick={() => {
+                        setCustomProviderMode(false);
+                        update({ provider: '' });
+                      }}
+                    />
+                  </Row>
+                ) : null}
+              </>
+            );
+          })()}
+        </Stack>
       </Field>
 
       <Field

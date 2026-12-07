@@ -9,7 +9,13 @@ const MAX_CACHE_ENTRIES = 256;
 
 interface CacheEntry {
   location: string | null;
+  provider: string | null;
   expiresAt: number;
+}
+
+export interface GeoIpLookupResult {
+  location: string | null;
+  provider: string | null;
 }
 
 const geoCache = new Map<string, CacheEntry>();
@@ -304,23 +310,74 @@ function writeGeoCache(ip: string, entry: CacheEntry): void {
   geoCache.set(ip, entry);
 }
 
+function readPayloadText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** 从 ipwho.is / get.geojs.io / api.ip.sb 的 ISP/组织字段识别常见云厂商简称。 */
+export function detectCloudProvider(payload: Record<string, unknown>): string | null {
+  if (payload.success === false) return null;
+  const conn =
+    payload.connection && typeof payload.connection === 'object' && !Array.isArray(payload.connection)
+      ? (payload.connection as Record<string, unknown>)
+      : null;
+  const candidates = [
+    conn ? readPayloadText(conn.org) : '',
+    conn ? readPayloadText(conn.isp) : '',
+    readPayloadText(payload.organization_name),
+    readPayloadText(payload.organization),
+    readPayloadText(payload.isp),
+    readPayloadText(payload.org),
+    readPayloadText(payload.asn_organization),
+  ].filter(Boolean);
+  if (candidates.length === 0) return null;
+  const text = candidates.join(' | ');
+  if (/aliyun|alibaba/i.test(text)) return '阿里云';
+  if (/tencent/i.test(text)) return '腾讯云';
+  if (/huawei/i.test(text)) return '华为云';
+  if (/\bamazon\b|\baws\b/i.test(text)) return 'AWS';
+  if (/\bgoogle\b|\bgcp\b/i.test(text)) return 'GCP';
+  if (/\boracle\b/i.test(text)) return 'Oracle';
+  if (/\bmicrosoft\b|\bazure\b/i.test(text)) return 'Azure';
+  if (/\bhetzner\b/i.test(text)) return 'Hetzner';
+  if (/\bdigitalocean\b/i.test(text)) return 'DigitalOcean';
+  if (/\bvultr\b|\bchoopa\b|constant company/i.test(text)) return 'Vultr';
+  if (/\blinode\b|\bakamai\b/i.test(text)) return 'Linode';
+  if (/\bdmit\b/i.test(text)) return 'DMIT';
+  if (/\bit7\b|bandwagon/i.test(text)) return '搬瓦工';
+  if (/\bcloudflare\b/i.test(text)) return 'Cloudflare';
+  return null;
+}
+
 interface GeoProvider {
   url: (ip: string) => string;
-  parse: (payload: Record<string, unknown>) => string | null;
+  parse: (payload: Record<string, unknown>) => GeoIpLookupResult | null;
 }
 
 const GEO_PROVIDERS: ReadonlyArray<GeoProvider> = [
   {
     url: (ip) => `https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`,
-    parse: formatGeoLocation,
+    parse: (payload) => {
+      const location = formatGeoLocation(payload);
+      if (!location) return null;
+      return { location, provider: detectCloudProvider(payload) };
+    },
   },
   {
     url: (ip) => `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
-    parse: formatIsoGeoLocation,
+    parse: (payload) => {
+      const location = formatIsoGeoLocation(payload);
+      if (!location) return null;
+      return { location, provider: detectCloudProvider(payload) };
+    },
   },
   {
     url: (ip) => `https://api.ip.sb/geoip/${encodeURIComponent(ip)}`,
-    parse: formatIsoGeoLocation,
+    parse: (payload) => {
+      const location = formatIsoGeoLocation(payload);
+      if (!location) return null;
+      return { location, provider: detectCloudProvider(payload) };
+    },
   },
 ];
 
@@ -329,7 +386,7 @@ async function queryGeoProvider(
   ip: string,
   fetchImpl: typeof fetch,
   timeoutMs: number,
-): Promise<string | null> {
+): Promise<GeoIpLookupResult | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -354,6 +411,40 @@ async function queryGeoProvider(
   }
 }
 
+/** 查询公网 IP 对应的中文主机位置与可选云厂商简称（带 24h 进程内缓存）。 */
+export async function lookupIpGeo(
+  rawIp: string,
+  fetchImpl?: typeof fetch,
+  timeoutMs = 2500,
+): Promise<GeoIpLookupResult> {
+  const ip = isRoutablePublicIp(rawIp);
+  if (!ip || isCloudflareEdgeIp(ip) || !fetchImpl) {
+    return { location: null, provider: null };
+  }
+
+  const now = Date.now();
+  const cached = geoCache.get(ip);
+  if (cached && cached.expiresAt > now) {
+    return { location: cached.location, provider: cached.provider };
+  }
+
+  const perTryMs = Math.max(500, Math.min(timeoutMs, 2000));
+  for (const geoProvider of GEO_PROVIDERS) {
+    const result = await queryGeoProvider(geoProvider, ip, fetchImpl, perTryMs);
+    if (result?.location) {
+      writeGeoCache(ip, {
+        location: result.location,
+        provider: result.provider,
+        expiresAt: now + POS_TTL_MS,
+      });
+      return result;
+    }
+  }
+
+  writeGeoCache(ip, { location: null, provider: null, expiresAt: now + NEG_TTL_MS });
+  return { location: null, provider: null };
+}
+
 /**
  * 查询公网 IP 对应的中文主机位置；自动跳过私网、非法 IP 与 Cloudflare 边缘段。
  * 首选 ipwho.is，限流/异常时依次回退 geojs / ip.sb；缺省 `fetchImpl` 时直接返回 null。
@@ -363,24 +454,6 @@ export async function lookupIpLocation(
   fetchImpl?: typeof fetch,
   timeoutMs = 2500,
 ): Promise<string | null> {
-  const ip = isRoutablePublicIp(rawIp);
-  if (!ip || isCloudflareEdgeIp(ip) || !fetchImpl) return null;
-
-  const now = Date.now();
-  const cached = geoCache.get(ip);
-  if (cached && cached.expiresAt > now) {
-    return cached.location;
-  }
-
-  const perTryMs = Math.max(500, Math.min(timeoutMs, 2000));
-  for (const provider of GEO_PROVIDERS) {
-    const location = await queryGeoProvider(provider, ip, fetchImpl, perTryMs);
-    if (location) {
-      writeGeoCache(ip, { location, expiresAt: now + POS_TTL_MS });
-      return location;
-    }
-  }
-
-  writeGeoCache(ip, { location: null, expiresAt: now + NEG_TTL_MS });
-  return null;
+  const { location } = await lookupIpGeo(rawIp, fetchImpl, timeoutMs);
+  return location;
 }

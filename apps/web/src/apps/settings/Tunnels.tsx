@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Tunnel } from '@khc/contracts';
-import { createTunnel, deleteTunnel, listTunnels, updateTunnel } from '../../data/tunnels';
+import { createTunnel, deleteTunnel, tunnelsQueryOptions, updateTunnel } from '../../data/tunnels';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { ConfirmAction } from '../../patterns';
 import {
@@ -14,6 +14,7 @@ import {
   Stack,
   Table,
   TextInput,
+  usePreservedValue,
   useToast,
   type ColumnDef,
 } from '../../ui';
@@ -54,8 +55,9 @@ export function Tunnels({
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const tunnelsQuery = useQuery({ queryKey: ['tunnels'], queryFn: listTunnels });
+  const tunnelsQuery = useQuery(tunnelsQueryOptions());
   const [drawer, setDrawer] = useState<TunnelForm | null>(null);
+  const activeDrawer = usePreservedValue(drawer);
   const [deleteTarget, setDeleteTarget] = useState<Tunnel | null>(null);
 
   const openCreate = () => {
@@ -250,12 +252,12 @@ export function Tunnels({
         onRowOpen={openEdit}
       />
 
-      {drawer ? (
+      {activeDrawer ? (
         <Drawer
-          open
-          title={drawer.mode === 'create' ? zh.tunnels.addTitle : zh.tunnels.editTitle}
+          open={Boolean(drawer)}
+          title={activeDrawer.mode === 'create' ? zh.tunnels.addTitle : zh.tunnels.editTitle}
           context={zh.tunnels.context}
-          dirty={dirtyOf(drawer)}
+          dirty={Boolean(drawer && dirtyOf(drawer))}
           onClose={() => setDrawer(null)}
           footer={
             <Row gap={2}>
@@ -263,7 +265,7 @@ export function Tunnels({
               <Button
                 label={zh.common.save}
                 variant="primary"
-                loading={drawer.busy}
+                loading={activeDrawer.busy}
                 onClick={() => void submit()}
               />
             </Row>
@@ -273,7 +275,7 @@ export function Tunnels({
             <Field id="tunnel-name" label={zh.tunnels.nameLabel} help={zh.tunnels.nameHelp} required>
               <TextInput
                 id="tunnel-name"
-                value={drawer.name}
+                value={activeDrawer.name}
                 placeholder={zh.tunnels.namePlaceholder}
                 onChange={(value) => setDrawer((prev) => (prev ? { ...prev, name: value } : prev))}
               />
@@ -286,7 +288,7 @@ export function Tunnels({
             >
               <TextInput
                 id="tunnel-hostname"
-                value={drawer.hostname}
+                value={activeDrawer.hostname}
                 mono
                 placeholder="agent.example.com"
                 onChange={(value) =>
@@ -302,7 +304,7 @@ export function Tunnels({
             >
               <TextInput
                 id="tunnel-origin-port"
-                value={drawer.originPort}
+                value={activeDrawer.originPort}
                 mono
                 inputMode="numeric"
                 placeholder="8880"
@@ -314,20 +316,20 @@ export function Tunnels({
             <Field
               id="tunnel-token"
               label={zh.tunnels.tokenLabel}
-              help={drawer.mode === 'create' ? zh.tunnels.tokenHint : zh.tunnels.tokenKeepHint}
-              required={drawer.mode === 'create'}
+              help={activeDrawer.mode === 'create' ? zh.tunnels.tokenHint : zh.tunnels.tokenKeepHint}
+              required={activeDrawer.mode === 'create'}
             >
               <TextInput
                 id="tunnel-token"
-                value={drawer.token}
+                value={activeDrawer.token}
                 mono
                 type="password"
                 autoComplete="off"
-                placeholder={drawer.mode === 'edit' ? zh.tunnels.tokenPlaceholder : undefined}
+                placeholder={activeDrawer.mode === 'edit' ? zh.tunnels.tokenPlaceholder : undefined}
                 onChange={(value) => setDrawer((prev) => (prev ? { ...prev, token: value } : prev))}
               />
             </Field>
-            {drawer.error ? <InlineError message={drawer.error} /> : null}
+            {activeDrawer.error ? <InlineError message={activeDrawer.error} /> : null}
           </Stack>
         </Drawer>
       ) : null}

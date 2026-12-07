@@ -357,4 +357,26 @@ describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
     expect(advancedSectionHasError({ headers: 'bad' })).toBe(true);
     expect(advancedSectionHasError({ name: 'bad', upstreams: 'bad' })).toBe(false);
   });
+
+  it('节点声明开放端口池后，在对外端口栏显示空闲快捷选填按钮并可一键填入', async () => {
+    renderDrawer(
+      { domains: 'svc.example.com', listenPort: 2083 },
+      {
+        nodeOverride: {
+          ...node,
+          openPorts: [
+            { port: '443', proto: 'both', note: 'web' },
+            { port: '2053', proto: 'tcp', note: 'agent' },
+            { port: '8443', proto: 'tcp', note: 'alt' },
+          ],
+        },
+      },
+    );
+    expect(screen.getByText('已开放空闲端口')).toBeTruthy();
+    // 2053 是节点 Agent 端口，应从候选里排除
+    expect(screen.queryByRole('button', { name: '2053' })).toBeNull();
+    const chip8443 = screen.getByRole('button', { name: '8443' });
+    await userEvent.click(chip8443);
+    expect((screen.getByLabelText(/^对外端口/) as HTMLInputElement).value).toBe('8443');
+  });
 });

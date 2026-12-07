@@ -1,4 +1,5 @@
 /** 全局隧道配置 API 封装（面板只存域名/源站端口/Token，不做 Cloudflare Tunnel CRUD）。 */
+import { queryOptions } from '@tanstack/react-query';
 import {
   createTunnelRequestSchema,
   tunnelListResponseSchema,
@@ -14,6 +15,13 @@ export async function listTunnels(): Promise<Tunnel[]> {
   const body = await apiRequest<unknown>('/api/v1/tunnels');
   return tunnelListResponseSchema.parse(body).tunnels;
 }
+
+export const tunnelsQueryOptions = () =>
+  queryOptions({
+    queryKey: ['tunnels'],
+    queryFn: listTunnels,
+    staleTime: 2 * 60_000,
+  });
 
 export async function createTunnel(input: CreateTunnelRequest): Promise<Tunnel> {
   const payload = createTunnelRequestSchema.parse(input);

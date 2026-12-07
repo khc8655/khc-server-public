@@ -688,6 +688,7 @@ export default function SitesPage() {
   const [saveError, setSaveError] = useState<SiteSaveError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [togglingSites, setTogglingSites] = useState<Set<string>>(() => new Set());
   const [applyError, setApplyError] = useState<{ message: string; details: string | null } | null>(
     null,
   );
@@ -1171,6 +1172,11 @@ export default function SitesPage() {
   const toggle = async (site: CaddySite) => {
     if (unreachable) return;
     setPageError(null);
+    setTogglingSites((prev) => {
+      const next = new Set(prev);
+      next.add(site.name);
+      return next;
+    });
     const appKey = ['hubs', hubId, 'apps', CADDY_SITE_APP] as const;
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
     const nextConfig = setSiteEnabled(config, site.name, !site.enabled);
@@ -1209,6 +1215,13 @@ export default function SitesPage() {
         queryClient.setQueryData(appKey, prevApp);
       }
       setPageError(message(error, zh.sites.applyFailed));
+    } finally {
+      setTogglingSites((prev) => {
+        if (!prev.has(site.name)) return prev;
+        const next = new Set(prev);
+        next.delete(site.name);
+        return next;
+      });
     }
   };
 
@@ -1525,6 +1538,7 @@ export default function SitesPage() {
           ? row.site.name
           : `${row.site.name}（${zh.sites[kindLabelKey(row.site.kind)]}）`,
       dot: (row) => siteDotTone(row),
+      dotPulse: (row) => togglingSites.has(row.site.name),
       // <1024 时指向目标列（low）隐藏，并入名称列第二段，保证窄屏不丢目标地址。
       narrow: (row) => targetColText(row.site),
     },
@@ -1635,6 +1649,7 @@ export default function SitesPage() {
         }
         return siteDotTone({ site: row.site, health: row.health });
       },
+      dotPulse: (row) => row.kind === 'site' && togglingSites.has(row.site.name),
       narrow: (row) => {
         const targetText =
           row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed);
@@ -2446,37 +2461,35 @@ export default function SitesPage() {
         />
       ) : null}
 
-      {serviceOpen ? (
-        <ServiceDrawer
-          open
-          hubName={hubName}
-          loading={serviceLoading}
-          error={serviceError}
-          info={serviceInfo}
-          validate={serviceValidate}
-          view={serviceView}
-          config={serviceConfig}
-          busy={serviceBusy}
-          offlineReason={writeDisabledReason}
-          onClose={() => setServiceOpen(false)}
-          onReload={() => {
-            // §8.3：先关闭服务抽屉，再走页面级确认，避免抽屉上再盖 Dialog。
-            setServiceOpen(false);
-            setReloadConfirm(true);
-          }}
-          onStart={() => {
-            setServiceOpen(false);
-            setStartConfirm(true);
-          }}
-          onValidate={() => void validateService()}
-          onExport={() => {
-            setServiceOpen(false);
-            setExportConfirm(true);
-          }}
-          onBack={() => setServiceView('status')}
-          onRetry={() => void loadService()}
-        />
-      ) : null}
+      <ServiceDrawer
+        open={serviceOpen}
+        hubName={hubName}
+        loading={serviceLoading}
+        error={serviceError}
+        info={serviceInfo}
+        validate={serviceValidate}
+        view={serviceView}
+        config={serviceConfig}
+        busy={serviceBusy}
+        offlineReason={writeDisabledReason}
+        onClose={() => setServiceOpen(false)}
+        onReload={() => {
+          // §8.3：先关闭服务抽屉，再走页面级确认，避免抽屉上再盖 Dialog。
+          setServiceOpen(false);
+          setReloadConfirm(true);
+        }}
+        onStart={() => {
+          setServiceOpen(false);
+          setStartConfirm(true);
+        }}
+        onValidate={() => void validateService()}
+        onExport={() => {
+          setServiceOpen(false);
+          setExportConfirm(true);
+        }}
+        onBack={() => setServiceView('status')}
+        onRetry={() => void loadService()}
+      />
 
       {installConfirm ? (
         <ConfirmAction

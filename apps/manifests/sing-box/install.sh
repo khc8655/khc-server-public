@@ -481,9 +481,12 @@ all_links = []
 protos = []
 udp_ports = []
 
+udp_port_specs = []
+
 if en_hy2 == "1":
     protos.append("hysteria2")
     udp_ports.append(f"{hy2_port}/udp (Hysteria2)")
+    udp_port_specs.append(f"{hy2_port}/udp")
     for stack_label, host_addr in hosts:
         suffix = f"-{stack_label.lower()}" if stack_label else ""
         tag = urllib.parse.quote(f"{host_label}-hy2{suffix}", safe="-_.")
@@ -498,6 +501,7 @@ if en_hy2 == "1":
 if en_tuic == "1":
     protos.append("tuic")
     udp_ports.append(f"{tuic_port}/udp (TUIC v5)")
+    udp_port_specs.append(f"{tuic_port}/udp")
     for stack_label, host_addr in hosts:
         suffix = f"-{stack_label.lower()}" if stack_label else ""
         tag = urllib.parse.quote(f"{host_label}-tuic5{suffix}", safe="-_.")
@@ -524,5 +528,7 @@ facts = {
     "sni": sni,
     "coreVersion": core_ver,
 }
+if udp_port_specs:
+    facts["publicPorts"] = ",".join(udp_port_specs)
 print("KHC_RESULT=" + json.dumps({"cards": cards, "facts": facts}, ensure_ascii=False))
 PY

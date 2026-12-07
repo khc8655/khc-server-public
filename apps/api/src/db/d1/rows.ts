@@ -1,4 +1,4 @@
-import type { AppApplyError, NodeAccessMode } from '@khc/contracts';
+import { nodeOpenPortsSchema, type AppApplyError, type NodeAccessMode, type NodeOpenPortItem } from '@khc/contracts';
 import type { AppConfigRecord, RevisionRecord, StoredNode } from '../../domain/repos';
 
 export interface NodeRow {
@@ -16,10 +16,49 @@ export interface NodeRow {
   rev_epoch: string;
   expires_at: string | null;
   location: string | null;
+  provider: string | null;
+  open_ports_json: string | null;
   tls_cert_id: string | null;
   last_seen_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+function normalizePortSpec(raw: string): string {
+  const [startRaw, endRaw] = raw.trim().split('-');
+  const start = Number(startRaw);
+  if (endRaw === undefined) return String(start);
+  const end = Number(endRaw);
+  return start === end ? String(start) : `${start}-${end}`;
+}
+
+export function normalizeNodeOpenPorts(
+  items: readonly NodeOpenPortItem[] | undefined,
+): NodeOpenPortItem[] {
+  if (!items || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: NodeOpenPortItem[] = [];
+  for (const item of items) {
+    const port = normalizePortSpec(item.port);
+    const proto = item.proto ?? 'both';
+    const note = (item.note ?? '').trim().slice(0, 64);
+    const key = `${proto}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ port, proto, note });
+  }
+  return out;
+}
+
+export function parseNodeOpenPorts(raw: string | null | undefined): NodeOpenPortItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const checked = nodeOpenPortsSchema.safeParse(parsed);
+    return checked.success ? normalizeNodeOpenPorts(checked.data) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** 存量行没有 access_mode：按 tunnel 引用与 endpoint 协议推导，读路径永不为空。 */
@@ -47,6 +86,8 @@ export function mapStoredNode(row: NodeRow): StoredNode {
     revEpoch: row.rev_epoch,
     expiresAt: row.expires_at ?? null,
     location: row.location ?? null,
+    provider: row.provider ?? null,
+    openPorts: parseNodeOpenPorts(row.open_ports_json),
     tlsCertId: row.tls_cert_id ?? null,
     lastSeenAt: row.last_seen_at,
     createdAt: row.created_at,

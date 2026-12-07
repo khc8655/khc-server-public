@@ -42,6 +42,7 @@ function sameDraft(got: NodeAccessDraft, base: NodeAccessDraft): boolean {
     got.ipPort === base.ipPort &&
     got.insecureConfirmed === base.insecureConfirmed &&
     got.location.trim() === base.location.trim() &&
+    got.provider.trim() === base.provider.trim() &&
     got.expiresAt.trim() === base.expiresAt.trim()
   );
 }
@@ -224,6 +225,7 @@ export function AccessCard({
       ? [{ key: zh.access.insecureBadge, value: zh.access.insecureValue }]
       : []),
     ...(hub.location ? [{ key: zh.nodeSettings.accessLocation, value: hub.location }] : []),
+    ...(hub.provider ? [{ key: zh.nodeSettings.accessProvider, value: hub.provider }] : []),
     ...(hub.expiresAt
       ? [{ key: zh.nodeSettings.accessExpiresAt, value: hub.expiresAt, mono: true }]
       : []),
@@ -249,59 +251,57 @@ export function AccessCard({
         </Stack>
       </Card>
 
-      {form || reinstall ? (
-        <Drawer
-          open
-          title={zh.nodeSettings.accessDrawerTitle}
-          context={zh.nodeSettings.accessContext.replace('{hub}', hub.name)}
-          dirty={Boolean(!reinstall && form && !sameDraft(form, base))}
-          onClose={close}
-          footer={
-            reinstall ? (
-              <Button label={zh.common.close} onClick={close} />
-            ) : (
-              <Row gap={2} wrap>
-                <Button label={zh.common.cancel} onClick={close} />
-                <Button
-                  label={zh.common.save}
-                  variant="primary"
-                  loading={busy}
-                  disabled={Boolean(issue)}
-                  disabledReason={issue ?? undefined}
-                  onClick={() => void save()}
-                />
-              </Row>
-            )
-          }
-        >
-          {reinstall ? (
-            <NodeInstallPanel
-              hubId={reinstall.hub.id}
-              hubName={reinstall.hub.name}
-              accessMode={reinstall.hub.accessMode}
-              endpoint={reinstall.hub.endpoint}
-              domain={reinstall.hub.domain}
-              tlsCertId={reinstall.hub.tlsCertId}
-              notice={reinstall.notice}
+      <Drawer
+        open={Boolean(form || reinstall)}
+        title={zh.nodeSettings.accessDrawerTitle}
+        context={zh.nodeSettings.accessContext.replace('{hub}', hub.name)}
+        dirty={Boolean(!reinstall && form && !sameDraft(form, base))}
+        onClose={close}
+        footer={
+          reinstall ? (
+            <Button label={zh.common.close} onClick={close} />
+          ) : (
+            <Row gap={2} wrap>
+              <Button label={zh.common.cancel} onClick={close} />
+              <Button
+                label={zh.common.save}
+                variant="primary"
+                loading={busy}
+                disabled={Boolean(issue)}
+                disabledReason={issue ?? undefined}
+                onClick={() => void save()}
+              />
+            </Row>
+          )
+        }
+      >
+        {reinstall ? (
+          <NodeInstallPanel
+            hubId={reinstall.hub.id}
+            hubName={reinstall.hub.name}
+            accessMode={reinstall.hub.accessMode}
+            endpoint={reinstall.hub.endpoint}
+            domain={reinstall.hub.domain}
+            tlsCertId={reinstall.hub.tlsCertId}
+            notice={reinstall.notice}
+          />
+        ) : form ? (
+          <Stack gap={4}>
+            <Banner
+              tone="info"
+              title={zh.nodeSettings.accessWarningTitle}
+              description={zh.nodeSettings.accessWarning}
             />
-          ) : form ? (
-            <Stack gap={4}>
-              <Banner
-                tone="info"
-                title={zh.nodeSettings.accessWarningTitle}
-                description={zh.nodeSettings.accessWarning}
-              />
-              <AccessForm
-                draft={form}
-                onChange={setForm}
-                mode="edit"
-                probedIp={effectiveProbedIp}
-              />
-              {error ? <InlineError message={error} /> : null}
-            </Stack>
-          ) : null}
-        </Drawer>
-      ) : null}
+            <AccessForm
+              draft={form}
+              onChange={setForm}
+              mode="edit"
+              probedIp={effectiveProbedIp}
+            />
+            {error ? <InlineError message={error} /> : null}
+          </Stack>
+        ) : null}
+      </Drawer>
     </>
   );
 }

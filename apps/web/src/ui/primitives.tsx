@@ -11,7 +11,9 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
+import { preloadHrefIntent, useIntentPreload } from '../data/intentPreload';
 import { iconPaths, type IconName } from './icons';
 import { zh } from '../i18n/zh';
 
@@ -193,7 +195,26 @@ export function Link({
   className,
   children,
 }: LinkProps) {
-  const router = useRouter();
+  const router = useRouter({ warn: false }) as
+    | {
+        navigate: (opts: { href: string }) => Promise<unknown>;
+        preloadRoute?: (opts: { href: string }) => Promise<unknown>;
+      }
+    | null
+    | undefined;
+  const queryClient = useContext(QueryClientContext) ?? null;
+  const safeInternal = !external && isSafeInternalPath(to);
+  const intent = useIntentPreload(() => {
+    if (!safeInternal) return;
+    preloadHrefIntent(to, {
+      preloadRoute:
+        typeof router?.preloadRoute === 'function'
+          ? (opts) => router.preloadRoute!(opts)
+          : undefined,
+      queryClient,
+    });
+  });
+
   if (external) {
     if (!isSafeExternalUrl(to)) {
       return <span className={className ?? 'ui-link'}>{children ?? label}</span>;
@@ -206,18 +227,23 @@ export function Link({
     );
   }
   const classes = className ?? (muted ? 'ui-link ui-link-muted' : 'ui-link');
-  if (!isSafeInternalPath(to)) {
+  if (!safeInternal) {
     return <span className={classes}>{children ?? label}</span>;
   }
   return (
     <a
       className={classes}
       href={to}
+      onPointerEnter={intent.onPointerEnter}
+      onPointerLeave={intent.onPointerLeave}
+      onPointerDown={intent.onPointerDown}
+      onFocus={intent.onFocus}
+      onBlur={intent.onBlur}
       onClick={(event) => {
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        void router.navigate({ href: to });
+        void router?.navigate({ href: to });
       }}
     >
       {children ?? label}
@@ -231,6 +257,7 @@ export interface BadgeProps {
   tone: Tone;
   label: string;
   dot?: boolean;
+  pulse?: boolean;
 }
 
 const dotToneClass: Record<Tone, string> = {
@@ -260,10 +287,10 @@ export function StatusDot({
   );
 }
 
-export function Badge({ tone, label, dot = false }: BadgeProps) {
+export function Badge({ tone, label, dot = false, pulse = false }: BadgeProps) {
   return (
     <span className={`ui-badge ui-badge-${tone}`}>
-      {dot ? <StatusDot tone={tone} /> : null}
+      {dot ? <StatusDot tone={tone} pulse={pulse} /> : null}
       {label}
     </span>
   );

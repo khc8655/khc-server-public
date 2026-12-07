@@ -2,6 +2,7 @@
  * 端口转发抽屉（B4 抽取）：内网穿透页与「对外服务」页共用同一表单与状态口径。
  */
 import { useState } from 'react';
+import type { NodeOpenPortItem } from '@khc/contracts';
 import {
   DEFAULT_LISTEN_HOST,
   FORWARD_HOST_RE,
@@ -13,6 +14,7 @@ import {
   type ForwardStatus,
   type ForwardStatusRule,
 } from '../../data/forwards';
+import { OpenPortPicker } from '../../patterns';
 import {
   Button,
   CodeBlock,
@@ -190,24 +192,32 @@ export function buildForward(form: ForwardFormState): ForwardRule {
 }
 
 export function ForwardDrawer({
+  open = true,
   form,
   errors,
   saveError,
   saving,
+  hubId,
   hubName,
   offlineReason,
   peers,
+  openPorts,
+  usedPorts,
   onChange,
   onClose,
   onSave,
 }: {
+  open?: boolean;
   form: ForwardFormState;
   errors: ForwardErrors;
   saveError: ForwardError | null;
   saving: boolean;
+  hubId?: string;
   hubName: string;
   offlineReason?: string;
   peers: { name: string; host: string }[];
+  openPorts?: readonly NodeOpenPortItem[];
+  usedPorts?: readonly number[];
   onChange: (patch: Partial<ForwardFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
@@ -223,7 +233,7 @@ export function ForwardDrawer({
       : 'local';
   return (
     <Drawer
-      open
+      open={open}
       title={form.mode === 'create' ? zh.forwards.addTitle : zh.forwards.editTitle}
       context={fmt(zh.forwards.context, { hub: hubName })}
       dirty={dirty}
@@ -292,6 +302,16 @@ export function ForwardDrawer({
             onChange={(value) => onChange({ listenPort: value })}
           />
         </Field>
+        {openPorts && openPorts.length > 0 ? (
+          <OpenPortPicker
+            hubId={hubId}
+            openPorts={openPorts}
+            proto={form.protocol}
+            usedPorts={usedPorts}
+            currentPort={form.listenPort}
+            onSelect={(listenPort) => onChange({ listenPort })}
+          />
+        ) : null}
         <Field id="forward-target-source" label={zh.forwards.targetSource} help={zh.forwards.targetSourceHelp} optional>
           <Select
             id="forward-target-source"

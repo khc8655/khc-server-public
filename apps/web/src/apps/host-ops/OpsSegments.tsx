@@ -550,6 +550,7 @@ export function CronSegment({
 }) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsCronEntry | null>(null);
+  const [togglingCrons, setTogglingCrons] = useState<Set<string>>(() => new Set());
   const toast = useToast();
   const queryClient = useQueryClient();
 
@@ -592,6 +593,11 @@ export function CronSegment({
   };
 
   const toggle = async (entry: HostOpsCronEntry) => {
+    setTogglingCrons((prev) => {
+      const next = new Set(prev);
+      next.add(entry.name);
+      return next;
+    });
     const cronKey = hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'cron.list', {});
     const prevCron = queryClient.getQueryData<HostOpsResult<unknown>>(cronKey);
     const nextEnabled = !entry.enabled;
@@ -635,6 +641,13 @@ export function CronSegment({
         message: error instanceof Error ? error.message : String(error),
         details: null,
       });
+    } finally {
+      setTogglingCrons((prev) => {
+        if (!prev.has(entry.name)) return prev;
+        const next = new Set(prev);
+        next.delete(entry.name);
+        return next;
+      });
     }
   };
 
@@ -644,6 +657,8 @@ export function CronSegment({
       type: 'name',
       header: zh.fields.name,
       value: (entry) => entry.name,
+      dot: (entry) => (entry.enabled ? 'ok' : 'neutral'),
+      dotPulse: (entry) => togglingCrons.has(entry.name),
     },
     {
       key: 'enabled',
@@ -652,6 +667,7 @@ export function CronSegment({
       status: (entry) => ({
         tone: entry.enabled ? 'ok' : 'neutral',
         label: entry.enabled ? zh.hostOps.cron.stateEnabled : zh.hostOps.cron.stateDisabled,
+        pulse: togglingCrons.has(entry.name),
       }),
     },
     {

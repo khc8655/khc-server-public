@@ -821,6 +821,10 @@ class Kernel:
         if not isinstance(result, dict):
             result = {"result": result}
         result.setdefault("ok", True)
+        if self._is_write(adapter, action, body, self._action_meta(adapter, action)):
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            if sync_msgs:
+                result["warnings"] = [*(result.get("warnings") or []), *sync_msgs]
         return result
 
     def _submit_task(
@@ -907,8 +911,13 @@ class Kernel:
         if not callable(handler):
             raise BadRequest(f"适配器没有实现动作 {action}", code="invalid_action")
         result = handler(ctx, body)
+        normalized = self._normalize_task_result(result)
+        if self._is_write(adapter, action, body, self._action_meta(adapter, action)):
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            if sync_msgs:
+                normalized["warnings"] = [*(normalized.get("warnings") or []), *sync_msgs]
         ctx.set_progress(100)
-        return self._normalize_task_result(result)
+        return normalized
 
     @staticmethod
     def _normalize_task_result(result: Any) -> dict[str, Any]:
@@ -1013,6 +1022,9 @@ class Kernel:
             fw_report = self._sync_auto_release(ctx, adapter, config, previous_config)
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            if sync_msgs:
+                warnings = [*warnings, *sync_msgs]
             return {
                 "ok": True,
                 "rev": new_rev,
@@ -1111,6 +1123,9 @@ class Kernel:
             fw_report = self._sync_auto_release(ctx, adapter, config, previous_config)
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            if sync_msgs:
+                warnings = [*warnings, *sync_msgs]
             return {
                 "ok": True,
                 "rev": new_rev,
@@ -1347,6 +1362,9 @@ class Kernel:
             rolled_from_config,
         )
         fw_messages = fw_report.get("messages", []) if fw_report is not None else []
+        sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+        if sync_msgs:
+            fw_messages = [*fw_messages, *sync_msgs]
 
         if not self._health_check(adapter, ctx):
             raise ApplyFailed(
@@ -1384,6 +1402,7 @@ class Kernel:
             hostfw.remove_release(ctx, app)
         except Exception as exc:  # noqa: BLE001 - 清理失败只记录
             LOG.warning("hostfw remove_release for %s failed: %s", app, exc)
+        self._notify_ports_changed(source_app=app)
         if removed_snippet:
             try:
                 self._reload_caddy(ctx, required=False)
@@ -1795,6 +1814,27 @@ class Kernel:
                 "error": str(exc),
                 "messages": ["主机 iptables 自动放行同步失败，不影响本次配置；如外网不可达请检查主机防火墙"],
             }
+
+    def _notify_ports_changed(self, *, source_app: str = "") -> list[str]:
+        """端口登记/清单应用变动后，通知实现了 ``on_ports_changed`` 钩子的适配器（内核不引用具体应用名）。"""
+
+        warnings: list[str] = []
+        for candidate in self.adapters():
+            if candidate.name == source_app:
+                continue
+            hook = getattr(candidate, "on_ports_changed", None)
+            if not callable(hook):
+                continue
+            try:
+                report = hook(self._ctx())
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("adapter %s on_ports_changed failed: %s", candidate.name, exc)
+                continue
+            if isinstance(report, Mapping):
+                for msg in report.get("messages") or []:
+                    if isinstance(msg, str) and msg.strip():
+                        warnings.append(msg.strip())
+        return warnings
 
     # ------------------------------------------------------------------
     # Caddy
