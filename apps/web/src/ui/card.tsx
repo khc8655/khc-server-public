@@ -1,23 +1,28 @@
 import { useState, type ReactNode } from 'react';
 import type { IconName } from './icons';
-import { Icon, Truncate, type TruncateMode } from './primitives';
+import { HelpTip, Icon, Truncate, type TruncateMode } from './primitives';
 import { zh } from '../i18n/zh';
 
 /* ------------------------------------------------------------------ Card */
 
 export interface CardProps {
   title?: string;
+  /** 悬停/点击说明：显示在标题旁的小 info 图标内，避免正文堆叠解释文本。 */
+  help?: string;
   action?: ReactNode;
   padded?: boolean;
   children: ReactNode;
 }
 
-export function Card({ title, action, padded = true, children }: CardProps) {
+export function Card({ title, help, action, padded = true, children }: CardProps) {
   return (
     <section className="ui-card">
       {title ? (
         <header className="ui-card-h">
-          <span className="ui-card-title">{title}</span>
+          <span className="ui-card-title-row">
+            <span className="ui-card-title">{title}</span>
+            {help ? <HelpTip content={help} label={`${title}${zh.common.help}`} /> : null}
+          </span>
           {action ? <span className="ui-card-action">{action}</span> : null}
         </header>
       ) : null}

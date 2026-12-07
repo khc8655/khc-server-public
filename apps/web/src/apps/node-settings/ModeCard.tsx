@@ -53,7 +53,7 @@ export function ModeCard({
 
   return (
     <>
-      <Card title={zh.mode.title}>
+      <Card title={zh.mode.title} help={summaryText || undefined}>
         {modeQuery.isLoading && !mode ? (
           <Skeleton height={14} width="45%" />
         ) : null}
@@ -78,7 +78,6 @@ export function ModeCard({
             <div className="ui-mode-info">
               <Row gap={2} align="center" wrap>
                 <ModeBadge mode={mode.mode} reachable={!modeOffline} />
-                <span className="ui-text-caption">{summaryText}</span>
               </Row>
             </div>
             {canShowSwitch ? (

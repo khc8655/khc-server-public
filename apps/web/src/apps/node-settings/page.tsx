@@ -279,50 +279,40 @@ export default function HubSettingsPage() {
       {segment === 'components' ? <ComponentsCard hubId={hubId} offline={offline} /> : null}
 
       {segment === 'backup' ? (
-        <>
-          <Banner tone="info" title={zh.backup.noticeTitle} description={zh.backup.notice} />
-
-          <Card title={zh.backup.exportTitle}>
-            <Stack gap={3}>
-              <Banner tone="neutral" title={zh.backup.exportDesc} />
-              <Row gap={2}>
-                <Button
-                  label={exporting ? zh.backup.exporting : actionLabel(action('backup.export'))}
-                  icon="download"
-                  variant="primary"
-                  loading={exporting}
-                  onClick={() => void exportBackup()}
-                />
-              </Row>
-              {lastExportFile ? (
-                <KeyValue
-                  items={[
-                    {
-                      key: zh.backup.exportFilename,
-                      value: lastExportFile,
-                      mono: true,
-                      mode: 'middle',
-                    },
-                  ]}
-                />
-              ) : null}
-              {exportError ? <InlineError message={exportError} /> : null}
-            </Stack>
-          </Card>
-
-          <Card title={zh.backup.importTitle}>
-            <Stack gap={3}>
-              <p className="ui-muted">{zh.backup.importDesc}</p>
-              <Row gap={2}>
-                <Button
-                  label={zh.nodeSettings.importEntry}
-                  icon="download"
-                  onClick={() => setImportOpen(true)}
-                />
-              </Row>
-            </Stack>
-          </Card>
-        </>
+        <Card
+          title={zh.nodeSettings.segmentBackup}
+          help={`${zh.backup.noticeTitle}：${zh.backup.notice} ${zh.backup.exportDesc}`}
+        >
+          <Stack gap={3}>
+            <Row gap={2} wrap>
+              <Button
+                label={exporting ? zh.backup.exporting : actionLabel(action('backup.export'))}
+                icon="download"
+                variant="primary"
+                loading={exporting}
+                onClick={() => void exportBackup()}
+              />
+              <Button
+                label={zh.nodeSettings.importEntry}
+                icon="download"
+                onClick={() => setImportOpen(true)}
+              />
+            </Row>
+            {lastExportFile ? (
+              <KeyValue
+                items={[
+                  {
+                    key: zh.backup.exportFilename,
+                    value: lastExportFile,
+                    mono: true,
+                    mode: 'middle',
+                  },
+                ]}
+              />
+            ) : null}
+            {exportError ? <InlineError message={exportError} /> : null}
+          </Stack>
+        </Card>
       ) : null}
 
       <Drawer
@@ -334,22 +324,20 @@ export default function HubSettingsPage() {
         footer={
           phase === 'preview' ? (
             <Row gap={2}>
-              <Button label={zh.backup.replaceFile} size="sm" variant="ghost" onClick={() => void selectFile()} />
+              <Button label={zh.backup.replaceFile} variant="ghost" onClick={() => void selectFile()} />
               <Button
                 label={actionLabel(action('backup.import'))}
                 icon="download"
-                size="sm"
                 variant="primary"
                 onClick={() => setPhase('confirm')}
               />
             </Row>
           ) : phase === 'confirm' ? (
             <Row gap={2}>
-              <Button label={zh.common.cancel} size="sm" variant="ghost" onClick={() => setPhase('preview')} />
+              <Button label={zh.common.cancel} variant="ghost" onClick={() => setPhase('preview')} />
               <Button
                 label={zh.backup.import}
                 icon="download"
-                size="sm"
                 variant="primary"
                 loading={importing}
                 disabled={!preview}
@@ -358,7 +346,7 @@ export default function HubSettingsPage() {
             </Row>
           ) : phase === 'done' ? (
             <Row gap={2}>
-              <Button label={zh.nodeSettings.done} size="sm" onClick={closeImport} />
+              <Button label={zh.nodeSettings.done} onClick={closeImport} />
             </Row>
           ) : null
         }

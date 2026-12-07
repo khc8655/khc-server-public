@@ -333,7 +333,10 @@ describe('节点模式 UI', () => {
     await openModeSegment();
     const badges = await screen.findAllByText('未确认');
     expect(badges.length).toBeGreaterThan(0);
-    expect(screen.getByText('Agent 不可达或还没有网络配置，暂时无法切换模式。')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '节点模式说明' }));
+    expect((await screen.findByRole('tooltip')).textContent).toContain(
+      'Agent 不可达或还没有网络配置，暂时无法切换模式。',
+    );
     expect(screen.queryByRole('button', { name: '切换到 Caddy 网关' })).toBeNull();
   });
 
@@ -384,7 +387,8 @@ describe('节点模式 UI', () => {
     await renderRoute('/hubs/tyo-1/settings');
     await openModeSegment();
     expect((await screen.findAllByText('未配置组网')).length).toBeGreaterThan(0);
-    expect(screen.getByText(/当前尚未配置 WireGuard 组网/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '节点模式说明' }));
+    expect((await screen.findByRole('tooltip')).textContent).toMatch(/当前尚未配置 WireGuard 组网/);
   });
 
   it('设置页 /overview 已返回 mode 时直接回填缓存，不再额外请求 /mode', async () => {

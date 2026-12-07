@@ -26,6 +26,7 @@ import {
   Card,
   Checkbox,
   CodeBlock,
+  HelpTip,
   InlineError,
   Row,
   Segmented,
@@ -908,7 +909,6 @@ export function FirewallSegment({
       {showLastRollbackNote ? (
         <Banner tone="info" title={zh.hostOps.firewallRules.lastChangeRolledBackBanner} />
       ) : null}
-      {!offlineNoCache ? <Banner tone="info" title={zh.hostOps.firewallRules.allowHint} /> : null}
       <OfflineCacheNote disabled={disabled} updatedAt={fw.loadedAt} />
       {fw.unsupported ? (
         <Banner
@@ -976,9 +976,38 @@ export function FirewallSegment({
       ) : null}
 
       {!fw.unsupported && !offlineNoCache && fw.loadedAt > 0 ? (
-        <Card>
+        <Card
+          title={zh.hostOps.firewallRules.modeTitle}
+          help={`${fw.mode === 'allowlist' ? zh.hostOps.firewallRules.modeAllowlistHint : zh.hostOps.firewallRules.modeOpenHint} ${zh.hostOps.firewallRules.allowHint}`}
+          action={
+            fw.mode === 'open' && fw.serverMode === 'open' ? (
+              <Button
+                label={zh.hostOps.firewallRules.quickAllowlistLabel}
+                icon="shield"
+                variant="primary"
+                size="sm"
+                loading={fw.applying}
+                disabled={disabled || !fw.canEdit || fw.applying}
+                disabledReason={
+                  disabled
+                    ? zh.channels.controlFailed
+                    : fw.readOnly
+                      ? zh.hostOps.noPriv
+                      : fw.awaiting
+                        ? zh.hostOps.firewallRules.waitConfirmFirst
+                        : zh.hostOps.firewallRules.unsupported
+                }
+                onClick={() => {
+                  setQuickAllowlistRevert(true);
+                  fw.changeMode('allowlist');
+                  setApplyConfirmOpen(true);
+                }}
+              />
+            ) : undefined
+          }
+        >
           <Stack gap={3}>
-            <Row gap={3} wrap>
+            <Row gap={3} wrap align="center" justify="between">
               <Segmented
                 value={fw.mode}
                 ariaLabel={zh.hostOps.firewallRules.modeTitle}
@@ -991,23 +1020,28 @@ export function FirewallSegment({
                   fw.changeMode(value === 'allowlist' ? 'allowlist' : 'open');
                 }}
               />
+              {fw.protectedPorts.sshPorts.length > 0 ? (
+                <Row gap={2} wrap align="center">
+                  <span className="ui-field-label">{zh.hostOps.firewallRules.protectedSshLabel}</span>
+                  {fw.protectedPorts.sshPorts.map((port) => (
+                    <Badge key={port} tone="info" label={`TCP/${port}`} />
+                  ))}
+                </Row>
+              ) : null}
             </Row>
-            <span className="ui-field-help">
-              {fw.mode === 'allowlist'
-                ? zh.hostOps.firewallRules.modeAllowlistHint
-                : zh.hostOps.firewallRules.modeOpenHint}
-            </span>
-            {fw.protectedPorts.sshPorts.length > 0 ? (
-              <Row gap={2} wrap align="center">
-                <span className="ui-field-label">{zh.hostOps.firewallRules.protectedSshLabel}</span>
-                {fw.protectedPorts.sshPorts.map((port) => (
-                  <Badge key={port} tone="info" label={`TCP/${port}`} />
-                ))}
-              </Row>
-            ) : null}
             <Stack gap={2}>
               <Row gap={2} wrap align="center" justify="between">
-                <span className="ui-field-label">{zh.hostOps.firewallRules.sshAccessSummaryTitle}</span>
+                <Row gap={1} align="center">
+                  <span className="ui-field-label">{zh.hostOps.firewallRules.sshAccessSummaryTitle}</span>
+                  <HelpTip
+                    content={
+                      publicSshServerClosed
+                        ? zh.hostOps.firewallRules.sshPublicClosedHint
+                        : zh.hostOps.firewallRules.sshPublicOpenHint
+                    }
+                    label={`${zh.hostOps.firewallRules.sshAccessSummaryTitle}${zh.common.help}`}
+                  />
+                </Row>
                 {onOpenSshAccess ? (
                   <Button
                     size="sm"
@@ -1055,45 +1089,17 @@ export function FirewallSegment({
                   </dd>
                 </div>
               </dl>
-              <span className="ui-field-help">
-                {publicSshServerClosed
-                  ? zh.hostOps.firewallRules.sshPublicClosedHint
-                  : zh.hostOps.firewallRules.sshPublicOpenHint}
-              </span>
             </Stack>
-            {fw.mode === 'open' && fw.serverMode === 'open' ? (
-              <Row gap={3} wrap align="center" justify="between">
-                <span className="ui-field-help">
-                  {zh.hostOps.firewallRules.quickAllowlistHint}
-                </span>
-                <Button
-                  label={zh.hostOps.firewallRules.quickAllowlistLabel}
-                  icon="shield"
-                  variant="primary"
-                  size="sm"
-                  loading={fw.applying}
-                  disabled={disabled || !fw.canEdit || fw.applying}
-                  disabledReason={
-                    disabled
-                      ? zh.channels.controlFailed
-                      : fw.readOnly
-                        ? zh.hostOps.noPriv
-                        : fw.awaiting
-                          ? zh.hostOps.firewallRules.waitConfirmFirst
-                          : zh.hostOps.firewallRules.unsupported
-                  }
-                  onClick={() => {
-                    setQuickAllowlistRevert(true);
-                    fw.changeMode('allowlist');
-                    setApplyConfirmOpen(true);
-                  }}
-                />
-              </Row>
-            ) : null}
             {fw.mode === 'allowlist' ? (
               <Stack gap={2}>
-                <Row gap={2} wrap>
-                  <span className="ui-field-label">{zh.hostOps.firewallRules.appPortsTitle}</span>
+                <Row gap={2} wrap align="center">
+                  <Row gap={1} align="center">
+                    <span className="ui-field-label">{zh.hostOps.firewallRules.appPortsTitle}</span>
+                    <HelpTip
+                      content={zh.hostOps.firewallRules.allowlistAutoSyncHint}
+                      label={`${zh.hostOps.firewallRules.appPortsTitle}${zh.common.help}`}
+                    />
+                  </Row>
                   {fw.appPorts.length > 0 ? (
                     fw.appPorts.map((item) => (
                       <Badge
@@ -1106,16 +1112,13 @@ export function FirewallSegment({
                     <span className="ui-field-help">{zh.hostOps.firewallRules.appPortsEmpty}</span>
                   )}
                 </Row>
-                <span className="ui-field-help">
-                  {zh.hostOps.firewallRules.allowlistAutoSyncHint}
-                </span>
                 <Checkbox
                   checked={fw.closePublicSsh}
                   disabled={disabled || !fw.canEdit}
                   label={fmt(zh.hostOps.firewallRules.closePublicSshLabel, { ports: sshPortsText })}
                   description={
                     wgTargetLabel
-                      ? `${fmt(zh.hostOps.firewallRules.closePublicSshDescWithWg, { ports: sshPortsText })}${wgTargetLabel}`
+                      ? `WireGuard：${wgTargetLabel}`
                       : fmt(zh.hostOps.firewallRules.closePublicSshDescNoWg, { ports: sshPortsText })
                   }
                   onChange={(checked) => fw.setClosePublicSsh(checked)}
@@ -1226,12 +1229,13 @@ export function FirewallSegment({
             }}
           />
         )}
+        {fw.rules.some((rule) => rule.locked) ? (
+          <HelpTip
+            content={zh.hostOps.firewallRules.lockedHint}
+            label={`${zh.hostOps.firewallRules.locked}${zh.common.help}`}
+          />
+        ) : null}
       </Row>
-
-      {/* 锁定规则提示放行内徽章集合之外的信息位 */}
-      {fw.rules.some((rule) => rule.locked) ? (
-        <span className="ui-field-help">{zh.hostOps.firewallRules.lockedHint}</span>
-      ) : null}
 
       {!offlineNoCache && fw.liveRuleset ? (
         <AdvancedSection title={zh.hostOps.firewallRules.liveRulesetTitle}>

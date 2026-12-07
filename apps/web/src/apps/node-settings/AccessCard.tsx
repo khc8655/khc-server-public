@@ -234,12 +234,12 @@ export function AccessCard({
     <>
       <Card
         title={zh.nodeSettings.accessTitle}
+        help={zh.nodeSettings.accessDesc}
         action={
           <Button label={actionLabel(action('hub.access.update'))} size="sm" onClick={open} />
         }
       >
         <Stack gap={3}>
-          <span className="ui-muted">{zh.nodeSettings.accessDesc}</span>
           {legacyTunnel ? (
             <Banner tone="warn" title={zh.access.legacyTunnel} />
           ) : null}

@@ -173,6 +173,7 @@ export function PortsSegment({
     <Stack gap={4}>
       <Card
         title={zh.hostOps.portsPool.title}
+        help={zh.hostOps.portsPool.summary}
         action={
           <Row gap={2} wrap>
             <Button
@@ -199,7 +200,6 @@ export function PortsSegment({
         }
       >
         <Stack gap={3}>
-          <span className="ui-field-help">{zh.hostOps.portsPool.summary}</span>
           {error ? <InlineError message={error} /> : null}
           <Table
             rows={hubQuery.isLoading && !hubQuery.data ? undefined : rows}
@@ -217,19 +217,16 @@ export function PortsSegment({
       </Card>
 
       {undeclaredListening.length > 0 ? (
-        <Card title={zh.hostOps.portsPool.undeclaredTitle}>
-          <Stack gap={2}>
-            <span className="ui-field-help">{zh.hostOps.portsPool.undeclaredHint}</span>
-            <Row gap={2} wrap>
-              {undeclaredListening.map((item) => (
-                <Badge
-                  key={`${item.proto}:${item.port}`}
-                  tone="neutral"
-                  label={`${item.proto.toUpperCase()}/${item.port}${item.owner ? ` · ${item.owner}` : ''}`}
-                />
-              ))}
-            </Row>
-          </Stack>
+        <Card title={zh.hostOps.portsPool.undeclaredTitle} help={zh.hostOps.portsPool.undeclaredHint}>
+          <Row gap={2} wrap>
+            {undeclaredListening.map((item) => (
+              <Badge
+                key={`${item.proto}:${item.port}`}
+                tone="neutral"
+                label={`${item.proto.toUpperCase()}/${item.port}${item.owner ? ` · ${item.owner}` : ''}`}
+              />
+            ))}
+          </Row>
         </Card>
       ) : null}
     </Stack>

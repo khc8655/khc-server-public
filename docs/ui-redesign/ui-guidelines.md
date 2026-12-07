@@ -1,9 +1,9 @@
 # 面板 UI 规范（ui-guidelines）
 
-> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
+> 状态：现行 ｜ 最后核验：2026-12-08 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
 > 范围：`apps/web/src` 全部页面与后续 UI 改动
 > 总原则：**一页一套范式**。看状态用状态带/指标，看明细用一张对象表，所有详情与操作都进全页唯一的右侧抽屉。
-> 轻量约束：只复用 `apps/web/src/ui/` 现有组件（Card / Table / Drawer / Dialog / ConfirmDialog / Banner / Badge / Button / Segmented / KeyValue / Stat / Field / CodeBlock / InlineError / EmptyState / Skeleton / Toast / Menu），**不引入任何重型组件库**（不加 antd/MUI/echarts/xterm 等），不做多层弹窗与重动效。
+> 轻量约束：只复用 `apps/web/src/ui/` 现有组件（Card / Table / Drawer / Dialog / ConfirmDialog / Banner / Badge / Button / HelpTip / Segmented / KeyValue / Stat / Field / CodeBlock / InlineError / EmptyState / Skeleton / Toast / Menu），**不引入任何重型组件库**（不加 antd/MUI/echarts/xterm 等），不做多层弹窗与重动效。
 > **设计令牌唯一权威：`apps/web/src/styles/tokens.css`**（见 §8.8）。本文只写变量名与用途，不复制 hex 值。
 > **参考样例（非权威）**：[`examples/2026-11-05/demo.html`](examples/2026-11-05/demo.html)。样例用于对照形态与走查；与本文、`page-specs.md`、`tokens.css` 冲突时，以后三者为准（见 §11）。
 
@@ -116,7 +116,7 @@
 | 绿 ok | 在线 / 已生效 / 正常 | Badge(ok)、StatusDot |
 | 琥珀 warn | 待生效 / 临期（证书 ≤30 天）/ 需关注 | Badge(warn)、Banner |
 | 红 danger | 失败 / 离线 / 危险操作 | Badge(danger)、Banner、Button(danger) |
-| 蓝 info | 信息圆点 / 焦点环（2026-11-12 起不再用于徽标底色） | StatusDot(info)、focus |
+| 蓝 accent / info | 主操作按钮（`--accent-solid` 亮科技蓝）、焦点环、信息横幅与圆点（不用于徽标底色） | Button(primary)、Banner(info)、StatusDot(info)、focus |
 | 灰 | 未安装 / 未配置 / 未读取 / 停用 / 分类标注 / 次要文字 | 默认 Badge、text-3 |
 
 正常状态不大面积铺绿色；颜色只给异常和分类。**「未安装」「未配置」一律用灰，不用琥珀或红色，也不生成告警 Banner**；只有 Caddy（必装）缺失才算异常。**「未安装」（Agent 明确 `installed === false`）与「未读取」（拿不到 `/state`）是两个词，不得合并**：前者是事实，后者是未知。
@@ -188,7 +188,7 @@
 
 - 按钮 = 动词开头（添加、导出、重启、删除、刷新）；不用"操作""管理""处理"这类空词。
 - 配置按钮二选一：保存后立即 apply 用"保存并生效"（`zh.common.saveAndApply`）；仅写草稿用"保存"（`zh.common.save`）；不得用"提交/确定"代替。
-- 每个页面只有一个主操作按钮；次操作用 ghost/text，且不与主操作同色同级。
+- 每个页面只有一个主操作按钮（`--accent-solid` 亮科技蓝）；次操作用默认描边或 ghost，不与主操作同色同级。
 - 危险确认标题 = "删除{对象}？"；正文写后果与影响范围；不写"确定要…吗？"这类废话。
 - 空态标题 = "还没有{对象}"；描述给下一步，不写营销式长句；只放一个引导按钮。
 - 错误文案 = 发生了什么 + 影响 + 下一步（如"证书签发失败：DNS 凭据无权限。检查 Cloudflare Token 后重试"）；禁止只写"未知错误"，禁止出现凭据、token、堆栈。
@@ -208,7 +208,7 @@
   - 旧规范副本（含 v2.2 的 tokens.css）已归档，仅作历史参考，**不得作为取值来源**；
   - 若令牌语义变化影响交互范式（如颜色语义表 §8.1），同 PR 更新本文件对应小节。
 - 页面标题 `--fs-xl`(20) / 卡片标题 `--fs-md`(14) / 正文 `--fs-sm`(13) 或 `--fs-md`(14) / 辅助 `--fs-xs`(12)；间距、宽度与内距见 §8.9，字号层级见 §8.10。所有取值引用令牌，不在页面或业务组件写死 px。
-- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（等宽数字/代码/密钥）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、`--r-xs`（4px 小圆角）、`--h-control-sm`（26px 小控件高）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
+- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（等宽数字/代码/密钥）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、`--r-xs`（4px 小圆角）、`--h-control-sm`（28px 小控件高）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
 - **保留的组件内部尺寸（有意保留，不是待办）**：`apps/web/src/ui/ui.css` 仍有 59 条尺寸类字面量（列宽、容器宽、min/max 约束、单组件几何、`.ui-kbd` 18px 固定行高）。它们无跨组件复用语义，或收敛必须改变布局；逐条原因见 `docs/verification/2026-11-05/ui-css-token-audit.md` §9.3。新增代码不得再写死。
 
 ### 8.9 布局与栅格
@@ -269,7 +269,8 @@
 | **Drawer 全页唯一抽屉** | 详情、编辑、确认、结果反馈的唯一容器 | 每页一个实例；标题 + 上下文行 + 正文 + 底部操作区；Esc 关闭；脏状态拦截；≤639 全屏 | 抽屉里再弹 Dialog；抽屉里再开抽屉；同时开两个抽屉 |
 | **SaveBar 保存条** | 配置表单的提交区 | 左侧说明后果；右侧 [放弃修改] + 主保存按钮（立即 apply 用"保存并生效"，仅草稿用"保存"）；未改动时按钮 disabled 并给出原因；保存中 loading | 页头与 SaveBar 使用不同动作/文案；出现第三个保存入口；脏状态自动提交 |
 | **ConfirmAction 确认框** | L2/L3 危险动作 | 级别由 `registry/actions.ts` 决定；L2 说明后果 + 危险色确认；L3 必须输入对象名；仅页面级使用 | 页面自行判断等级；在抽屉内叠确认框；把 L1 也弹框 |
-| **Banner / InlineError / Toast** | 状态与反馈 | Banner 用于页面级/表格上方持续状态；InlineError 用于加载/操作失败并带 [重试]；Toast 只用于成功，4 秒消失 | 用 Toast 报错；用 Banner 放一次性成功消息；错误里回显凭据 |
+| **Banner / InlineError / Toast** | 三级状态与反馈 | Banner 统一 3px 左侧语义色条，**仅用于动态异常/待办/危险后果**（`danger`/`warn`/`info` 浅蓝提醒）；InlineError 用于加载/操作失败并带 [重试]；Toast 只用于成功 | 用 Banner 铺静态说明文字；用 Toast 报错；用 Banner 放一次性成功消息；错误里回显凭据 |
+| **HelpTip 悬停说明** | 卡片标题、选项与字段旁的静默解释 | 使用 `Card.help` 或 `<HelpTip>`（`16px` `info` 图标），支持悬停/聚焦展示与点击固定（Esc/外部点击关闭），兼容移动端触控 | 把多行静态解释直接平铺在卡片正文或灰色 Banner 中挤占首屏 |
 | **EmptyState / Skeleton** | 空态与加载态 | EmptyState = 图标 + 标题 + 描述 + 唯一引导按钮；Skeleton 用于 Stat 与表格首屏（3–5 行） | 空态放多个主按钮；加载时显示空态；骨架尺寸与真实内容差异过大 |
 | **Segmented / Tabs** | 同层对象分组 | Segmented 用于页内互斥分段（≤5 项）；Tabs 用于单对象详情（≤4 项）；当前项唯一高亮 | 用 Segmented 做导航层级；Tabs 超过 4 个；两种切换器混用 |
 | **KeyValue / CodeBlock** | 只读详情与命令 | Key 用 `--text-3`，Value 用 `--text`；命令/密钥用 `--mono` + 复制按钮 | 长文本撑破抽屉；密钥明文常驻 |
@@ -288,7 +289,7 @@
 ### 8.12 交互约束
 
 - **行内可见按钮 ≤2**（1 主 1 危）；其余动作进 `⋯` 菜单。表格行的 `rowActions` 一律走菜单，不在单元格并排铺按钮。
-- **每页只有一个主操作**；页头次操作最多 1 个，且为 ghost/text。配置页允许同一"保存并生效"动作同时出现在页头与底部 SaveBar，但文案、loading、禁用状态必须完全一致；不得再出现第三个保存入口。
+- **每页只有一个主操作 & 两档按钮尺码**：页头主操作、次操作与 `⋯` 菜单按钮统一 `md`（32px 高，均带清晰边框/底色对齐基线）；卡片右上角与内联工具栏用 `sm`（28px 高）；抽屉与对话框底部统一 `md`（32px）。配置页允许同一"保存并生效"动作同时出现在页头与底部 SaveBar，但文案、loading、禁用状态必须完全一致；不得再出现第三个保存入口。
 - **唯一详情入口**：行点击进入抽屉/详情；不得同时提供"行点击 + 查看按钮 + 右上角详情链接"三套入口。菜单只放非详情动作（导出、删除、运维等）。
 - **确认等级只认动作注册表**：L1 直接执行 + Toast；L2 ConfirmAction（说明后果）；L3 输入对象名解锁。页面不得自行升降级，也不得对 L1 动作加弹窗。
 - **禁止抽屉内再弹 Dialog**；危险动作按 §8.3 的"关闭抽屉 → 页面级确认 → 结果反馈"顺序。

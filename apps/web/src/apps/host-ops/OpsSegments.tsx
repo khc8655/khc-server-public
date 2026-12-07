@@ -816,7 +816,7 @@ export function CronEntryForm({
 
   return (
     <Stack gap={3}>
-      <Banner tone="info" title={zh.hostOps.cron.formHint} />
+      <span className="ui-field-help">{zh.hostOps.cron.formHint}</span>
       <Field
         id="hostops-cron-name"
         label={zh.fields.name}

@@ -366,8 +366,12 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
   it('备份分区展示导出说明与入口；导出触发 GET 并显示下载文件名', async () => {
     await renderRoute('/hubs/tyo-1/settings');
     await openBackupSegment();
-    expect(await screen.findByText('备份范围')).toBeTruthy();
-    expect(screen.getByText(/不含节点 token、证书私钥或 DNS 凭据/)).toBeTruthy();
+    const helpBtn = await screen.findByRole('button', { name: '备份与恢复说明' });
+    expect(screen.queryByText(/不含节点 token、证书私钥或 DNS 凭据/)).toBeNull();
+    await userEvent.click(helpBtn);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('备份范围');
+    expect(tip.textContent).toContain('不含节点 token、证书私钥或 DNS 凭据');
     expect(screen.getByRole('button', { name: '导出备份' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '导入备份…' })).toBeTruthy();
 

@@ -607,7 +607,7 @@ export function PageHeader({
                 label={actionLabel(action)}
                 icon={actionMeta(action).icon}
                 variant="default"
-                size="sm"
+                size="md"
                 loading={pendingAction === action.id}
                 disabled={state.disabled}
                 disabledReason={state.reason}
@@ -618,6 +618,8 @@ export function PageHeader({
           {moreActions && moreActions.length > 0 ? (
             <MenuButton
               label={zh.common.more}
+              variant="default"
+              size="md"
               items={moreActions.map((action) => ({
                 id: action.id,
                 label: actionLabel(action),

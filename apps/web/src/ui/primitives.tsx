@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -532,6 +533,147 @@ export function Truncate({ text, mode = 'end', as = 'span', focusable = true }: 
         {text}
       </span>
       {tooltip}
+    </>
+  );
+}
+
+/* --------------------------------------------------------------- HelpTip */
+
+export interface HelpTipProps {
+  /** 悬停 / 聚焦 / 点击展示的完整说明，替代铺满页面的静态解释文本。 */
+  content: string;
+  /** 图标按钮无障碍名称（默认「查看说明」）。 */
+  label?: string;
+}
+
+/**
+ * 轻量悬停/点击说明图标（ui-guidelines §8.6）：
+ * 桌面 hover / focus 自动弹出提示气泡，移动端或点击可固定展开，Esc 或外部点击收起。
+ */
+export function HelpTip({ content, label }: HelpTipProps) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tipRef = useRef<HTMLSpanElement | null>(null);
+  const timer = useRef<number | null>(null);
+  const tipId = useId();
+  const [pinned, setPinned] = useState(false);
+  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
+
+  const clearTimer = () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+  };
+
+  const openTip = (delay: number) => {
+    clearTimer();
+    const openNow = () => {
+      const node = triggerRef.current;
+      if (!node) return;
+      const rect = node.getBoundingClientRect();
+      setTip({ x: rect.left, y: rect.bottom + TIP_GAP });
+    };
+    if (delay <= 0) {
+      openNow();
+    } else {
+      timer.current = window.setTimeout(openNow, delay);
+    }
+  };
+
+  const closeTip = () => {
+    clearTimer();
+    setPinned(false);
+    setTip(null);
+  };
+
+  useEffect(() => () => clearTimer(), []);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onDown = (event: MouseEvent) => {
+      if (triggerRef.current && event.target instanceof Node && triggerRef.current.contains(event.target)) {
+        return;
+      }
+      closeTip();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        closeTip();
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [pinned]);
+
+  useLayoutEffect(() => {
+    const node = tipRef.current;
+    const anchor = triggerRef.current;
+    if (!tip || !node || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const next = placeTooltip(
+      rect,
+      { width: node.offsetWidth, height: node.offsetHeight },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    if (next.x !== tip.x || next.y !== tip.y) setTip(next);
+  }, [tip]);
+
+  if (!content.trim()) return null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="ui-helptip"
+        aria-label={label ?? zh.common.help}
+        aria-describedby={tip ? tipId : undefined}
+        aria-expanded={tip ? true : false}
+        onMouseEnter={() => openTip(120)}
+        onMouseLeave={() => {
+          if (!pinned) closeTip();
+        }}
+        onFocus={() => openTip(0)}
+        onBlur={() => {
+          if (!pinned) closeTip();
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (pinned) {
+            closeTip();
+          } else {
+            setPinned(true);
+            openTip(0);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && tip) {
+            event.stopPropagation();
+            closeTip();
+          }
+        }}
+      >
+        <Icon name="info" size={14} />
+      </button>
+      {tip && typeof document !== 'undefined'
+        ? createPortal(
+            <span
+              id={tipId}
+              className="ui-tooltip"
+              role="tooltip"
+              ref={tipRef}
+              style={{ top: tip.y, left: tip.x }}
+            >
+              {content}
+            </span>,
+            document.body,
+          )
+        : null}
     </>
   );
 }

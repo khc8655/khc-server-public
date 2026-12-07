@@ -60,6 +60,7 @@ export const zh = {
     refresh: '刷新',
     delete: '删除',
     more: '更多操作',
+    help: '说明',
     loading: '加载中',
     search: '搜索',
     clear: '清除',

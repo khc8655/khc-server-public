@@ -4,7 +4,7 @@
   --bg: #FAFAFA; --surface: #FFFFFF; --surface-2: #F4F4F5; --surface-3: #EDEDEF;
   --border: #E4E4E7; --border-strong: #D4D4D8;
   --text: #18181B; --text-2: #52525B; --text-3: #71717A; --text-on-accent: #FFFFFF;
-  --accent: #2F6BFF; --accent-hover: #1F57E6; --accent-solid: #18181B; --accent-solid-hover: #3F3F46; --accent-soft: #EEF3FF;
+  --accent: #2F6BFF; --accent-hover: #1F57E6; --accent-solid: #2F6BFF; --accent-solid-hover: #1F57E6; --accent-soft: #EEF3FF;
   --ok: #15803D; --ok-soft: #EAF7EE;
   --warn: #B45309; --warn-soft: #FDF4E7;
   --danger: #DC2626; --danger-hover: #B91C1C; --danger-solid: #DC2626; --danger-soft: #FDECEC;
@@ -34,7 +34,7 @@
 
   /* shape */
   --r-xs: 3px; /* 小圆角：标签/按键/复选项 */ --r-sm: 5px; --r-md: 6px; --r-lg: 6px; --r-pill: 999px;
-  --h-control-sm: 26px; /* 小控件：分段项/小按钮/分页 */ --h-control: 32px; /* 默认控件：按钮/输入框/菜单/工具栏搜索与筛选 */ --h-control-lg: 40px; /* 大控件：≤639 的输入框与主按钮 */ --h-row: 44px;
+  --h-control-sm: 28px; /* 小控件：分段项/小按钮/分页 */ --h-control: 32px; /* 默认控件：按钮/输入框/菜单/工具栏搜索与筛选 */ --h-control-lg: 40px; /* 大控件：≤639 的输入框与主按钮 */ --h-row: 44px;
   --h-nav: 34px; /* 导航行高 */
   --size-dot-sm: 6px; /* 徽标内的小状态圆点 */ --size-dot: 7px; /* 状态圆点 */
   --size-spinner: 14px; /* 加载指示器 */
@@ -54,7 +54,7 @@
   --bg: #0A0A0B; --surface: #111113; --surface-2: #18181B; --surface-3: #202024;
   --border: #2A2A30; --border-strong: #3A3A42;
   --text: #F4F4F5; --text-2: #A1A1AA; --text-3: #8B8B94;
-  --accent: #6E9BFF; --accent-hover: #8FB1FF; --accent-solid: #F4F4F5; --accent-solid-hover: #D4D4D8; --accent-soft: #16203A;
+  --accent: #6E9BFF; --accent-hover: #8FB1FF; --accent-solid: #3370FF; --accent-solid-hover: #4A82FF; --accent-soft: #16203A;
   --ok: #4ADE80; --ok-soft: #10261A;
   --warn: #FBBF24; --warn-soft: #2A2110;
   --danger: #F87171; --danger-hover: #FCA5A5; --danger-solid: #D93A3A; --danger-soft: #2C1414;
