@@ -1428,6 +1428,7 @@ export default function WireGuardPage() {
     {
       key: 'name',
       type: 'name',
+      width: '22%',
       header: zh.wireguard.colName,
       value: (row) => row.peer.name,
       dot: (row) => peerTone(row),
@@ -1442,6 +1443,7 @@ export default function WireGuardPage() {
     {
       key: 'status',
       type: 'status',
+      width: '136px',
       header: zh.wireguard.colStatus,
       status: (row) => ({
         ...peerBadge(row, unapplied),
@@ -1451,6 +1453,7 @@ export default function WireGuardPage() {
     {
       key: 'handshake',
       type: 'time',
+      width: '128px',
       header: zh.wireguard.colHandshake,
       value: (row) => (row.runtime?.latestHandshake ? row.runtime.latestHandshake : 0),
     },

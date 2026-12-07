@@ -13,7 +13,6 @@ import { AdvancedSection, OpenPortPicker } from '../../patterns';
 import {
   Banner,
   Button,
-  Card,
   CodeBlock,
   Drawer,
   Field,
@@ -49,9 +48,10 @@ import {
 
 export function GroupCard({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Card title={title}>
+    <section className="ui-drawer-section">
+      <h3 className="ui-drawer-section-title">{title}</h3>
       <Stack gap={4}>{children}</Stack>
-    </Card>
+    </section>
   );
 }
 
@@ -63,38 +63,47 @@ export function HeaderRows({
   onChange: (rows: HeaderRow[]) => void;
 }) {
   return (
-    <Stack gap={2}>
+    <Stack gap={3}>
       {rows.map((row, index) => (
-        <Row gap={2} key={`header-${index}`}>
-          <TextInput
-            id={`site-header-key-${index}`}
-            ariaLabel={zh.sites.headerKey}
-            placeholder={zh.sites.headerKey}
-            value={row.key}
-            mono
-            onChange={(value) =>
-              onChange(rows.map((item, i) => (i === index ? { ...item, key: value } : item)))
-            }
-          />
-          <TextInput
-            id={`site-header-value-${index}`}
-            ariaLabel={zh.sites.headerValue}
-            placeholder={zh.sites.headerValue}
-            value={row.value}
-            mono
-            onChange={(value) =>
-              onChange(rows.map((item, i) => (i === index ? { ...item, value } : item)))
-            }
-          />
-          <Button
-            label={zh.sites.removeRow}
-            icon="x"
-            variant="ghost"
-            size="sm"
-            iconOnly
-            onClick={() => onChange(rows.filter((_, i) => i !== index))}
-          />
-        </Row>
+        <div className="ui-drawer-item" key={`header-${index}`}>
+          <div className="ui-drawer-item-head">
+            <span className="ui-drawer-item-title">{`#${index + 1}`}</span>
+            <Button
+              label={zh.sites.removeRow}
+              icon="x"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            />
+          </div>
+          <div className="ui-drawer-grid-2">
+            <Field id={`site-header-key-${index}`} label={zh.sites.headerKey}>
+              <TextInput
+                id={`site-header-key-${index}`}
+                ariaLabel={zh.sites.headerKey}
+                placeholder={zh.sites.headerKey}
+                value={row.key}
+                mono
+                onChange={(value) =>
+                  onChange(rows.map((item, i) => (i === index ? { ...item, key: value } : item)))
+                }
+              />
+            </Field>
+            <Field id={`site-header-value-${index}`} label={zh.sites.headerValue}>
+              <TextInput
+                id={`site-header-value-${index}`}
+                ariaLabel={zh.sites.headerValue}
+                placeholder={zh.sites.headerValue}
+                value={row.value}
+                mono
+                onChange={(value) =>
+                  onChange(rows.map((item, i) => (i === index ? { ...item, value } : item)))
+                }
+              />
+            </Field>
+          </div>
+        </div>
       ))}
       <Row gap={2}>
         <Button
@@ -116,38 +125,47 @@ export function PathRouteRows({
   onChange: (rows: PathRouteRow[]) => void;
 }) {
   return (
-    <Stack gap={2}>
+    <Stack gap={3}>
       {rows.map((row, index) => (
-        <Row gap={2} key={`route-${index}`}>
-          <TextInput
-            id={`site-route-path-${index}`}
-            ariaLabel={zh.sites.pathPlaceholder}
-            placeholder={zh.sites.pathPlaceholder}
-            value={row.path}
-            mono
-            onChange={(value) =>
-              onChange(rows.map((item, i) => (i === index ? { ...item, path: value } : item)))
-            }
-          />
-          <TextInput
-            id={`site-route-upstreams-${index}`}
-            ariaLabel={zh.sites.upstreamPlaceholder}
-            placeholder={zh.sites.upstreamPlaceholder}
-            value={row.upstreams}
-            mono
-            onChange={(value) =>
-              onChange(rows.map((item, i) => (i === index ? { ...item, upstreams: value } : item)))
-            }
-          />
-          <Button
-            label={zh.sites.removeRow}
-            icon="x"
-            variant="ghost"
-            size="sm"
-            iconOnly
-            onClick={() => onChange(rows.filter((_, i) => i !== index))}
-          />
-        </Row>
+        <div className="ui-drawer-item" key={`route-${index}`}>
+          <div className="ui-drawer-item-head">
+            <span className="ui-drawer-item-title">{`#${index + 1}`}</span>
+            <Button
+              label={zh.sites.removeRow}
+              icon="x"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            />
+          </div>
+          <div className="ui-drawer-grid-2">
+            <Field id={`site-route-path-${index}`} label={zh.sites.pathPlaceholder}>
+              <TextInput
+                id={`site-route-path-${index}`}
+                ariaLabel={zh.sites.pathPlaceholder}
+                placeholder={zh.sites.pathPlaceholder}
+                value={row.path}
+                mono
+                onChange={(value) =>
+                  onChange(rows.map((item, i) => (i === index ? { ...item, path: value } : item)))
+                }
+              />
+            </Field>
+            <Field id={`site-route-upstreams-${index}`} label={zh.sites.upstreamPlaceholder}>
+              <TextInput
+                id={`site-route-upstreams-${index}`}
+                ariaLabel={zh.sites.upstreamPlaceholder}
+                placeholder={zh.sites.upstreamPlaceholder}
+                value={row.upstreams}
+                mono
+                onChange={(value) =>
+                  onChange(rows.map((item, i) => (i === index ? { ...item, upstreams: value } : item)))
+                }
+              />
+            </Field>
+          </div>
+        </div>
       ))}
       <Row gap={2}>
         <Button
@@ -759,7 +777,7 @@ export function SiteDrawer({
         <AdvancedSection title={zh.common.advancedSection} forceOpen={advancedError}>
           <Stack gap={4}>
             {form.kind === 'proxy' ? (
-              <Card>
+              <section className="ui-drawer-section">
                 <Field
                   id="site-path-routes"
                   label={zh.sites.pathRoutes}
@@ -772,7 +790,7 @@ export function SiteDrawer({
                     onChange={(pathRoutes) => onChange({ pathRoutes })}
                   />
                 </Field>
-              </Card>
+              </section>
             ) : null}
             <GroupCard title={zh.sites.groupSecurity}>
           <Field

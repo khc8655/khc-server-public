@@ -246,6 +246,7 @@ export function AppManifests() {
     {
       key: 'name',
       type: 'name',
+      width: '24%',
       header: '应用',
       value: (item) => item.manifest?.name ?? item.id,
       dot: (item) => (item.invalid ? 'danger' : item.enabled ? 'ok' : 'neutral'),
@@ -261,8 +262,8 @@ export function AppManifests() {
         );
       },
     },
-    { key: 'id', type: 'mono', header: 'ID', value: (item) => item.id },
-    { key: 'version', type: 'mono', header: '版本', value: (item) => item.manifest?.version ?? '—' },
+    { key: 'id', type: 'mono', width: '140px', header: 'ID', value: (item) => item.id },
+    { key: 'version', type: 'mono', width: '112px', header: '版本', value: (item) => item.manifest?.version ?? '—' },
     {
       key: 'user',
       type: 'text',
@@ -275,6 +276,7 @@ export function AppManifests() {
     {
       key: 'state',
       type: 'status',
+      width: '116px',
       header: '状态',
       value: (item) => (item.invalid ? '格式异常' : item.enabled ? '启用' : '停用'),
       status: (item) => ({

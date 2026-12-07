@@ -599,6 +599,7 @@ export default function CertificatesPage({
     {
       key: 'name',
       type: 'name',
+      width: '18%',
       header: zh.certs.colName,
       value: (cert) => cert.name,
       dot: (cert) => certTone(cert.notAfter),
@@ -613,6 +614,7 @@ export default function CertificatesPage({
     {
       key: 'issuer',
       type: 'text',
+      width: '140px',
       header: zh.certs.colIssuer,
       value: (cert) =>
         cert.acmeProvider === 'cf-dns01'
@@ -628,6 +630,7 @@ export default function CertificatesPage({
     {
       key: 'expiry',
       type: 'status',
+      width: '132px',
       header: zh.certs.colExpiry,
       status: (cert) => {
         const days = daysUntil(cert.notAfter);
@@ -647,12 +650,14 @@ export default function CertificatesPage({
     {
       key: 'sync',
       type: 'text',
+      width: '104px',
       header: '同步方式',
       value: (cert) => (cert.autoSync ? '自动同步' : '手动同步'),
     },
     {
       key: 'source',
       type: 'text',
+      width: '124px',
       header: zh.certs.colSource,
       value: (cert) => {
         if (!cert.sourceNodeId) return zh.certs.sourceGlobal;

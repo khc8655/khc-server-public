@@ -15,6 +15,7 @@ import {
   type HostOpsFirewallProtectedPorts,
   type HostOpsFirewallRule,
   type HostOpsFirewallShow,
+  type HostOpsSshdStatus,
   type HostOpsTaskProgress,
   type HostOpsVersion,
 } from '../../data/hostOps';
@@ -111,6 +112,9 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     wgPorts: [],
     fixedPorts: [],
   });
+  const [sshd, setSshd] = useState<HostOpsSshdStatus | null>(null);
+  const [confirmedAt, setConfirmedAt] = useState<number | null>(null);
+  const [rolledBackAt, setRolledBackAt] = useState<number | null>(null);
   const [version, setVersion] = useState<HostOpsVersion | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadedAt, setLoadedAt] = useState(0);
@@ -173,6 +177,9 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     setWgInterfaces(data.wgInterfaces);
     setWgSubnets(data.wgSubnets);
     setProtectedPorts(data.protected ?? { sshPorts: [], wgPorts: [], fixedPorts: [] });
+    setSshd(data.sshd ?? null);
+    setConfirmedAt(data.confirmedAt ?? null);
+    setRolledBackAt(data.rolledBackAt ?? null);
     setLoadedAt(Date.now());
     if (!preserveLocal) {
       setRules(data.rules);
@@ -607,7 +614,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     rules, draft, version, loading, loadedAt, installingNft, error, phase, countdown,
     rollbackReason,
     mode, serverMode, closePublicSsh, serverClosePublicSsh, appPorts, wgInterfaces, wgSubnets,
-    protectedPorts,
+    protectedPorts, sshd, confirmedAt, rolledBackAt,
     applying, confirming, taskProgress, validationError, draftError, fieldErrors,
     readOnly, unsupported, canEdit, awaiting, dirtyDraft, pendingApply, changedCount, summary,
     errorRetry,
@@ -623,6 +630,13 @@ function modeName(mode: HostOpsFirewallMode): string {
   return mode === 'allowlist'
     ? zh.hostOps.firewallRules.modeAllowlist
     : zh.hostOps.firewallRules.modeOpen;
+}
+
+function formatSshPortsText(ports: readonly number[]): string {
+  const unique = Array.from(
+    new Set(ports.filter((port) => Number.isInteger(port) && port >= 1 && port <= 65535)),
+  );
+  return unique.length > 0 ? unique.join(' / ') : '22';
 }
 
 /**
@@ -658,10 +672,11 @@ function FirewallApplySummary({
       : zh.hostOps.firewallRules.summaryNoRuleChange,
   );
   if (summary.closeSshTo !== summary.closeSshFrom) {
+    const sshPortsText = formatSshPortsText(fw.protectedPorts.sshPorts);
     lines.push(
       summary.closeSshTo
-        ? zh.hostOps.firewallRules.summaryCloseSsh
-        : zh.hostOps.firewallRules.summaryOpenSsh,
+        ? fmt(zh.hostOps.firewallRules.summaryCloseSsh, { ports: sshPortsText })
+        : fmt(zh.hostOps.firewallRules.summaryOpenSsh, { ports: sshPortsText }),
     );
   }
   const toAllowlist = summary.modeTo === 'allowlist' && summary.modeFrom !== 'allowlist';
@@ -734,6 +749,8 @@ export function FirewallSegment({
   onOpenEdit,
   listening = null,
   keepPorts = [],
+  sshdFallback = null,
+  onOpenSshAccess,
 }: {
   fw: FirewallState;
   hubName: string;
@@ -743,6 +760,9 @@ export function FirewallSegment({
   listening?: readonly ListeningPort[] | null;
   /** 已知会被保留的端口（Agent 入口等）。 */
   keepPorts?: readonly number[];
+  /** 旧 Agent 的 fw.show 未携带 sshd 时，由外层 keys.list 回退传入。 */
+  sshdFallback?: HostOpsSshdStatus | null;
+  onOpenSshAccess?: () => void;
 }) {
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
@@ -753,6 +773,17 @@ export function FirewallSegment({
   const reason = fw.version?.nftUnavailableReason;
   const canInstallNft = fw.version?.nftInstallable === true || reason === 'missing_pkg';
   const wgTargetLabel = [...fw.wgInterfaces, ...fw.wgSubnets].join(' / ');
+  const effectiveSshd = fw.sshd ?? sshdFallback ?? null;
+  const effectiveSshPorts =
+    fw.protectedPorts.sshPorts.length > 0
+      ? fw.protectedPorts.sshPorts
+      : (effectiveSshd?.ports ?? []);
+  const sshPortsText = formatSshPortsText(effectiveSshPorts);
+  const publicSshServerClosed = fw.serverMode === 'allowlist' && fw.serverClosePublicSsh;
+  const showLastRollbackNote =
+    fw.phase === 'idle' &&
+    fw.rolledBackAt !== null &&
+    (fw.confirmedAt === null || fw.rolledBackAt > fw.confirmedAt);
   // 离线且本次会话从未读到防火墙：不展示默认的「宽松放行 / 没有规则」假状态（#08）。
   const offlineNoCache = disabled && !fw.loadedAt;
 
@@ -760,26 +791,29 @@ export function FirewallSegment({
     {
       key: 'action',
       type: 'name',
+      width: '80px',
       header: zh.hostOps.firewallRules.action,
       value: (rule) =>
         rule.action === 'allow' ? zh.hostOps.firewallRules.allow : zh.hostOps.firewallRules.deny,
-      // 动作是配置不是健康状态：不用状态色（render #11）
     },
     {
       key: 'proto',
-      type: 'text',
+      type: 'mono',
+      width: '76px',
       header: zh.hostOps.firewallRules.proto,
       value: (rule) => rule.proto || '—',
     },
     {
       key: 'port',
-      type: 'text',
+      type: 'mono',
+      width: '104px',
       header: zh.hostOps.firewallRules.port,
       value: (rule) => rule.port,
     },
     {
       key: 'source',
       type: 'mono',
+      width: '176px',
       header: zh.hostOps.firewallRules.source,
       value: (rule) => rule.source,
     },
@@ -792,7 +826,8 @@ export function FirewallSegment({
     {
       key: 'locked',
       type: 'status',
-      header: zh.hostOps.firewallRules.locked,
+      width: '112px',
+      header: zh.hostOps.firewallRules.lockedColHeader,
       status: (rule) =>
         rule.locked
           ? { tone: 'neutral', label: zh.hostOps.firewallRules.locked }
@@ -854,6 +889,9 @@ export function FirewallSegment({
         />
       ) : null}
       {fw.readOnly ? <Banner tone="warn" title={zh.hostOps.noPriv} /> : null}
+      {showLastRollbackNote ? (
+        <Banner tone="info" title={zh.hostOps.firewallRules.lastChangeRolledBackBanner} />
+      ) : null}
       {!offlineNoCache ? <Banner tone="info" title={zh.hostOps.firewallRules.allowHint} /> : null}
       <OfflineCacheNote disabled={disabled} updatedAt={fw.loadedAt} />
       {fw.unsupported ? (
@@ -941,6 +979,62 @@ export function FirewallSegment({
                 ))}
               </Row>
             ) : null}
+            <Stack gap={2}>
+              <Row gap={2} wrap align="center" justify="between">
+                <span className="ui-field-label">{zh.hostOps.firewallRules.sshAccessSummaryTitle}</span>
+                {onOpenSshAccess ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    label={zh.hostOps.firewallRules.sshManageAction}
+                    onClick={onOpenSshAccess}
+                  />
+                ) : null}
+              </Row>
+              <dl className="ui-kv">
+                <div className="ui-kv-row is-wrap">
+                  <dt className="ui-kv-key">{zh.hostOps.firewallRules.sshPortLabel}</dt>
+                  <dd className="ui-kv-value is-wrap">
+                    <Row gap={2} wrap align="center">
+                      <Badge
+                        tone={publicSshServerClosed ? 'warn' : 'ok'}
+                        label={
+                          publicSshServerClosed
+                            ? zh.hostOps.firewallRules.sshPublicClosedBadge
+                            : zh.hostOps.firewallRules.sshPublicOpenBadge
+                        }
+                      />
+                      <span className="ui-muted mono">{`端口 ${sshPortsText}`}</span>
+                      {fw.closePublicSsh !== fw.serverClosePublicSsh ? (
+                        <Badge tone="info" label={zh.hostOps.firewallRules.sshPendingTag} />
+                      ) : null}
+                    </Row>
+                  </dd>
+                </div>
+                <div className="ui-kv-row is-wrap">
+                  <dt className="ui-kv-key">{zh.hostOps.firewallRules.sshPasswordLabel}</dt>
+                  <dd className="ui-kv-value is-wrap">
+                    {effectiveSshd ? (
+                      <Badge
+                        tone={effectiveSshd.passwordAuthentication ? 'warn' : 'info'}
+                        label={
+                          effectiveSshd.passwordAuthentication
+                            ? zh.hostOps.firewallRules.sshPasswordOpenBadge
+                            : zh.hostOps.firewallRules.sshPasswordClosedBadge
+                        }
+                      />
+                    ) : (
+                      <span className="ui-muted">{zh.hostOps.firewallRules.sshPasswordUnknown}</span>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              <span className="ui-field-help">
+                {publicSshServerClosed
+                  ? zh.hostOps.firewallRules.sshPublicClosedHint
+                  : zh.hostOps.firewallRules.sshPublicOpenHint}
+              </span>
+            </Stack>
             {fw.mode === 'open' && fw.serverMode === 'open' ? (
               <Row gap={3} wrap align="center" justify="between">
                 <span className="ui-field-help">
@@ -992,11 +1086,11 @@ export function FirewallSegment({
                 <Checkbox
                   checked={fw.closePublicSsh}
                   disabled={disabled || !fw.canEdit}
-                  label={zh.hostOps.firewallRules.closePublicSshLabel}
+                  label={fmt(zh.hostOps.firewallRules.closePublicSshLabel, { ports: sshPortsText })}
                   description={
                     wgTargetLabel
-                      ? `${zh.hostOps.firewallRules.closePublicSshDescWithWg}${wgTargetLabel}`
-                      : zh.hostOps.firewallRules.closePublicSshDescNoWg
+                      ? `${fmt(zh.hostOps.firewallRules.closePublicSshDescWithWg, { ports: sshPortsText })}${wgTargetLabel}`
+                      : fmt(zh.hostOps.firewallRules.closePublicSshDescNoWg, { ports: sshPortsText })
                   }
                   onChange={(checked) => fw.setClosePublicSsh(checked)}
                 />
@@ -1097,9 +1191,7 @@ export function FirewallSegment({
 
       {/* 锁定规则提示放行内徽章集合之外的信息位 */}
       {fw.rules.some((rule) => rule.locked) ? (
-        <Row gap={2}>
-          <Badge tone="neutral" label={zh.hostOps.firewallRules.lockedHint} />
-        </Row>
+        <span className="ui-field-help">{zh.hostOps.firewallRules.lockedHint}</span>
       ) : null}
 
       <ConfirmAction
@@ -1140,11 +1232,14 @@ export function FirewallSegment({
       <ConfirmAction
         open={closeSshConfirmOpen}
         action={action('hostOps.fwClosePublicSsh')}
-        title={fmt(zh.hostOps.firewallRules.closePublicSshTitle, { name: hubName })}
+        title={fmt(zh.hostOps.firewallRules.closePublicSshTitle, {
+          name: hubName,
+          ports: sshPortsText,
+        })}
         body={
           fw.wgInterfaces.length > 0 || fw.wgSubnets.length > 0
-            ? zh.hostOps.firewallRules.closePublicSshBody
-            : zh.hostOps.firewallRules.closePublicSshBodyNoWg
+            ? fmt(zh.hostOps.firewallRules.closePublicSshBody, { ports: sshPortsText })
+            : fmt(zh.hostOps.firewallRules.closePublicSshBodyNoWg, { ports: sshPortsText })
         }
         confirmLabel={zh.hostOps.firewallRules.closePublicSshConfirm}
         targetName={hubName}

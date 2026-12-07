@@ -32,12 +32,12 @@ import {
   type HostOpsSlimService,
 } from '../../data/hostOps';
 import {
+  Badge,
   Banner,
   Button,
   Card,
   CodeBlock,
   Field,
-  KeyValue,
   Row,
   Segmented,
   Select,
@@ -259,6 +259,7 @@ export function ServicesSegment({
     {
       key: 'unit',
       type: 'name',
+      width: '24%',
       header: zh.hostOps.svc.unit,
       value: (service) => service.unit,
       dot: (service) => serviceRowTone(service.unit, service.active),
@@ -266,6 +267,7 @@ export function ServicesSegment({
     {
       key: 'state',
       type: 'status',
+      width: '168px',
       header: zh.fields.status,
       status: (service) => ({
         tone: serviceRowTone(service.unit, service.active),
@@ -285,6 +287,7 @@ export function ServicesSegment({
     {
       key: 'unit',
       type: 'name',
+      width: '28%',
       header: zh.hostOps.svc.unit,
       value: (service) => service.unit,
       dot: (service) => (service.running ? 'ok' : 'neutral'),
@@ -655,6 +658,7 @@ export function CronSegment({
     {
       key: 'name',
       type: 'name',
+      width: '22%',
       header: zh.fields.name,
       value: (entry) => entry.name,
       dot: (entry) => (entry.enabled ? 'ok' : 'neutral'),
@@ -663,6 +667,7 @@ export function CronSegment({
     {
       key: 'enabled',
       type: 'status',
+      width: '112px',
       header: zh.fields.status,
       status: (entry) => ({
         tone: entry.enabled ? 'ok' : 'neutral',
@@ -1010,6 +1015,7 @@ export function ProcessesSegment({
     {
       key: 'name',
       type: 'name',
+      width: '20%',
       header: zh.hostOps.process.name,
       value: (process) => process.name,
       render: (process) => {
@@ -1029,6 +1035,7 @@ export function ProcessesSegment({
     {
       key: 'pid',
       type: 'text',
+      width: '80px',
       header: zh.hostOps.process.pid,
       priority: 'low',
       value: (process) => String(process.pid),
@@ -1036,6 +1043,7 @@ export function ProcessesSegment({
     {
       key: 'cpu',
       type: 'number',
+      width: '84px',
       header: zh.hostOps.process.cpu,
       value: (process) => formatPercent(process.cpu),
     },
@@ -1050,12 +1058,14 @@ export function ProcessesSegment({
     {
       key: 'user',
       type: 'text',
+      width: '104px',
       header: zh.hostOps.process.user,
       value: (process) => process.user,
     },
     {
       key: 'mem',
       type: 'number',
+      width: '96px',
       header: zh.hostOps.process.mem,
       value: (process) =>
         process.mem === null ? '—' : formatBytes(process.mem * 1024 * 1024),
@@ -1063,6 +1073,7 @@ export function ProcessesSegment({
     {
       key: 'start',
       type: 'text',
+      width: '104px',
       header: zh.hostOps.process.start,
       value: (process) => processStartTime(process.startTime, hostUptime),
     },
@@ -1161,6 +1172,8 @@ export function KeysSegment({
   writeDisabledReason,
   confirmInline = false,
   onAfterWrite,
+  publicSshClosed = null,
+  onOpenFirewall,
 }: {
   hubId: string;
   target?: string;
@@ -1170,6 +1183,8 @@ export function KeysSegment({
   userOptions?: Array<{ value: string; label: string }>;
   onKeysUserChange?: (user: string) => void;
   connectHost?: string | null;
+  publicSshClosed?: boolean | null;
+  onOpenFirewall?: () => void;
 } & OpsSegmentHostProps) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsKey | null>(null);
@@ -1272,6 +1287,7 @@ export function KeysSegment({
     {
       key: 'fingerprint',
       type: 'name',
+      width: '24%',
       header: zh.hostOps.keys.fingerprint,
       value: (key) => shortFingerprint(key.fingerprint),
       copy: (key) => key.fingerprint,
@@ -1279,6 +1295,7 @@ export function KeysSegment({
     {
       key: 'type',
       type: 'text',
+      width: '124px',
       header: zh.hostOps.keys.type,
       value: (key) => key.type,
     },
@@ -1291,6 +1308,7 @@ export function KeysSegment({
     {
       key: 'source',
       type: 'text',
+      width: '176px',
       header: zh.hostOps.keys.source,
       value: (key) => {
         const source = key.managed ? zh.hostOps.keys.managed : zh.hostOps.keys.manual;
@@ -1389,38 +1407,93 @@ export function KeysSegment({
           }
         >
           <Stack gap={3}>
-            <KeyValue
-              items={[
-                { key: zh.hostOps.keys.kvLoginUser, value: effectiveUser, mono: true },
-                {
-                  key: zh.hostOps.keys.kvPasswordAuth,
-                  value: sshd.passwordAuthentication
-                    ? zh.hostOps.keys.passwordEnabled
-                    : zh.hostOps.keys.passwordDisabled,
-                },
-                {
-                  key: zh.hostOps.keys.kvPubkeyAuth,
-                  value: sshd.pubkeyAuthentication
-                    ? zh.hostOps.keys.pubkeyEnabled
-                    : zh.hostOps.keys.pubkeyDisabled,
-                },
-                {
-                  key: zh.hostOps.keys.kvPort,
-                  value: sshd.ports.length > 1 ? sshd.ports.join(', ') : String(sshd.port),
-                  mono: true,
-                },
-                ...(effectiveUser === 'root' &&
-                (sshd.permitRootLogin === 'no' || sshd.permitRootLogin === 'forced-commands-only')
-                  ? [
-                      {
-                        key: zh.hostOps.keys.kvRootPolicy,
-                        value: zh.hostOps.keys.rootPolicyNoHint,
-                        wrap: true,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
+            <dl className="ui-kv">
+              <div className="ui-kv-row">
+                <dt className="ui-kv-key">{zh.hostOps.keys.kvLoginUser}</dt>
+                <dd className="ui-kv-value mono">{effectiveUser}</dd>
+              </div>
+              <div className="ui-kv-row is-wrap">
+                <dt className="ui-kv-key">{zh.hostOps.keys.kvPasswordAuth}</dt>
+                <dd className="ui-kv-value is-wrap">
+                  <Badge
+                    tone={sshd.passwordAuthentication ? 'warn' : 'info'}
+                    label={
+                      sshd.passwordAuthentication
+                        ? zh.hostOps.keys.passwordEnabled
+                        : zh.hostOps.keys.passwordDisabled
+                    }
+                  />
+                </dd>
+              </div>
+              <div className="ui-kv-row is-wrap">
+                <dt className="ui-kv-key">{zh.hostOps.keys.kvPubkeyAuth}</dt>
+                <dd className="ui-kv-value is-wrap">
+                  <Badge
+                    tone={sshd.pubkeyAuthentication ? 'ok' : 'danger'}
+                    label={
+                      sshd.pubkeyAuthentication
+                        ? zh.hostOps.keys.pubkeyEnabled
+                        : zh.hostOps.keys.pubkeyDisabled
+                    }
+                  />
+                </dd>
+              </div>
+              <div className="ui-kv-row">
+                <dt className="ui-kv-key">{zh.hostOps.keys.kvPort}</dt>
+                <dd className="ui-kv-value mono">
+                  {sshd.ports.length > 1 ? sshd.ports.join(', ') : String(sshd.port)}
+                </dd>
+              </div>
+              {target === HOST_OPS_TARGET_SELF ? (
+                <div className="ui-kv-row is-wrap">
+                  <dt className="ui-kv-key">{zh.hostOps.keys.kvPublicPort}</dt>
+                  <dd className="ui-kv-value is-wrap">
+                    <Row gap={2} wrap align="center">
+                      {publicSshClosed === null ? (
+                        onOpenFirewall ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            label={zh.hostOps.keys.goFirewallCheck}
+                            onClick={onOpenFirewall}
+                          />
+                        ) : (
+                          <span className="ui-muted">—</span>
+                        )
+                      ) : (
+                        <>
+                          <Badge
+                            tone={publicSshClosed ? 'warn' : 'ok'}
+                            label={
+                              publicSshClosed
+                                ? zh.hostOps.keys.publicPortClosedBadge
+                                : zh.hostOps.keys.publicPortOpenBadge
+                            }
+                          />
+                          {onOpenFirewall ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              label={zh.hostOps.keys.goFirewallCheck}
+                              onClick={onOpenFirewall}
+                            />
+                          ) : null}
+                        </>
+                      )}
+                    </Row>
+                  </dd>
+                </div>
+              ) : null}
+              {effectiveUser === 'root' &&
+              (sshd.permitRootLogin === 'no' || sshd.permitRootLogin === 'forced-commands-only') ? (
+                <div className="ui-kv-row is-wrap">
+                  <dt className="ui-kv-key">{zh.hostOps.keys.kvRootPolicy}</dt>
+                  <dd className="ui-kv-value is-wrap">
+                    <span className="ui-kv-text">{zh.hostOps.keys.rootPolicyNoHint}</span>
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
             {loginKeyCount === 0 &&
             keysMeta.defaultLoginUser &&
             keysMeta.defaultLoginUser !== effectiveUser ? (

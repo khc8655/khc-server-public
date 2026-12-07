@@ -761,21 +761,21 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     };
     await Promise.all(Array.from({ length: concurrency }, worker));
 
-    // 存量与 Tunnel 节点首次自动回填位置（仅在 location 为空时最多补 2 台，永不覆盖手填值）
+    // 存量与 Tunnel 节点首次自动回填位置与云厂商（缺 location 或缺 provider 时最多查 2 台，永不覆盖手填值）
     if (deps.geoFetch && probedPublicIpByNode.size > 0) {
       let geoLookups = 0;
       for (const node of nodes) {
         if (geoLookups >= 2) break;
-        if (node.location) continue;
+        if (node.location && node.provider) continue;
         const ip = probedPublicIpByNode.get(node.id);
         if (!ip) continue;
         geoLookups += 1;
         const detected = await lookupIpGeo(ip, deps.geoFetch);
-        if (detected.location) {
-          await deps.nodes.update(node.id, {
-            location: detected.location,
-            ...(!node.provider && detected.provider ? { provider: detected.provider } : {}),
-          });
+        const patch: { location?: string; provider?: string } = {};
+        if (!node.location && detected.location) patch.location = detected.location;
+        if (!node.provider && detected.provider) patch.provider = detected.provider;
+        if (patch.location || patch.provider) {
+          await deps.nodes.update(node.id, patch);
           forgetNode(deps, node.id);
         }
       }
@@ -823,7 +823,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       }
     }
 
-    if (!node.location && deps.geoFetch) {
+    if ((!node.location || !node.provider) && deps.geoFetch) {
       const ip = probedPublicIpByNode.get(node.id);
       if (ip) {
         scheduleBackground(c, backfillNodeLocation(deps, node.id, ip));
@@ -891,7 +891,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
       tls: stateResult.tls,
       now,
     });
-    if (!node.location && overview.publicIp && deps.geoFetch) {
+    if ((!node.location || !node.provider) && overview.publicIp && deps.geoFetch) {
       scheduleBackground(c, backfillNodeLocation(deps, node.id, overview.publicIp));
     }
     const mode = buildNodeMode({
@@ -933,20 +933,21 @@ function scheduleBackground(
   }
 }
 
-/** 后台反查公网 IP 并一次性回填节点位置（仅在 location 仍为空时写入，不覆盖手填值）。 */
+/** 后台反查公网 IP 并一次性回填缺失的节点位置或云厂商（永不覆盖手填值）。 */
 async function backfillNodeLocation(
   deps: AppDeps,
   nodeId: string,
   publicIp: string,
 ): Promise<void> {
   const detected = await lookupIpGeo(publicIp, deps.geoFetch);
-  if (!detected.location) return;
+  if (!detected.location && !detected.provider) return;
   const latest = await deps.nodes.get(nodeId);
-  if (!latest || latest.location) return;
-  await deps.nodes.update(nodeId, {
-    location: detected.location,
-    ...(!latest.provider && detected.provider ? { provider: detected.provider } : {}),
-  });
+  if (!latest || (latest.location && latest.provider)) return;
+  const patch: { location?: string; provider?: string } = {};
+  if (!latest.location && detected.location) patch.location = detected.location;
+  if (!latest.provider && detected.provider) patch.provider = detected.provider;
+  if (!patch.location && !patch.provider) return;
+  await deps.nodes.update(nodeId, patch);
   forgetNode(deps, nodeId);
 }
 

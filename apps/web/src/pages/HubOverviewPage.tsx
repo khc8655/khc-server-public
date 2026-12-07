@@ -518,10 +518,17 @@ export default function HubOverviewPage() {
           </Row>
         ) : null}
 
-        {node.provider?.trim() ? (
+        <Row justify="between" gap={3} wrap>
+          <span className="ui-muted">{zh.hub.provider}</span>
+          <span className={node.provider?.trim() ? undefined : 'ui-muted'}>
+            {node.provider?.trim() || zh.hub.notSet}
+          </span>
+        </Row>
+
+        {node.location?.trim() ? (
           <Row justify="between" gap={3} wrap>
-            <span className="ui-muted">{zh.hub.provider}</span>
-            <span>{node.provider.trim()}</span>
+            <span className="ui-muted">{zh.hub.locationLabel}</span>
+            <span>{node.location.trim()}</span>
           </Row>
         ) : null}
 

@@ -34,12 +34,25 @@ import {
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime } from '../../i18n/format';
+import { parseWireGuardStatus } from '../../data/wireguard';
+import { parseCaddyStatus } from '../../data/sites';
 import { ApiError } from '../../data/client';
 import { AgentCommandDrawer } from './AgentCommandDrawer';
 
-function agentModeLabel(mode: 'wg' | 'caddy' | undefined): string {
+function agentModeLabel(
+  mode: 'wg' | 'caddy' | undefined,
+  adapters?: readonly { name: string; status?: Record<string, unknown> }[],
+): string {
   if (mode === 'wg') return zh.agent.agentModeWg;
   if (mode === 'caddy') return zh.agent.agentModeCaddy;
+  if (adapters) {
+    const wgStatus = parseWireGuardStatus(adapters);
+    const caddyStatus = parseCaddyStatus(adapters);
+    if (wgStatus?.installed === false) {
+      return caddyStatus?.installed ? zh.agent.agentModeCaddyNoWgPkg : zh.agent.agentModeBasicNoWgPkg;
+    }
+    return caddyStatus?.installed ? zh.agent.agentModeCaddyNoWgCfg : zh.agent.agentModeBasicNoWgCfg;
+  }
   return zh.agent.agentModeUnknown;
 }
 
@@ -79,6 +92,10 @@ export function AgentCard({
     setRecheckCount(0);
   };
   const agent = stateQuery.data?.state?.agent;
+  const stateAdapters = (stateQuery.data?.state?.adapters ?? []) as {
+    name: string;
+    status?: Record<string, unknown>;
+  }[];
   const version = agent?.version ?? null;
   const releases = releasesQuery.data ?? null;
   const stateOffline = offline || stateQuery.data?.reachable === false;
@@ -230,7 +247,10 @@ export function AgentCard({
           {agent ? (
             <KeyValue
               items={[
-                { key: zh.agent.runMode, value: agentModeLabel(agent.mode) },
+                {
+                  key: zh.agent.runMode,
+                  value: agentModeLabel(agent.mode, stateQuery.data?.state ? stateAdapters : undefined),
+                },
                 {
                   key: zh.agent.lastSeen,
                   value: lastSeenAt === null ? '—' : formatAbsoluteTime(lastSeenAt),

@@ -719,6 +719,14 @@ function mockApi() {
                 : null,
               mode: fwModeState,
               closePublicSsh: fwClosePublicSshState,
+              sshd: {
+                port: fwSshPortsState[0] ?? 22,
+                ports: fwSshPortsState,
+                pubkeyAuthentication: true,
+                passwordAuthentication: sshPasswordAuth,
+                permitRootLogin: 'prohibit-password',
+                managed: true,
+              },
               appPorts: [
                 { app: 'caddy-site', proto: 'tcp', port: 443 },
                 { app: 'port-forward', proto: 'tcp', port: 9000 },
@@ -2353,19 +2361,24 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
     });
   });
 
-  it('深链 ?seg=ports：录入开放端口区间、从当前监听导入并持久化到节点 openPorts', async () => {
+  it('深链 ?seg=ports：录入开放端口区间自动拆分独立端口、从当前监听导入并持久化到节点 openPorts', async () => {
     await renderRoute('/hubs/tyo-1/ops?seg=ports');
     expect(await screen.findByText('已开放端口池')).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: '录入开放端口' }));
     const drawer = await screen.findByRole('dialog');
-    await userEvent.type(within(drawer).getByLabelText('端口 / 区间'), '20000-20005');
-    await userEvent.click(within(drawer).getByRole('button', { name: '加入列表' }));
+    await userEvent.type(within(drawer).getByLabelText('端口'), '20000-20005');
+    await userEvent.click(within(drawer).getByRole('button', { name: '加入端口池' }));
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
       expect(nodeOpenPortsState).toEqual([
-        { port: '20000-20005', proto: 'both', note: '' },
+        { port: '20000', proto: 'both', note: '' },
+        { port: '20001', proto: 'both', note: '' },
+        { port: '20002', proto: 'both', note: '' },
+        { port: '20003', proto: 'both', note: '' },
+        { port: '20004', proto: 'both', note: '' },
+        { port: '20005', proto: 'both', note: '' },
       ]);
     });
 
@@ -2375,6 +2388,25 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
       expect(nodeOpenPortsState.some((item) => item.port === '443')).toBe(true);
       expect(nodeOpenPortsState.some((item) => item.port === '2019')).toBe(false);
     });
+  });
+
+  it('防火墙动态显示非 22 SSH 端口（250）、双维度 SSH 状态与「系统保留」保护语义', async () => {
+    fwSshPortsState = [250];
+    sshPasswordAuth = false;
+    await renderRoute('/hubs/tyo-1/ops?seg=firewall');
+    expect(await screen.findByText('TCP/250')).toBeTruthy();
+    expect(screen.getByText('公网已放行')).toBeTruthy();
+    expect(screen.getByText('密码登录已关闭（仅密钥可登录）')).toBeTruthy();
+    expect(screen.getAllByText('系统保留').length).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('button', { name: '仅开面板应用' }));
+    expect(await screen.findByLabelText(/关闭公网 SSH 250 端口/)).toBeTruthy();
+    await userEvent.click(screen.getByLabelText(/关闭公网 SSH 250 端口/));
+    await userEvent.click(screen.getByRole('button', { name: '立即生效' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('关闭节点 tyo-1 的公网 SSH 250 端口？')).toBeTruthy();
+    expect(within(dialog).getByText('公网 SSH 250：关闭（仅 WireGuard 内网可登录）')).toBeTruthy();
   });
 
   it('防火墙展示非 22 受保护 SSH 端口，支持「一键关闭非应用端口」L2 确认并在取消时还原', async () => {

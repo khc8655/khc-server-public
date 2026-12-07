@@ -195,10 +195,11 @@ export function SshKeys({
   };
 
   const columns: ColumnDef<SshKey>[] = [
-    { key: 'name', type: 'name', header: zh.sshKeys.colName, value: (key) => key.name },
+    { key: 'name', type: 'name', width: '20%', header: zh.sshKeys.colName, value: (key) => key.name },
     {
       key: 'privateKey',
       type: 'status',
+      width: '128px',
       header: zh.sshKeys.colPrivateKey,
       status: (key) =>
         key.hasPrivateKey
@@ -208,6 +209,7 @@ export function SshKeys({
     {
       key: 'fingerprint',
       type: 'mono',
+      width: '220px',
       header: zh.sshKeys.colFingerprint,
       value: (key) => shortFingerprint(key.fingerprint),
       render: (key) => (
@@ -235,6 +237,7 @@ export function SshKeys({
     {
       key: 'updatedAt',
       type: 'time',
+      width: '120px',
       priority: 'low',
       header: zh.sshKeys.colUpdated,
       value: (key) => key.updatedAt,

@@ -206,7 +206,7 @@ export const nodeOpenPortItemSchema = z.object({
   note: z.string().trim().max(64).default(''),
 });
 export type NodeOpenPortItem = z.infer<typeof nodeOpenPortItemSchema>;
-export const nodeOpenPortsSchema = z.array(nodeOpenPortItemSchema).max(64);
+export const nodeOpenPortsSchema = z.array(nodeOpenPortItemSchema).max(256);
 
 export const nodeSchema = z.object({
   id: z.string().min(1),

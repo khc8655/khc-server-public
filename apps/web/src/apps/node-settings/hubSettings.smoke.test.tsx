@@ -187,6 +187,7 @@ function mockApi() {
           error: null,
           state: {
             host: { hostname: 'tyo-1' },
+            agent: { version: '0.9.0', serverTime: NOW },
             adapters: [
               { name: 'caddy-site', version: '1.0.0', status: { installed: true, running: true } },
               { name: 'wireguard', version: '1.0.0', status: wgStatusMock },
@@ -320,9 +321,13 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(screen.queryByText('app-catalog')).toBeNull();
   });
 
-  it('接入方式抽屉：存量 IP 节点默认 IP 直连，域名模式选记录后同步 domain', async () => {
+  it('节点配置抽屉：存量 IP 节点默认 IP 直连，域名模式选记录后同步 domain，且 Agent 卡无 WireGuard 时不显示未上报', async () => {
     await renderRoute('/hubs/tyo-1/settings');
-    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    expect(await screen.findByText('节点配置')).toBeTruthy();
+    expect(screen.getByText('接入方式')).toBeTruthy();
+    expect(await screen.findByText('Caddy 网关（未安装 WireGuard）')).toBeTruthy();
+    expect(screen.queryByText('未上报')).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const dialog = await screen.findByRole('dialog');
     // 存量 endpoint 是裸 IP → 表单归到「IP 直连」，展示自动生成地址。
     expect((within(dialog).getByLabelText('主机 / IP') as HTMLInputElement).value).toBe(
@@ -355,7 +360,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
         domain: 'agent.example.com',
       });
     });
-    expect(await screen.findByText('接入方式已保存')).toBeTruthy();
+    expect(await screen.findByText('节点配置已保存')).toBeTruthy();
   });
 
   it('备份分区展示导出说明与入口；导出触发 GET 并显示下载文件名', async () => {
@@ -490,7 +495,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
 
     await renderRoute('/hubs/tyo-1/settings');
     expect(await screen.findByText(/cert-old/)).toBeTruthy();
-    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.selectOptions(await within(dialog).findByLabelText('控制通道证书'), 'cert-2');
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
@@ -540,7 +545,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     stateReachable = false;
 
     await renderRoute('/hubs/tyo-1/settings');
-    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const offlineDialog = await screen.findByRole('dialog');
     await userEvent.selectOptions(
       await within(offlineDialog).findByLabelText('控制通道证书'),
@@ -629,7 +634,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
       allowInsecure: true,
     };
     await renderRoute('/hubs/tyo-1/settings');
-    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const dialog = await screen.findByRole('dialog');
 
     await userEvent.click(within(dialog).getByRole('button', { name: '按 IP 识别' }));
@@ -680,7 +685,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     };
 
     await renderRoute('/hubs/tyo-1/settings');
-    await userEvent.click(await screen.findByRole('button', { name: '修改接入方式' }));
+    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const dialog = await screen.findByRole('dialog');
 
     const detectBtn = within(dialog).getByRole('button', { name: '按 IP 识别' }) as HTMLButtonElement;

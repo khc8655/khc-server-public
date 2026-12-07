@@ -10,28 +10,33 @@ import {
 } from './openPorts';
 
 describe('openPorts 端口池工具函数', () => {
-  it('parseOpenPortSpecs 支持单端口与区间批量解析', () => {
-    const parsed = parseOpenPortSpecs('443, 8443, 20000-20010', 'both', '安全组');
+  it('parseOpenPortSpecs 支持单端口与区间自动拆分为独立端口，并对超大区间防爆拦截', () => {
+    const parsed = parseOpenPortSpecs('443, 8443, 20000-20002', 'both', '安全组');
     expect(parsed.error).toBeNull();
     expect(parsed.items).toEqual([
       { port: '443', proto: 'both', note: '安全组' },
       { port: '8443', proto: 'both', note: '安全组' },
-      { port: '20000-20010', proto: 'both', note: '安全组' },
+      { port: '20000', proto: 'both', note: '安全组' },
+      { port: '20001', proto: 'both', note: '安全组' },
+      { port: '20002', proto: 'both', note: '安全组' },
     ]);
 
     expect(parseOpenPortSpecs('70000', 'tcp').error).not.toBeNull();
     expect(parseOpenPortSpecs('9000-8000', 'tcp').error).not.toBeNull();
+    expect(parseOpenPortSpecs('1-65535', 'tcp').error).toContain('256');
   });
 
-  it('normalizeOpenPortItems 去重并标准化单值区间 8443-8443', () => {
+  it('normalizeOpenPortItems 拆分区间、标准化并按 (port, proto) 去重', () => {
     const normalized = normalizeOpenPortItems([
-      { port: '8443-8443', proto: 'tcp', note: 'A' },
-      { port: '8443', proto: 'tcp', note: 'dup' },
+      { port: '8443-8445', proto: 'tcp', note: 'A' },
+      { port: '8444', proto: 'tcp', note: 'dup' },
       { port: '443', proto: 'both', note: 'HTTPS' },
     ]);
     expect(normalized.error).toBeNull();
     expect(normalized.items).toEqual([
       { port: '8443', proto: 'tcp', note: 'A' },
+      { port: '8444', proto: 'tcp', note: 'A' },
+      { port: '8445', proto: 'tcp', note: 'A' },
       { port: '443', proto: 'both', note: 'HTTPS' },
     ]);
   });
@@ -63,7 +68,7 @@ describe('openPorts 端口池工具函数', () => {
     ]);
   });
 
-  it('buildOpenPortPoolStatus 与 listAvailableOpenPorts 准确对比占用状态与空闲推荐', () => {
+  it('buildOpenPortPoolStatus 将历史区间拆分为独立行并逐端口对比占用与空闲推荐', () => {
     const pool = [
       { port: '443', proto: 'tcp' as const, note: '' },
       { port: '20000-20003', proto: 'both' as const, note: 'range' },
@@ -75,10 +80,13 @@ describe('openPorts 端口池工具函数', () => {
       { port: 9090, proto: 'tcp', owner: 'metrics' },
     ]);
 
-    expect(status.rows.map((r) => [r.item.port, r.status, r.usedCount, r.freeCount])).toEqual([
-      ['443', 'used', 1, 0],
-      ['20000-20003', 'mixed', 1, 3],
-      ['51820', 'free', 0, 1],
+    expect(status.rows.map((r) => [r.item.port, r.status, r.owners])).toEqual([
+      ['443', 'used', ['caddy']],
+      ['20000', 'free', []],
+      ['20001', 'used', ['forward']],
+      ['20002', 'free', []],
+      ['20003', 'free', []],
+      ['51820', 'free', []],
     ]);
     expect(status.undeclaredListening).toEqual([{ port: 9090, proto: 'tcp', owner: 'metrics' }]);
 

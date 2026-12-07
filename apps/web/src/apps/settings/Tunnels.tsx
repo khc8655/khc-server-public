@@ -173,7 +173,7 @@ export function Tunnels({
   };
 
   const columns: ColumnDef<Tunnel>[] = [
-    { key: 'name', type: 'name', header: zh.tunnels.colName, value: (tunnel) => tunnel.name },
+    { key: 'name', type: 'name', width: '20%', header: zh.tunnels.colName, value: (tunnel) => tunnel.name },
     {
       key: 'hostname',
       type: 'text',
@@ -183,12 +183,14 @@ export function Tunnels({
     {
       key: 'originPort',
       type: 'text',
+      width: '108px',
       header: zh.tunnels.colOriginPort,
       value: (tunnel) => String(tunnel.originPort),
     },
     {
       key: 'token',
       type: 'status',
+      width: '128px',
       header: zh.tunnels.colToken,
       status: (tunnel) => ({
         tone: tunnel.hasToken ? 'ok' : 'warn',
@@ -198,6 +200,7 @@ export function Tunnels({
     {
       key: 'updatedAt',
       type: 'time',
+      width: '148px',
       header: zh.tunnels.colUpdated,
       priority: 'low',
       value: (tunnel) => formatAbsoluteTime(tunnel.updatedAt),
