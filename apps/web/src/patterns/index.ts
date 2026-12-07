@@ -1,6 +1,7 @@
 export { SaveBar } from './SaveBar';
 export { TaskView } from './TaskView';
 export { ConfirmAction } from './ConfirmAction';
+export { OpenPortPicker, type OpenPortPickerProps } from './OpenPortPicker';
 export { InlineConfirm, type InlineConfirmProps } from './InlineConfirm';
 export { AdvancedSection } from './AdvancedSection';
 export {

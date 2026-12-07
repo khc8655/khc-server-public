@@ -1550,6 +1550,92 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertEqual(restored["mode"], "open")
         self.assertFalse(restored["closePublicSsh"])
 
+    def test_non22_ssh_ports_via_dropin_and_systemd_socket_and_manifest_sync(self) -> None:
+        # 1) 清空主 sshd_config（未显式写 Port 22），仅在 sshd_config.d 写 Port 22222 -> 只放行 22222，不多余开 22
+        self.write_sshd_config("# default commented #Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n")
+        dropin_dir = os.path.join(self.etc_root, "ssh", "sshd_config.d")
+        os.makedirs(dropin_dir, exist_ok=True)
+        _write(os.path.join(dropin_dir, "99-custom.conf"), "Port 22222\n")
+        self.assertEqual(HOST_SCRIPT._ssh_ports(), [22222])
+        ruleset_non22 = HOST_SCRIPT.build_ruleset([], mode="allowlist")
+        self.assertIn("tcp dport { 22222 } accept", ruleset_non22)
+        self.assertNotIn("22,", ruleset_non22)
+
+        # 2) systemd ssh.socket + drop-in 覆盖 ListenStream= + ESTABLISHED 连接探测（忽略 -L 随机客户端端口）
+        os.remove(os.path.join(dropin_dir, "99-custom.conf"))
+        _write(os.path.join(HOST_SCRIPT.SYSTEMD_UNIT_DIR, "ssh.socket"), "[Socket]\nListenStream=22\n")
+        sock_d = os.path.join(HOST_SCRIPT.SYSTEMD_UNIT_DIR, "ssh.socket.d")
+        os.makedirs(sock_d, exist_ok=True)
+        _write(os.path.join(sock_d, "override.conf"), "[Socket]\nListenStream=\nListenStream=23333\n")
+        os.makedirs(os.path.join(self.proc_root, "net"), exist_ok=True)
+        _write(
+            os.path.join(self.proc_root, "net", "tcp"),
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            "   0: 00000000:5B25 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 9101 1 0\n"
+            "   1: 0A000001:5B25 CB007105:9C40 01 00000000:00000000 00:00000000 00000000     0        0 9102 1 0\n"
+            "   2: 7F000001:9F11 7F000001:22B8 01 00000000:00000000 00:00000000 00000000     0        0 9103 1 0\n",
+        )
+        sshd_dir = os.path.join(self.proc_root, "999")
+        os.makedirs(os.path.join(sshd_dir, "fd"), exist_ok=True)
+        _write(os.path.join(sshd_dir, "comm"), "sshd-session\n")
+        os.symlink("socket:[9102]", os.path.join(sshd_dir, "fd", "3"))
+        os.symlink("socket:[9103]", os.path.join(sshd_dir, "fd", "4"))
+        # 23333 = 0x5B25（同时在 socket override 与 sshd-session ESTABLISHED）；0x9F11 (40721) 不在 LISTEN 中故被忽略
+        self.assertEqual(HOST_SCRIPT._ssh_ports(), [23333])
+
+        # 3) _managed_app_ports 同时读取 <DATA_DIR>/manifests/*.json 的 direct/any endpoints 与 facts.publicPorts
+        manifests_dir = os.path.join(HOST_SCRIPT.DATA_DIR, "manifests")
+        os.makedirs(manifests_dir, exist_ok=True)
+        _write(
+            os.path.join(manifests_dir, "sing-box__default.json"),
+            json.dumps(
+                {
+                    "manifestId": "sing-box",
+                    "instance": "default",
+                    "endpoints": [{"id": "web", "protocol": "http", "bind": "loopback", "publish": "caddy", "port": 9999}],
+                    "facts": {"publicPorts": "24443/udp,24444/udp"},
+                }
+            ),
+        )
+        _write(
+            os.path.join(manifests_dir, "directapp__default.json"),
+            json.dumps(
+                {
+                    "manifestId": "directapp",
+                    "instance": "default",
+                    "endpoints": [{"id": "srv", "protocol": "tcp", "bind": "any", "publish": "direct", "port": 18080}],
+                }
+            ),
+        )
+        managed = HOST_SCRIPT._managed_app_ports()
+        self.assertEqual(
+            {(item["proto"], item["port"], item["app"]) for item in managed},
+            {("tcp", 18080, "directapp"), ("udp", 24443, "sing-box"), ("udp", 24444, "sing-box")},
+        )
+
+        # 4) __fw_sync_apps：open 模式与 pending!=None 时跳过；已确认 allowlist 时自动同步并重渲染 ruleset
+        skip_open = self.run_verb("__fw_sync_apps")
+        self.assertTrue(skip_open["ok"])
+        self.assertFalse(skip_open["data"]["synced"])
+
+        applied = self.run_verb("fw.apply", {"mode": "allowlist", "rules": [], "baseRev": "none"})
+        self.assertTrue(applied["ok"])
+        skip_pending = self.run_verb("__fw_sync_apps")
+        self.assertFalse(skip_pending["data"]["synced"])
+        self.assertEqual(skip_pending["data"]["reason"], "not_active_allowlist")
+
+        self.assertTrue(self.run_verb("fw.confirm", {"token": applied["data"]["token"]})["ok"])
+        self._write_ports_json([{"app": "caddy-site", "proto": "tcp", "port": 8443}])
+        synced = self.run_verb("__fw_sync_apps")
+        self.assertTrue(synced["ok"], synced)
+        self.assertTrue(synced["data"]["synced"])
+        latest_nft = self.nft_inputs[-1]
+        self.assertIn("tcp dport { 8443, 18080 } accept", latest_nft)
+        self.assertIn("udp dport { 24443, 24444 } accept", latest_nft)
+        # Peer 模式绝对禁止调用 __fw_sync_apps
+        peer_res = HOST_SCRIPT.main(["--peer", "__fw_sync_apps"], "{}")
+        self.assertEqual(peer_res["error"]["code"], "E_PEER_FORBIDDEN")
+
 
 # ===========================================================================
 # 脚本：onboard shell 记录状态（批次 S 缺陷 2）
@@ -1734,7 +1820,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.6.0")
+        self.assertEqual(self.adapter.version, "1.7.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -5232,14 +5318,14 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         cfg_path = os.path.join(self.state_dir, "config.json")
         _write(cfg_path, json.dumps({"hubWgIp": "10.8.0.1", "scriptVersion": "1.10.0"}), mode=0o600)
 
-        new_bytes = self._build_candidate_bytes("1.12.0")
-        params = self._upgrade_params("1.12.0", new_bytes)
+        new_bytes = self._build_candidate_bytes("1.99.0")
+        params = self._upgrade_params("1.99.0", new_bytes)
         res = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params))
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["v"], "1.12.0")
+        self.assertEqual(res["v"], "1.99.0")
         self.assertFalse(res["data"]["alreadyLatest"])
         self.assertEqual(res["data"]["fromVersion"], HOST_SCRIPT.SCRIPT_VERSION)
-        self.assertEqual(res["data"]["toVersion"], "1.12.0")
+        self.assertEqual(res["data"]["toVersion"], "1.99.0")
         bak_path = self._target_path + ".bak"
         self.assertEqual(res["data"]["backupPath"], bak_path)
         with open(self._target_path, "rb") as handle:
@@ -5249,7 +5335,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(file_mode(self._target_path), 0o755)
         self.assertEqual(file_mode(bak_path), 0o755)
         cfg = json.loads(read_text(cfg_path))
-        self.assertEqual(cfg["scriptVersion"], "1.12.0")
+        self.assertEqual(cfg["scriptVersion"], "1.99.0")
 
     def test_self_upgrade_same_version_is_idempotent(self) -> None:
         old_bytes = b"keep-exact-file"
@@ -5267,7 +5353,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
     def test_self_upgrade_blocks_downgrade_bad_sig_tampered_bytes_and_stdin_limits(self) -> None:
         with open(self._target_path, "wb") as handle:
             handle.write(b"orig")
-        cand = self._build_candidate_bytes("1.12.0")
+        cand = self._build_candidate_bytes("1.99.0")
 
         # 1) 降级拒绝
         downgrade = self._upgrade_params("1.9.0", self._build_candidate_bytes("1.9.0"))
@@ -5276,18 +5362,18 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(r_down["error"]["code"], "E_DOWNGRADE_FORBIDDEN")
 
         # 2) 坏签名与篡改字节拒绝
-        bad_sig = self._upgrade_params("1.12.0", cand)
+        bad_sig = self._upgrade_params("1.99.0", cand)
         bad_sig["signatureEnvelope"]["signature"] = base64.b64encode(b"\x00" * 64).decode("ascii")
         r_sig = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(bad_sig))
         self.assertEqual(r_sig["error"]["code"], "E_SIGNATURE_INVALID")
 
-        tampered = self._upgrade_params("1.12.0", cand)
+        tampered = self._upgrade_params("1.99.0", cand)
         tampered["scriptGzB64"] = base64.b64encode(gzip.compress(cand + b"#evil", 9, mtime=0)).decode("ascii")
         r_tamper = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(tampered))
         self.assertEqual(r_tamper["error"]["code"], "E_SIGNATURE_INVALID")
 
         # 3) extra 字段拒绝
-        extra_field = self._upgrade_params("1.12.0", cand, extra_payload={"evil": 1})
+        extra_field = self._upgrade_params("1.99.0", cand, extra_payload={"evil": 1})
         r_extra = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(extra_field))
         self.assertEqual(r_extra["error"]["code"], "E_SIGNATURE_INVALID")
 
@@ -5297,12 +5383,12 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         self.assertEqual(r_other["error"]["code"], "E_BAD_REQUEST")
 
         # 5) 仅限 --peer 模式与 root 权限
-        r_non_peer = HOST_SCRIPT.main(["self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
+        r_non_peer = HOST_SCRIPT.main(["self.upgrade"], json.dumps(self._upgrade_params("1.99.0", cand)))
         self.assertEqual(r_non_peer["error"]["code"], "E_BAD_REQUEST")
 
         HOST_SCRIPT.ROOT_OVERRIDE = False
         try:
-            r_no_root = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
+            r_no_root = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.99.0", cand)))
         finally:
             HOST_SCRIPT.ROOT_OVERRIDE = True
         self.assertEqual(r_no_root["error"]["code"], "E_NO_PRIV")
@@ -5316,12 +5402,12 @@ class PeerSelfUpgradeTests(ScriptTestBase):
 
         # 1) 流式解压超过 MAX_SCRIPT_RAW_BYTES (2 MiB) 立即拒绝
         huge = b"#" * (HOST_SCRIPT.MAX_SCRIPT_RAW_BYTES + 4096)
-        r_bomb = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", huge)))
+        r_bomb = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.99.0", huge)))
         self.assertFalse(r_bomb["ok"])
         self.assertEqual(r_bomb["error"]["code"], "E_BAD_REQUEST")
 
-        cand = self._build_candidate_bytes("1.12.0")
-        params = self._upgrade_params("1.12.0", cand)
+        cand = self._build_candidate_bytes("1.99.0")
+        params = self._upgrade_params("1.99.0", cand)
 
         # 2) 磁盘不足 (< 10 MiB)
         HOST_SCRIPT.DISK_FREE_OVERRIDE = 1024 * 1024
@@ -5346,22 +5432,22 @@ class PeerSelfUpgradeTests(ScriptTestBase):
 
         # 1) 语法错误：py_compile 在替换前拦截，现网文件零改动且无临时残留
         broken = b"def broken(:\n"
-        r_syntax = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", broken)))
+        r_syntax = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.99.0", broken)))
         self.assertEqual(r_syntax["error"]["code"], "E_SELF_TEST_FAILED")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
         self.assertEqual(os.listdir(self._bin_dir), ["khc-host"])
 
         # 2) 自检返回错版本号：替换前拦截
-        wrong_ver = self._build_candidate_bytes("1.99.0").replace(b'SCRIPT_VERSION = "1.99.0"', b'SCRIPT_VERSION = "1.12.0"', 1)
-        params_bad_ver = self._upgrade_params("1.13.0", wrong_ver)
+        wrong_ver = self._build_candidate_bytes("1.98.0").replace(b'SCRIPT_VERSION = "1.98.0"', b'SCRIPT_VERSION = "1.11.0"', 1)
+        params_bad_ver = self._upgrade_params("1.99.0", wrong_ver)
         r_bad_ver = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(params_bad_ver))
         self.assertEqual(r_bad_ver["error"]["code"], "E_SELF_TEST_FAILED")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
 
         # 3) 替换前自检通过，但替换后对 target_path 的复验失败：必须自动用 .bak 原子回滚
-        cand = self._build_candidate_bytes("1.12.0")
+        cand = self._build_candidate_bytes("1.99.0")
 
         def fail_only_on_target(argv, input_text, timeout):
             if len(argv) >= 3 and argv[1] == self._target_path and argv[2] == "--peer":
@@ -5370,7 +5456,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
             return proc.returncode, proc.stdout or "", proc.stderr or ""
 
         HOST_SCRIPT.UPGRADE_SELF_TEST_RUNNER = fail_only_on_target
-        r_rollback = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.12.0", cand)))
+        r_rollback = HOST_SCRIPT.main(["--peer", "self.upgrade"], json.dumps(self._upgrade_params("1.99.0", cand)))
         self.assertEqual(r_rollback["error"]["code"], "E_UPGRADE_ROLLED_BACK")
         with open(self._target_path, "rb") as handle:
             self.assertEqual(handle.read(), orig_bytes)
@@ -5394,7 +5480,7 @@ class PeerSelfUpgradeTests(ScriptTestBase):
         r_self = adapter.action_call(ctx, {"params": {"target": "self", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg})
         self.assertEqual(r_self["error"]["code"], "E_BAD_REQUEST")
 
-        wrong_env = self._sign_payload("1.12.0", hub_bytes)
+        wrong_env = self._sign_payload("1.99.0", hub_bytes)
         r_mismatch = adapter.action_call(ctx, {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": wrong_env}}, "config": cfg})
         self.assertEqual(r_mismatch["error"]["code"], "E_SIGNATURE_INVALID")
         self.assertEqual(runner.calls, [])
@@ -5452,3 +5538,110 @@ class PeerSelfUpgradeTests(ScriptTestBase):
             {"params": {"target": "p1", "verb": "self.upgrade", "params": {"signatureEnvelope": sig_env}}, "config": cfg},
         )
         self.assertEqual(disk_res["error"]["code"], "E_DISK_FULL")
+
+
+class KernelFirewallAutoSyncTests(unittest.TestCase):
+    def test_kernel_apply_and_task_actions_sync_host_ops_only_in_confirmed_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = make_paths(tmp)
+            sync_invocations: list[list[str]] = []
+            runner = FakeRunner()
+
+            def spy_runner(argv, **kwargs):
+                if any("__fw_sync_apps" in str(part) for part in argv):
+                    sync_invocations.append([str(p) for p in argv])
+                    return RunResult(
+                        [str(p) for p in argv],
+                        0,
+                        json.dumps({"ok": True, "v": HOST_SCRIPT.SCRIPT_VERSION, "data": {"synced": True}}),
+                        "",
+                    )
+                return runner(argv, **kwargs)
+
+            kernel = make_kernel(paths, runner=spy_runner)
+            host_ops = kernel.get_adapter("host-ops")
+            catalog = kernel.get_adapter("app-catalog")
+            fw_dir = host_ops.self_state_dir(Ctx(paths))
+            os.makedirs(fw_dir, exist_ok=True)
+            fw_state_file = os.path.join(fw_dir, "fw.state.json")
+
+            # 1) open 模式（无 fw.state.json）下 apply caddy-site 不触发 __fw_sync_apps
+            res_open = kernel.handle_action(
+                "caddy-site",
+                "apply",
+                {
+                    "expectRev": 1,
+                    "idempotencyKey": "k-open-1",
+                    "config": {
+                        "sites": [
+                            {
+                                "name": "s1",
+                                "domains": ["a.example.com"],
+                                "listenPort": 8443,
+                                "upstreams": ["127.0.0.1:8080"],
+                            }
+                        ]
+                    },
+                },
+            )
+            self.assertTrue(res_open["ok"], res_open)
+            self.assertEqual(sync_invocations, [])
+
+            # 2) 已确认 allowlist -> apply 自动触发 __fw_sync_apps
+            _write(fw_state_file, json.dumps({"rev": "r1", "mode": "allowlist", "pending": None}), mode=0o600)
+            res_allow = kernel.handle_action(
+                "caddy-site",
+                "apply",
+                {
+                    "expectRev": 2,
+                    "idempotencyKey": "k-allow-2",
+                    "config": {
+                        "sites": [
+                            {
+                                "name": "s1",
+                                "domains": ["a.example.com"],
+                                "listenPort": 9443,
+                                "upstreams": ["127.0.0.1:8080"],
+                            }
+                        ]
+                    },
+                },
+            )
+            self.assertTrue(res_allow["ok"], res_allow)
+            self.assertEqual(len(sync_invocations), 1)
+            self.assertIn("__fw_sync_apps", sync_invocations[0])
+
+            # 3) pending!=None（60s 防锁死确认等待期）-> 跳过自动同步
+            _write(fw_state_file, json.dumps({"rev": "r1", "mode": "allowlist", "pending": {"token": "abc"}}), mode=0o600)
+            res_pending = kernel.handle_action(
+                "caddy-site",
+                "apply",
+                {
+                    "expectRev": 3,
+                    "idempotencyKey": "k-pending-3",
+                    "config": {
+                        "sites": [
+                            {
+                                "name": "s1",
+                                "domains": ["a.example.com"],
+                                "listenPort": 7443,
+                                "upstreams": ["127.0.0.1:8080"],
+                            }
+                        ]
+                    },
+                },
+            )
+            self.assertTrue(res_pending["ok"], res_pending)
+            self.assertEqual(len(sync_invocations), 1)
+
+            # 4) 恢复 pending=None，task 类动作（manifest_install）同样触发 __fw_sync_apps
+            _write(fw_state_file, json.dumps({"rev": "r1", "mode": "allowlist", "pending": None}), mode=0o600)
+            with mock.patch.object(catalog, "action_manifest_install", return_value={"cards": []}):
+                task_res = kernel.handle_action(
+                    "app-catalog",
+                    "manifest_install",
+                    {"idempotencyKey": "k-task-1", "params": {"manifestId": "sing-box"}},
+                )
+                done = wait_task(kernel, task_res["taskId"])
+                self.assertEqual(done["state"], "done")
+            self.assertEqual(len(sync_invocations), 2)

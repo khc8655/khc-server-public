@@ -83,6 +83,8 @@ export function toPublicNode(node: StoredNode, now = nowSec()): Node {
     status,
     expiresAt: node.expiresAt,
     location: node.location,
+    provider: node.provider,
+    openPorts: node.openPorts,
     tlsCertId: node.tlsCertId,
     lastSeenAt: node.lastSeenAt,
     createdAt: node.createdAt,

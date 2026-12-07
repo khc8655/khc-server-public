@@ -1,9 +1,9 @@
 import type { NewNode, NodePatch, NodeRepo, StoredNode } from '../../domain/repos';
 import { newEpoch, newId, nowSec } from '../../lib/ids';
-import { mapStoredNode, type NodeRow } from './rows';
+import { mapStoredNode, normalizeNodeOpenPorts, type NodeRow } from './rows';
 
 const COLUMNS =
-  'id, name, endpoint, tunnel_endpoint, live_endpoint, domain, access_mode, tunnel_id, allow_insecure, preferred_route, token_enc, rev_epoch, expires_at, location, tls_cert_id, last_seen_at, created_at, updated_at';
+  'id, name, endpoint, tunnel_endpoint, live_endpoint, domain, access_mode, tunnel_id, allow_insecure, preferred_route, token_enc, rev_epoch, expires_at, location, provider, open_ports_json, tls_cert_id, last_seen_at, created_at, updated_at';
 
 export class D1NodeRepo implements NodeRepo {
   constructor(private readonly db: D1Database) {}
@@ -45,14 +45,18 @@ export class D1NodeRepo implements NodeRepo {
       revEpoch: newEpoch(),
       expiresAt: input.expiresAt ?? null,
       location: input.location ?? null,
+      provider: input.provider ?? null,
+      openPorts: normalizeNodeOpenPorts(input.openPorts),
       tlsCertId: input.tlsCertId ?? null,
       lastSeenAt: null,
       createdAt: now,
       updatedAt: now,
     };
+    const openPortsJson =
+      node.openPorts.length > 0 ? JSON.stringify(node.openPorts) : null;
     await this.db
       .prepare(
-        `INSERT INTO nodes (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO nodes (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         node.id,
@@ -69,6 +73,8 @@ export class D1NodeRepo implements NodeRepo {
         node.revEpoch,
         node.expiresAt,
         node.location,
+        node.provider,
+        openPortsJson,
         node.tlsCertId,
         node.lastSeenAt,
         node.createdAt,
@@ -100,6 +106,11 @@ export class D1NodeRepo implements NodeRepo {
     if (patch.lastSeenAt !== undefined) set('last_seen_at', patch.lastSeenAt);
     if (patch.expiresAt !== undefined) set('expires_at', patch.expiresAt);
     if (patch.location !== undefined) set('location', patch.location);
+    if (patch.provider !== undefined) set('provider', patch.provider);
+    if (patch.openPorts !== undefined) {
+      const normalized = normalizeNodeOpenPorts(patch.openPorts);
+      set('open_ports_json', normalized.length > 0 ? JSON.stringify(normalized) : null);
+    }
     if (patch.tlsCertId !== undefined) set('tls_cert_id', patch.tlsCertId);
     if (sets.length === 0) return this.get(id);
     set('updated_at', nowSec());

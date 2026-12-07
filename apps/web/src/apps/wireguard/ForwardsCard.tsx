@@ -4,6 +4,7 @@ import { fetchTask, hostFwMessages } from '../../data/apps';
 import type { AppConfig, TaskResponse } from '@khc/contracts';
 import {
   hubAppsQueryOptions,
+  hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
   writeBackAppConfig,
@@ -123,6 +124,7 @@ export function ForwardsCard({
   const toast = useToast();
 
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
+  const hubQuery = useQuery(hubQueryOptions(hubId));
   // 未配置 port-forward 时不预取配置（避免每次打开内网穿透页产生 404 噪音）；
   // 已配置或应用清单读取失败时才按需拉取。
   const forwardConfigured = appsQuery.data?.apps.some((item) => item.app === PORT_FORWARD_APP);
@@ -667,9 +669,23 @@ export function ForwardsCard({
           errors={errors}
           saveError={saveError}
           saving={saving}
+          hubId={hubId}
           hubName={hubName}
           offlineReason={writeDisabledReason}
           peers={peers}
+          openPorts={hubQuery.data?.openPorts}
+          usedPorts={[
+            ...config.forwards
+              .filter(
+                (item) =>
+                  item.name !== activeForm.originalName &&
+                  item.protocol === activeForm.protocol,
+              )
+              .map((item) => item.listenPort),
+            ...(stateQuery.data?.state?.ports ?? [])
+              .filter((p) => p.proto.toLowerCase().startsWith(activeForm.protocol))
+              .map((p) => p.port),
+          ]}
           onChange={(patch) => setForm((prev) => (prev ? { ...prev, ...patch } : prev))}
           onClose={closeDrawer}
           onSave={(apply) => void save(apply)}

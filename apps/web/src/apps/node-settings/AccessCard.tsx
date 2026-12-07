@@ -42,6 +42,7 @@ function sameDraft(got: NodeAccessDraft, base: NodeAccessDraft): boolean {
     got.ipPort === base.ipPort &&
     got.insecureConfirmed === base.insecureConfirmed &&
     got.location.trim() === base.location.trim() &&
+    got.provider.trim() === base.provider.trim() &&
     got.expiresAt.trim() === base.expiresAt.trim()
   );
 }
@@ -224,6 +225,7 @@ export function AccessCard({
       ? [{ key: zh.access.insecureBadge, value: zh.access.insecureValue }]
       : []),
     ...(hub.location ? [{ key: zh.nodeSettings.accessLocation, value: hub.location }] : []),
+    ...(hub.provider ? [{ key: zh.nodeSettings.accessProvider, value: hub.provider }] : []),
     ...(hub.expiresAt
       ? [{ key: zh.nodeSettings.accessExpiresAt, value: hub.expiresAt, mono: true }]
       : []),

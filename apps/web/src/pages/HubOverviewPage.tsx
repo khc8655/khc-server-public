@@ -291,6 +291,7 @@ export default function HubOverviewPage() {
 
   const hasPeers = overview.peers.enabled && overview.peers.items.length > 0;
   const publicIp = snapshot?.host?.publicIp ?? overview.publicIp ?? null;
+  const publicIpv6 = snapshot?.host?.publicIpv6 ?? overview.publicIpv6 ?? null;
 
   const snapshotServicesByUnit = new Map<string, OverviewInstalledService['state']>();
   for (const s of snapshot?.ops?.services?.services ?? []) {
@@ -506,6 +507,23 @@ export default function HubOverviewPage() {
             <span className="ui-muted">{zh.hub.ipUnprobed}</span>
           )}
         </Row>
+
+        {publicIpv6 && publicIpv6 !== publicIp ? (
+          <Row justify="between" gap={3} wrap>
+            <span className="ui-muted">{zh.hub.ipv6Address}</span>
+            <Row gap={2} align="center">
+              <span className="mono">{publicIpv6}</span>
+              <CopyButton value={publicIpv6} label={zh.secret.copy} />
+            </Row>
+          </Row>
+        ) : null}
+
+        {node.provider?.trim() ? (
+          <Row justify="between" gap={3} wrap>
+            <span className="ui-muted">{zh.hub.provider}</span>
+            <span>{node.provider.trim()}</span>
+          </Row>
+        ) : null}
 
         <Row justify="between" gap={3} wrap>
           <span className="ui-muted">{zh.hub.expiresAt}</span>

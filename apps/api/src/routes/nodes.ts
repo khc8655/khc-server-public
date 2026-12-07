@@ -33,7 +33,7 @@ import {
   projectNodeOverview,
   projectNodeProbe,
 } from '../lib/node-overview';
-import { isRoutablePublicIp, lookupIpLocation } from '../lib/geoip';
+import { isRoutablePublicIp, lookupIpGeo } from '../lib/geoip';
 import { summarizeAppSummaries, summarizeNodeApps } from '../lib/node-summary';
 import { buildNodeMode } from '../lib/mode';
 import { recordNodeAppManifestCapabilities } from '../lib/manifest-lifecycle';
@@ -511,6 +511,8 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
         body.preferredRoute ?? (accessMode === 'tunnel' ? 'tunnel' : 'direct'),
       expiresAt: body.expiresAt ?? null,
       location: body.location?.trim() || null,
+      provider: body.provider?.trim() || null,
+      openPorts: body.openPorts,
       tlsCertId,
       tokenEnc,
     });
@@ -533,8 +535,14 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     if (!cleanIp) {
       throw badRequest('无效的公网 IP 地址', { ip: '必须是公网 IPv4 或 IPv6 地址' });
     }
-    const location = await lookupIpLocation(cleanIp, deps.geoFetch);
-    return c.json(nodeGeoIpResponseSchema.parse({ ip: cleanIp, location }));
+    const geo = await lookupIpGeo(cleanIp, deps.geoFetch);
+    return c.json(
+      nodeGeoIpResponseSchema.parse({
+        ip: cleanIp,
+        location: geo.location,
+        ...(geo.provider ? { provider: geo.provider } : {}),
+      }),
+    );
   });
 
   router.get('/nodes/:id/audit', async (c) => {
@@ -656,6 +664,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     const node = await deps.nodes.update(c.req.param('id'), {
       ...safePatch,
       ...(safePatch.location !== undefined ? { location: safePatch.location?.trim() || null } : {}),
+      ...(safePatch.provider !== undefined ? { provider: safePatch.provider?.trim() || null } : {}),
       ...(access.endpoint !== current.endpoint || safePatch.endpoint !== undefined
         ? { endpoint: access.endpoint }
         : {}),
@@ -761,9 +770,12 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
         const ip = probedPublicIpByNode.get(node.id);
         if (!ip) continue;
         geoLookups += 1;
-        const detected = await lookupIpLocation(ip, deps.geoFetch);
-        if (detected) {
-          await deps.nodes.update(node.id, { location: detected });
+        const detected = await lookupIpGeo(ip, deps.geoFetch);
+        if (detected.location) {
+          await deps.nodes.update(node.id, {
+            location: detected.location,
+            ...(!node.provider && detected.provider ? { provider: detected.provider } : {}),
+          });
           forgetNode(deps, node.id);
         }
       }
@@ -927,11 +939,14 @@ async function backfillNodeLocation(
   nodeId: string,
   publicIp: string,
 ): Promise<void> {
-  const detected = await lookupIpLocation(publicIp, deps.geoFetch);
-  if (!detected) return;
+  const detected = await lookupIpGeo(publicIp, deps.geoFetch);
+  if (!detected.location) return;
   const latest = await deps.nodes.get(nodeId);
   if (!latest || latest.location) return;
-  await deps.nodes.update(nodeId, { location: detected });
+  await deps.nodes.update(nodeId, {
+    location: detected.location,
+    ...(!latest.provider && detected.provider ? { provider: detected.provider } : {}),
+  });
   forgetNode(deps, nodeId);
 }
 

@@ -28,11 +28,17 @@ PUBLIC_IP_NEGATIVE_TTL = 120.0
 PUBLIC_IP_FORCE_MIN_INTERVAL = 60.0
 PUBLIC_IP_WAIT_TIMEOUT = 0.8
 _PUBLIC_IP_PROBE_TIMEOUT = 1.5
-_PUBLIC_IP_ENDPOINTS = (
+_PUBLIC_IP_V4_ENDPOINTS = (
     "https://4.ipw.cn",
     "https://checkip.amazonaws.com",
-    "https://api64.ipify.org",
+    "https://api4.ipify.org",
 )
+_PUBLIC_IP_V6_ENDPOINTS = (
+    "https://6.ipw.cn",
+    "https://api6.ipify.org",
+    "https://ipv6.icanhazip.com",
+)
+_PUBLIC_IP_ENDPOINTS = _PUBLIC_IP_V4_ENDPOINTS
 _UNSET = object()
 
 _DISALLOWED_V4_NETS = (
@@ -80,10 +86,34 @@ def is_routable_public_ip(raw: Optional[str]) -> Optional[str]:
     return str(addr)
 
 
-def _default_public_ip_fetcher() -> Optional[str]:
-    """依次尝试外部只读 IP 探测端点；全部失败返回 None。"""
+def _has_global_ipv6(proc_root: str = "/proc") -> bool:
+    """检查 Linux 网卡是否有可路由公网 IPv6 地址（纯 IPv4 节点快速跳过外网 IPv6 探测）。"""
 
-    for url in _PUBLIC_IP_ENDPOINTS:
+    inet6_path = os.path.join(proc_root, "net", "if_inet6")
+    if not os.path.isfile(inet6_path):
+        return True
+    try:
+        with open(inet6_path, "r", encoding="ascii", errors="replace") as handle:
+            for line in handle:
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                hex_addr = parts[0]
+                if len(hex_addr) != 32:
+                    continue
+                try:
+                    addr = ipaddress.IPv6Address(int(hex_addr, 16))
+                except ValueError:
+                    continue
+                if is_routable_public_ip(str(addr)):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _probe_endpoints(urls: tuple[str, ...], *, expect_version: int) -> Optional[str]:
+    for url in urls:
         req = urllib.request.Request(url, headers={"User-Agent": "khc-agent"})
         try:
             with urllib.request.urlopen(req, timeout=_PUBLIC_IP_PROBE_TIMEOUT) as resp:
@@ -91,25 +121,41 @@ def _default_public_ip_fetcher() -> Optional[str]:
         except Exception:
             continue
         ip = is_routable_public_ip(raw)
-        if ip is not None:
+        if ip is None:
+            continue
+        version = 6 if ":" in ip else 4
+        if version == expect_version:
             return ip
     return None
 
 
-def probe_public_ip(
+def _default_public_ip_fetcher() -> Optional[str]:
+    """依次尝试外部只读 IPv4 探测端点；全部失败返回 None。"""
+
+    return _probe_endpoints(_PUBLIC_IP_V4_ENDPOINTS, expect_version=4)
+
+
+def _default_public_ipv6_fetcher() -> Optional[str]:
+    """当主机具备公网 IPv6 地址时尝试外部只读 IPv6 探测端点；失败返回 None。"""
+
+    if not _has_global_ipv6():
+        return None
+    return _probe_endpoints(_PUBLIC_IP_V6_ENDPOINTS, expect_version=6)
+
+
+def probe_public_ips(
     kernel: Any,
     *,
     force: bool = False,
     wait_timeout: Optional[float] = None,
-) -> Optional[str]:
-    """带 1 小时进程内缓存的本机公网出站 IP 探测；超时转后台续探，不阻塞 ``/state``。"""
+) -> tuple[Optional[str], Optional[str]]:
+    """带 1 小时进程内缓存的双栈公网 IP 探测（primary, ipv6）；不阻塞 ``/state``。"""
 
     fetcher_attr = getattr(kernel, "public_ip_fetcher", _UNSET)
-    if fetcher_attr is None:
-        return None
-    fetcher: Callable[[], Optional[str]] = (
-        _default_public_ip_fetcher if fetcher_attr is _UNSET else fetcher_attr
-    )
+    fetcher6_attr = getattr(kernel, "public_ipv6_fetcher", _UNSET)
+    if fetcher_attr is None and fetcher6_attr in (_UNSET, None):
+        return None, None
+
     clock: Callable[[], float] = (
         getattr(kernel, "clock", None) or getattr(kernel, "_clock", None) or time.monotonic
     )
@@ -121,6 +167,7 @@ def probe_public_ip(
         state = {
             "lock": threading.Lock(),
             "value": None,
+            "ipv6": None,
             "last_ok": False,
             "probed_at": None,
             "in_flight": False,
@@ -130,6 +177,8 @@ def probe_public_ip(
             setattr(kernel, "_public_ip_cache", state)
         except Exception:
             pass
+    else:
+        state.setdefault("ipv6", None)
 
     lock: threading.Lock = state["lock"]
     now = clock()
@@ -139,7 +188,7 @@ def probe_public_ip(
         ttl = PUBLIC_IP_CACHE_TTL if state["last_ok"] else PUBLIC_IP_NEGATIVE_TTL
         effective_ttl = min(ttl, PUBLIC_IP_FORCE_MIN_INTERVAL) if force else ttl
         if probed_at is not None and 0.0 <= (now - probed_at) < effective_ttl:
-            return state["value"]
+            return state["value"], state["ipv6"]
         if state["in_flight"]:
             event = state["event"]
         else:
@@ -147,18 +196,67 @@ def probe_public_ip(
             state["in_flight"] = True
             state["event"] = event
 
+            def _fetch_pair() -> tuple[Optional[str], Optional[str]]:
+                has_v4 = fetcher_attr not in (_UNSET, None)
+                has_v6 = fetcher6_attr not in (_UNSET, None)
+                if has_v4 and not has_v6:
+                    raw = fetcher_attr()
+                    clean = is_routable_public_ip(raw) if isinstance(raw, str) else None
+                    if clean and ":" in clean:
+                        return clean, clean
+                    return clean, None
+                if has_v6 and fetcher_attr is None:
+                    raw6 = fetcher6_attr()
+                    clean6 = is_routable_public_ip(raw6) if isinstance(raw6, str) else None
+                    clean6 = clean6 if clean6 and ":" in clean6 else None
+                    return clean6, clean6
+
+                fn4 = _default_public_ip_fetcher if fetcher_attr is _UNSET else fetcher_attr
+                fn6 = _default_public_ipv6_fetcher if fetcher6_attr is _UNSET else fetcher6_attr
+                res: dict[str, Optional[str]] = {"v4": None, "v6": None}
+
+                def _get4() -> None:
+                    try:
+                        raw = fn4() if callable(fn4) else None
+                        clean = is_routable_public_ip(raw) if isinstance(raw, str) else None
+                        res["v4"] = clean
+                    except Exception:
+                        res["v4"] = None
+
+                def _get6() -> None:
+                    try:
+                        raw = fn6() if callable(fn6) else None
+                        clean = is_routable_public_ip(raw) if isinstance(raw, str) else None
+                        res["v6"] = clean if clean and ":" in clean else None
+                    except Exception:
+                        res["v6"] = None
+
+                t4 = threading.Thread(target=_get4, daemon=True)
+                t6 = threading.Thread(target=_get6, daemon=True)
+                t4.start()
+                t6.start()
+                t4.join()
+                t6.join()
+                v4 = res["v4"]
+                v6 = res["v6"]
+                primary = v4 or v6
+                if primary and ":" in primary and v6 is None:
+                    v6 = primary
+                return primary, v6
+
             def _run_probe() -> None:
-                detected: Optional[str] = None
+                detected_primary: Optional[str] = None
+                detected_v6: Optional[str] = None
                 try:
-                    raw = fetcher()
-                    detected = is_routable_public_ip(raw) if isinstance(raw, str) else None
+                    detected_primary, detected_v6 = _fetch_pair()
                 except Exception:
-                    detected = None
+                    detected_primary, detected_v6 = None, None
                 finally:
                     done_at = clock()
                     with lock:
-                        if detected is not None:
-                            state["value"] = detected
+                        if detected_primary is not None or detected_v6 is not None:
+                            state["value"] = detected_primary or detected_v6
+                            state["ipv6"] = detected_v6
                             state["last_ok"] = True
                         else:
                             state["last_ok"] = False
@@ -173,7 +271,19 @@ def probe_public_ip(
     if event is not None:
         event.wait(timeout=max(0.0, timeout))
     with lock:
-        return state["value"]
+        return state["value"], state["ipv6"]
+
+
+def probe_public_ip(
+    kernel: Any,
+    *,
+    force: bool = False,
+    wait_timeout: Optional[float] = None,
+) -> Optional[str]:
+    """带 1 小时进程内缓存的本机公网出站 IP 探测；超时转后台续探，不阻塞 ``/state``。"""
+
+    primary, _ = probe_public_ips(kernel, force=force, wait_timeout=wait_timeout)
+    return primary
 
 
 def _read_os_release() -> Optional[str]:
@@ -306,9 +416,11 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
     """
 
     host = host_info(kernel.paths)
-    public_ip = probe_public_ip(kernel, force=force)
+    public_ip, public_ipv6 = probe_public_ips(kernel, force=force)
     if public_ip:
         host["publicIp"] = public_ip
+    if public_ipv6:
+        host["publicIpv6"] = public_ipv6
 
     return {
         "ok": True,

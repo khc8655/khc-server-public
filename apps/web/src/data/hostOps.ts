@@ -169,6 +169,12 @@ export interface HostOpsFirewallAutoRule {
   note: string;
 }
 
+export interface HostOpsFirewallProtectedPorts {
+  sshPorts: number[];
+  wgPorts: number[];
+  fixedPorts: number[];
+}
+
 export interface HostOpsFirewallShow {
   rules: HostOpsFirewallRule[];
   baseRev: string | null;
@@ -180,6 +186,7 @@ export interface HostOpsFirewallShow {
   other: string[];
   pending: HostOpsFirewallPending | null;
   autoRules: HostOpsFirewallAutoRule[];
+  protected?: HostOpsFirewallProtectedPorts;
 }
 
 export interface HostOpsKey {
@@ -920,6 +927,51 @@ function normalizeStringList(value: unknown): string[] {
   });
 }
 
+function normalizePortNumberList(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<number>();
+  for (const item of value) {
+    const n = asNumber(item);
+    if (n !== null && Number.isInteger(n) && n >= 1 && n <= 65535) {
+      seen.add(n);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+function parseLockedPortsByPrefix(
+  rules: readonly HostOpsFirewallRule[],
+  prefix: string,
+): number[] {
+  const seen = new Set<number>();
+  for (const rule of rules) {
+    if (!rule.id.startsWith(prefix)) continue;
+    const raw = rule.port.trim();
+    if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (n >= 1 && n <= 65535) seen.add(n);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+function normalizeProtectedPorts(
+  value: unknown,
+  rules: readonly HostOpsFirewallRule[],
+): HostOpsFirewallProtectedPorts {
+  const record = asRecord(value);
+  const sshRaw = normalizePortNumberList(record.sshPorts);
+  const wgRaw = normalizePortNumberList(record.wgPorts);
+  const fixedRaw = normalizePortNumberList(record.fixedPorts);
+  return {
+    sshPorts:
+      Array.isArray(record.sshPorts) ? sshRaw : parseLockedPortsByPrefix(rules, '__ssh_'),
+    wgPorts: Array.isArray(record.wgPorts) ? wgRaw : parseLockedPortsByPrefix(rules, '__wg_'),
+    fixedPorts:
+      Array.isArray(record.fixedPorts) ? fixedRaw : parseLockedPortsByPrefix(rules, '__fixed_'),
+  };
+}
+
 export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
   const record = asRecord(data);
   const pendingRecord = asRecord(record.pending);
@@ -935,11 +987,12 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
     : Array.isArray(record.rules)
       ? record.rules
       : [];
+  const rules = rawRules.map(normalizeFirewallRule);
   const rawMode = asString(record.mode);
   const mode: HostOpsFirewallMode = rawMode === 'allowlist' ? 'allowlist' : 'open';
   const closePublicSsh = mode === 'allowlist' && asBoolean(record.closePublicSsh) === true;
   return {
-    rules: rawRules.map(normalizeFirewallRule),
+    rules,
     baseRev:
       asString(record.baseRev) ||
       asString(record.rev) ||
@@ -955,6 +1008,7 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
     ),
     pending,
     autoRules: normalizeFirewallAutoRules(record.autoRules),
+    protected: normalizeProtectedPorts(record.protected, rules),
   };
 }
 

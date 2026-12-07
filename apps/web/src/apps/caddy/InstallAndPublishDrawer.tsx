@@ -35,7 +35,7 @@ import {
 import { refreshHubRuntime } from '../../data/queries';
 import { publishProxySite, type CaddySite } from '../../data/sites';
 import { paths } from '../../registry/routes';
-import { AdvancedSection } from '../../patterns';
+import { AdvancedSection, OpenPortPicker } from '../../patterns';
 import { formatExpiry } from '../../i18n/format';
 import { fmt, zh } from '../../i18n/zh';
 import {
@@ -155,6 +155,17 @@ export function InstallAndPublishDrawer({
   }, [node?.domain, existingSites, certificates]);
 
   const nodeAgentPort = useMemo(() => parseEndpointPort(node?.endpoint), [node?.endpoint]);
+  const { usedTcpPorts, usedUdpPorts } = useMemo(() => {
+    const tcp: number[] = [];
+    const udp: number[] = [];
+    if (nodeAgentPort !== null) tcp.push(nodeAgentPort);
+    for (const entry of effectiveState?.ports ?? []) {
+      const p = entry.proto.toLowerCase();
+      if (p.startsWith('udp')) udp.push(entry.port);
+      else if (p.startsWith('tcp')) tcp.push(entry.port);
+    }
+    return { usedTcpPorts: tcp, usedUdpPorts: udp };
+  }, [nodeAgentPort, effectiveState?.ports]);
 
   const [step, setStep] = useState<WizardStep>(1);
   const [selectedId, setSelectedId] = useState('');
@@ -834,23 +845,46 @@ export function InstallAndPublishDrawer({
               );
             }
             if (param.type === 'integer') {
+              const linkedEp = endpoints.find((ep) => ep.portParam === param.key);
+              const isPortParam =
+                Boolean(linkedEp) ||
+                param.key === 'port' ||
+                param.key.endsWith('_port') ||
+                param.key.endsWith('Port');
+              const portProto: 'tcp' | 'udp' = param.key.toLowerCase().includes('udp')
+                ? 'udp'
+                : 'tcp';
+              const val =
+                typeof values[param.key] === 'number' ? (values[param.key] as number) : null;
               return (
-                <Field key={param.key} id={id} label={label} error={fieldError}>
-                  <NumberInput
-                    id={id}
-                    value={
-                      typeof values[param.key] === 'number'
-                        ? (values[param.key] as number)
-                        : null
-                    }
-                    min={param.min}
-                    max={param.max}
-                    invalid={Boolean(fieldError)}
-                    onChange={(value) =>
-                      setValues((prev) => ({ ...prev, [param.key]: value }))
-                    }
-                  />
-                </Field>
+                <Stack key={param.key} gap={2}>
+                  <Field id={id} label={label} error={fieldError}>
+                    <NumberInput
+                      id={id}
+                      value={val}
+                      min={param.min}
+                      max={param.max}
+                      invalid={Boolean(fieldError)}
+                      onChange={(value) =>
+                        setValues((prev) => ({ ...prev, [param.key]: value }))
+                      }
+                    />
+                  </Field>
+                  {isPortParam && node?.openPorts && node.openPorts.length > 0 ? (
+                    <OpenPortPicker
+                      hubId={hubId}
+                      openPorts={node.openPorts}
+                      proto={portProto}
+                      usedPorts={portProto === 'udp' ? usedUdpPorts : usedTcpPorts}
+                      currentPort={val}
+                      minPort={param.min ?? 1}
+                      maxPort={param.max ?? 65535}
+                      onSelect={(port) =>
+                        setValues((prev) => ({ ...prev, [param.key]: port }))
+                      }
+                    />
+                  ) : null}
+                </Stack>
               );
             }
             if (param.type === 'enum' && param.options) {
@@ -1064,28 +1098,44 @@ export function InstallAndPublishDrawer({
                                 />
                               ) : null}
                               {checked ? (
-                                <Field
-                                  id={`wizard-listen-port-${ep.id}`}
-                                  label={
-                                    caddyEndpoints.length > 1
-                                      ? `${zh.hosted.wizardPortLabel}（${ep.label}）`
-                                      : zh.hosted.wizardPortLabel
-                                  }
-                                  help={zh.hosted.wizardPortHelp}
-                                  error={epState?.listenError}
-                                  required
-                                >
-                                  <NumberInput
+                                <Stack gap={2}>
+                                  <Field
                                     id={`wizard-listen-port-${ep.id}`}
-                                    value={caddyPorts[ep.id] ?? null}
-                                    min={1}
-                                    max={65535}
-                                    invalid={Boolean(epState?.listenError)}
-                                    onChange={(val) =>
-                                      setCaddyPorts((prev) => ({ ...prev, [ep.id]: val }))
+                                    label={
+                                      caddyEndpoints.length > 1
+                                        ? `${zh.hosted.wizardPortLabel}（${ep.label}）`
+                                        : zh.hosted.wizardPortLabel
                                     }
-                                  />
-                                </Field>
+                                    help={zh.hosted.wizardPortHelp}
+                                    error={epState?.listenError}
+                                    required
+                                  >
+                                    <NumberInput
+                                      id={`wizard-listen-port-${ep.id}`}
+                                      value={caddyPorts[ep.id] ?? null}
+                                      min={1}
+                                      max={65535}
+                                      invalid={Boolean(epState?.listenError)}
+                                      onChange={(val) =>
+                                        setCaddyPorts((prev) => ({ ...prev, [ep.id]: val }))
+                                      }
+                                    />
+                                  </Field>
+                                  {node?.openPorts && node.openPorts.length > 0 ? (
+                                    <OpenPortPicker
+                                      hubId={hubId}
+                                      openPorts={node.openPorts}
+                                      proto="tcp"
+                                      usedPorts={usedTcpPorts.filter(
+                                        (p) => p !== (caddyPorts[ep.id] ?? null),
+                                      )}
+                                      currentPort={caddyPorts[ep.id] ?? null}
+                                      onSelect={(port) =>
+                                        setCaddyPorts((prev) => ({ ...prev, [ep.id]: port }))
+                                      }
+                                    />
+                                  ) : null}
+                                </Stack>
                               ) : null}
                             </>
                           ) : isDirect ? (

@@ -3,6 +3,7 @@ import type {
   AppConfig,
   Certificate,
   NodeAccessMode,
+  NodeOpenPortItem,
   PreferredRoute,
   Revision,
   Setting,
@@ -32,6 +33,8 @@ export interface StoredNode {
   revEpoch: string;
   expiresAt: string | null;
   location: string | null;
+  provider: string | null;
+  openPorts: NodeOpenPortItem[];
   tlsCertId: string | null;
   lastSeenAt: number | null;
   createdAt: number;
@@ -51,6 +54,8 @@ export interface NewNode {
   preferredRoute?: PreferredRoute;
   expiresAt?: string | null;
   location?: string | null;
+  provider?: string | null;
+  openPorts?: NodeOpenPortItem[];
   tlsCertId?: string | null;
   tokenEnc: string;
 }
@@ -68,6 +73,8 @@ export interface NodePatch {
   tokenEnc?: string;
   expiresAt?: string | null;
   location?: string | null;
+  provider?: string | null;
+  openPorts?: NodeOpenPortItem[];
   tlsCertId?: string | null;
   lastSeenAt?: number | null;
 }

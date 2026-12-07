@@ -47,6 +47,7 @@ let overviewStatus = 200;
 let overviewPatch: Partial<NodeOverviewData> = {};
 let accessMode: 'domain' | 'tunnel' | 'ip' = 'domain';
 let nodeExpiresAt: string | null = null;
+let nodeProvider: string | null = null;
 let agentReleases: Array<{ version: string; url: string; sha256: string }> = [];
 let requests: string[] = [];
 
@@ -142,6 +143,7 @@ function buildOverviewResponse() {
     node: {
       ...baseNode,
       expiresAt: nodeExpiresAt,
+      provider: nodeProvider,
       accessMode,
       endpoint:
         accessMode === 'ip'
@@ -186,6 +188,7 @@ beforeEach(() => {
   overviewPatch = {};
   accessMode = 'domain';
   nodeExpiresAt = null;
+  nodeProvider = null;
   agentReleases = [];
   requests = [];
   vi.stubGlobal(
@@ -537,5 +540,15 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(current.container.querySelector('.ui-triage-strip')?.textContent ?? '').not.toContain(
       '可升级',
     );
+  });
+
+  it('主机卡片展示云厂商提供商与双栈公网 IPv6 地址', async () => {
+    nodeProvider = '阿里云';
+    overviewPatch = { publicIpv6: '2408:4005::1' };
+    await renderOverview();
+    expect(await screen.findByText('提供商')).toBeTruthy();
+    expect(screen.getByText('阿里云')).toBeTruthy();
+    expect(screen.getByText('公网 IPv6')).toBeTruthy();
+    expect(screen.getByText('2408:4005::1')).toBeTruthy();
   });
 });

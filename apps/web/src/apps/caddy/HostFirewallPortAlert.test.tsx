@@ -265,4 +265,47 @@ describe('HostFirewallPortAlert 组件交互', () => {
     await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
     expect(view.container.textContent).toBe('');
   });
+
+  it('白名单模式且未被自定义 deny 拦截时提示自动放行（不再显示手动放行按钮）', async () => {
+    let showPayload = {
+      ...baseShow({ mode: 'allowlist' }),
+      rules: [baseShow().rules[0]!],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/v1/nodes/hub-1/apps/host-ops/call') {
+          const verb = (JSON.parse(String(init?.body)) as { params: { verb: string } }).params.verb;
+          if (verb === 'version') return json({ ok: true, data: { root: true, nft: true } });
+          if (verb === 'fw.show') return json({ ok: true, data: showPayload });
+        }
+        return json({});
+      }),
+    );
+
+    renderAlert({ port: 8443, enabled: true });
+    expect(await screen.findByText('主机防火墙白名单将在发布后自动放行 TCP 8443')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '一键放行 TCP 8443' })).toBeNull();
+    cleanup();
+
+    showPayload = {
+      ...baseShow({ mode: 'allowlist' }),
+      rules: [
+        baseShow().rules[0]!,
+        {
+          id: 'deny-8443',
+          action: 'deny',
+          proto: 'tcp',
+          port: '8443',
+          source: '0.0.0.0/0',
+          note: 'manual block',
+          locked: false,
+          lockReason: null,
+        },
+      ],
+    };
+    renderAlert({ port: 8443, enabled: true });
+    expect(await screen.findByText('主机防火墙尚未放行 TCP 8443')).toBeTruthy();
+  });
 });

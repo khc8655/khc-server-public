@@ -3,6 +3,7 @@ import type { AppManifest, SshKey } from '@khc/contracts';
 import { newEpoch } from '../../src/lib/ids';
 import { summarizeAppConfig } from '../../src/lib/node-summary';
 import { MemoryBootstrapTicketRepo } from '../../src/lib/bootstrap';
+import { normalizeNodeOpenPorts } from '../../src/db/d1/rows';
 
 export { MemoryBootstrapTicketRepo };
 
@@ -39,6 +40,8 @@ export class MemoryNodeRepo implements NodeRepo {
       preferredRoute: input.preferredRoute ?? (accessMode === 'tunnel' ? 'tunnel' : 'direct'),
       expiresAt: input.expiresAt ?? null,
       location: input.location ?? null,
+      provider: input.provider ?? null,
+      openPorts: normalizeNodeOpenPorts(input.openPorts),
       tlsCertId: input.tlsCertId ?? null,
       tokenEnc: input.tokenEnc,
       revEpoch: newEpoch(),
@@ -59,6 +62,9 @@ export class MemoryNodeRepo implements NodeRepo {
     const next: StoredNode = {
       ...current,
       ...defined,
+      ...(patch.openPorts !== undefined
+        ? { openPorts: normalizeNodeOpenPorts(patch.openPorts) }
+        : {}),
       updatedAt: now(),
     };
     this.rows.set(id, next);

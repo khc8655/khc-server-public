@@ -1,6 +1,6 @@
 # 全站页面规范（page-specs）
 
-> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
+> 状态：现行 ｜ 最后核验：2026-12-07 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
 > 本文只规定**路由映射、页面类型归类、请求预算与交互红线**；卡片内部具体字段、列定义与文案细节以代码为准，局部调整无需改本文。
 > 页面类型代号见 [ui-guidelines.md](ui-guidelines.md)：A 分诊概览 / B 列表对象 / C 单对象详情 / D 配置表单 / E 运维动作 / L 登录。
 
@@ -77,7 +77,7 @@
 - **结构**：Peer 主表（新建后同屏二维码/导出，行内「运维」打开 PeerOpsPanel 抽屉）+ 下方「端口转发」卡。纯网关且 0 Peer 时隐藏 Peer/WireGuard UI。
 
 ### 2.5 `/hubs/:id/ops` 主机运维（类型 E）
-- **结构**：顶部 `StatusBar` 状态带（异常才变色，诊断收口于右侧入口）→ 6 段 Segmented（服务 / 进程 / 防火墙 / SSH 公钥 / 定时任务 / 优化）→ 全页唯一右抽屉（支持 `?unit=&user=` 打开单元日志抽屉）；不周期拉取 `/state`。
+- **结构**：顶部 `StatusBar` 状态带（异常才变色，诊断收口于右侧入口）→ 7 段 Segmented（服务 / 进程 / 端口 / 防火墙 / SSH 公钥 / 定时任务 / 优化）→ 全页唯一右抽屉（支持 `?unit=&user=` 打开单元日志抽屉或 `?seg=ports` 直达）；不周期拉取 `/state`。
 
 ### 2.6 `/hubs/:id/settings` 设置（类型 D）
 - **结构**：3 段 Segmented（Agent 与接入 / 组件 / 备份与恢复），支持 `?tab=`、`?action=install` 直达；复用 `AccessCard`、`NodeInstallPanel`、`ModeCard` 与组件表。

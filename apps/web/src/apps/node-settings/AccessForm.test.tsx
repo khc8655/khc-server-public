@@ -29,6 +29,7 @@ function draft(patch: Partial<NodeAccessDraft> = {}): NodeAccessDraft {
     dnsZoneId: '',
     dnsSubdomain: '',
     location: '',
+    provider: '',
     expiresAt: '',
     ...patch,
   };
@@ -229,5 +230,68 @@ describe('AccessForm 纯函数', () => {
       '到期日期格式不正确（请使用 YYYY-MM-DD）',
     );
     expect(accessDraftIssue(draft({ location: 'x'.repeat(65) }))).toBe('主机位置不能超过 64 个字符');
+    expect(accessDraftIssue(draft({ provider: 'x'.repeat(65) }))).toBe('提供商名称不能超过 64 个字符');
+  });
+
+  it('IPv6 裸地址、方括号地址与带端口 URL 解析正确并拒绝畸形格式', () => {
+    const bare = draft({ accessMode: 'ip', ipHost: '2408:4005::1', ipPort: '8880', insecureConfirmed: true });
+    expect(accessDraftIssue(bare)).toBeNull();
+    expect(toCreatePayload(bare).endpoint).toBe('http://[2408:4005::1]:8880');
+
+    const bracketed = draft({
+      accessMode: 'ip',
+      ipHost: '[2408:4005::1]:8880',
+      ipPort: '8880',
+      insecureConfirmed: true,
+    });
+    expect(accessDraftIssue(bracketed)).toBeNull();
+    expect(toCreatePayload(bracketed).endpoint).toBe('http://[2408:4005::1]:8880');
+
+    const fullUrl = draft({
+      accessMode: 'ip',
+      ipHost: 'http://[2408:4005::1]:8880/health',
+      ipPort: '8880',
+      insecureConfirmed: true,
+    });
+    expect(accessDraftIssue(fullUrl)).toBeNull();
+    expect(toCreatePayload(fullUrl).endpoint).toBe('http://[2408:4005::1]:8880');
+
+    const malformed = draft({
+      accessMode: 'ip',
+      ipHost: '2408:::1',
+      ipPort: '8880',
+      insecureConfirmed: true,
+    });
+    expect(accessDraftIssue(malformed)).toBe('请填写合法的主机名或 IP');
+
+    const restored = initialAccessDraft({
+      id: 'n6',
+      name: 'hk-v6',
+      endpoint: 'http://[2408:4005::1]:8880',
+      tunnelEndpoint: null,
+      liveEndpoint: null,
+      accessMode: 'ip',
+      allowInsecure: true,
+      provider: '阿里云',
+      status: 'online',
+      lastSeenAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    } as Node);
+    expect(restored.ipHost).toBe('2408:4005::1');
+    expect(restored.provider).toBe('阿里云');
+  });
+
+  it('provider：创建/修改载荷透传并在基线清除时显式传 null', () => {
+    const withProvider = draft({ provider: ' 阿里云 ' });
+    expect(toCreatePayload(withProvider)).toMatchObject({ provider: '阿里云' });
+    expect(toPatchPayload(withProvider)).toMatchObject({ provider: '阿里云' });
+    expect(
+      toPatchPayload(draft({ provider: '' }), {
+        location: '',
+        expiresAt: '',
+        provider: 'AWS',
+      }),
+    ).toMatchObject({ provider: null });
   });
 });

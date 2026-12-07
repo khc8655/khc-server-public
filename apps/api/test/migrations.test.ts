@@ -40,6 +40,7 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
       '0017_node_location.sql',
       '0018_ssh_key_private.sql',
       '0019_bootstrap_tickets.sql',
+      '0020_node_provider_and_ports.sql',
     ]);
     const raw = openRawDatabase();
     const { applied, skipped } = applyMigrations(raw);
@@ -97,6 +98,8 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
     expect(columnNames(raw, 'nodes')).toContain('expires_at');
     expect(columnNames(raw, 'nodes')).toContain('tls_cert_id');
     expect(columnNames(raw, 'nodes')).toContain('location');
+    expect(columnNames(raw, 'nodes')).toContain('provider');
+    expect(columnNames(raw, 'nodes')).toContain('open_ports_json');
     expect(columnNames(raw, 'tunnels')).toEqual(
       expect.arrayContaining(['id', 'name', 'hostname', 'origin_port', 'token_enc']),
     );
