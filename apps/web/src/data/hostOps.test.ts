@@ -142,6 +142,7 @@ describe('host-ops 配置与结果规范化', () => {
       appPorts: [{ app: 'caddy-site', proto: 'tcp', port: 443 }],
       wgInterfaces: ['wg0'],
       wgSubnets: ['10.8.0.0/24'],
+      liveRuleset: 'table inet khc_fw {\n\tchain input {\n\t\tpolicy drop;\n\t}\n}\n',
       rules: [],
     });
     expect(lockdown.mode).toBe('allowlist');
@@ -149,6 +150,8 @@ describe('host-ops 配置与结果规范化', () => {
     expect(lockdown.appPorts).toEqual([{ app: 'caddy-site', proto: 'tcp', port: 443 }]);
     expect(lockdown.wgInterfaces).toEqual(['wg0']);
     expect(lockdown.wgSubnets).toEqual(['10.8.0.0/24']);
+    expect(lockdown.liveRuleset).toContain('policy drop;');
+    expect(firewall.liveRuleset).toBeNull();
   });
 
   it('SSH 公钥识别 Hub 运维公钥与不可移除', () => {

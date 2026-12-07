@@ -749,6 +749,7 @@ class RenderTests(RenderTestBase):
             self.adapter.port_claims(merged),
             [
                 {"proto": "tcp", "port": 443, "release": True},
+                {"proto": "udp", "port": 443, "release": True},
                 {"proto": "tcp", "port": 8080, "release": True},
             ],
         )
@@ -1505,7 +1506,11 @@ class ProxyKindTests(RenderTestBase):
         merged, errors = validate_config(CaddySite.schema, config(site(liveGateway=True)))
         self.assertEqual(errors, [])
         self.assertEqual(
-            self.adapter.port_claims(merged), [{"proto": "tcp", "port": 443, "release": True}]
+            self.adapter.port_claims(merged),
+            [
+                {"proto": "tcp", "port": 443, "release": True},
+                {"proto": "udp", "port": 443, "release": True},
+            ],
         )
 
     def test_path_routes_validation_errors(self) -> None:
@@ -2393,18 +2398,24 @@ class PortRegistrationTests(ApplyTestBase):
             [
                 {"proto": "tcp", "port": 443, "app": "caddy-site"},
                 {"proto": "tcp", "port": 8443, "app": "caddy-site"},
+                {"proto": "udp", "port": 443, "app": "caddy-site"},
+                {"proto": "udp", "port": 8443, "app": "caddy-site"},
             ],
         )
         # liveGateway 的 127.0.0.1:8899 不登记
         self.assertIsNone(self.kernel.ports.owner("tcp", 8899))
         self.assertEqual(self.kernel.ports.owner("tcp", 443), "caddy-site")
+        self.assertEqual(self.kernel.ports.owner("udp", 443), "caddy-site")
 
     def test_reapply_replaces_port_claims(self) -> None:
         self.apply(config(site(name="a", domain="a.example.com", listenPort=443)), expect_rev=1)
         self.apply(config(site(name="b", domain="b.example.com", listenPort=8443)), expect_rev=2)
         self.assertEqual(
             self.kernel.ports.entries(),
-            [{"proto": "tcp", "port": 8443, "app": "caddy-site"}],
+            [
+                {"proto": "tcp", "port": 8443, "app": "caddy-site"},
+                {"proto": "udp", "port": 8443, "app": "caddy-site"},
+            ],
         )
 
 
@@ -2419,12 +2430,19 @@ class RollbackTests(ApplyTestBase):
         first_snippet = self.snippet_text()
         self.apply(config(site(name="b", domain="b.example.com", listenPort=8443)), expect_rev=2)
         self.assertEqual(self.kernel.ports.owner("tcp", 8443), "caddy-site")
+        self.assertEqual(self.kernel.ports.owner("udp", 8443), "caddy-site")
 
         result = self.kernel.handle_action("caddy-site", "rollback", {"idempotencyKey": "rollback-1"})
         self.assertTrue(result["ok"])
         self.assertEqual(read_text(self.paths.caddy_file("caddy-site")), first_snippet)
         self.assertIn("a.example.com:443", self.snippet_text())
-        self.assertEqual(self.kernel.ports.entries(), [{"proto": "tcp", "port": 443, "app": "caddy-site"}])
+        self.assertEqual(
+            self.kernel.ports.entries(),
+            [
+                {"proto": "tcp", "port": 443, "app": "caddy-site"},
+                {"proto": "udp", "port": 443, "app": "caddy-site"},
+            ],
+        )
         self.assertEqual(self.kernel.store.applied_rev("caddy-site"), 1)
 
 

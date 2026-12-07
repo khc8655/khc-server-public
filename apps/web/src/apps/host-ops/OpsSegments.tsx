@@ -1188,7 +1188,9 @@ export function KeysSegment({
 } & OpsSegmentHostProps) {
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
   const [removeTarget, setRemoveTarget] = useState<HostOpsKey | null>(null);
-  const [passwordToggleTarget, setPasswordToggleTarget] = useState<boolean | null>(null);
+  const [authActionTarget, setAuthActionTarget] = useState<
+    'disablePassword' | 'enablePassword' | 'enablePubkey' | null
+  >(null);
   const toast = useToast();
   const queryClient = useQueryClient();
   const keyParams = useMemo(() => (keysUser ? { user: keysUser } : {}), [keysUser]);
@@ -1259,7 +1261,13 @@ export function KeysSegment({
     onAfterWrite?.();
   };
 
-  const togglePasswordAuth = async (nextPasswordAuth: boolean) => {
+  const applyAuthChange = async (
+    targetAction: 'disablePassword' | 'enablePassword' | 'enablePubkey',
+  ) => {
+    const nextPasswordAuth =
+      targetAction === 'enablePubkey'
+        ? (keysMeta?.sshd?.passwordAuthentication ?? true)
+        : targetAction === 'enablePassword';
     const result = await callHostOps(hubId, target, 'ssh.set-auth', {
       passwordAuthentication: nextPasswordAuth,
       user: effectiveUser,
@@ -1269,15 +1277,23 @@ export function KeysSegment({
       throw new Error(hostOpsErrorTitle(result.error));
     }
     setActionError(null);
-    setPasswordToggleTarget(null);
+    setAuthActionTarget(null);
     toast.show({
-      message: nextPasswordAuth
-        ? zh.hostOps.keys.passwordEnabledToast
-        : zh.hostOps.keys.passwordDisabledToast,
+      message:
+        targetAction === 'enablePubkey'
+          ? zh.hostOps.keys.pubkeyEnabledToast
+          : nextPasswordAuth
+            ? zh.hostOps.keys.passwordEnabledToast
+            : zh.hostOps.keys.passwordDisabledToast,
     });
-    await queryClient.invalidateQueries({
-      queryKey: ['hubs', hubId, 'host-ops', target, 'keys.list'],
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: ['hubs', hubId, 'host-ops', target, 'keys.list'],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ['hubs', hubId, 'host-ops', target, 'fw.show'],
+      }),
+    ]);
     onAfterWrite?.();
   };
 
@@ -1332,7 +1348,7 @@ export function KeysSegment({
   const handleUserChange = (next: string) => {
     setActionError(null);
     setRemoveTarget(null);
-    setPasswordToggleTarget(null);
+    setAuthActionTarget(null);
     onKeysUserChange?.(next);
   };
 
@@ -1388,7 +1404,7 @@ export function KeysSegment({
                   disabledReason={disablePwdBlockedReason}
                   onClick={() => {
                     setActionError(null);
-                    setPasswordToggleTarget(false);
+                    setAuthActionTarget('disablePassword');
                   }}
                 />
               ) : (
@@ -1399,7 +1415,7 @@ export function KeysSegment({
                   disabledReason={addBlock}
                   onClick={() => {
                     setActionError(null);
-                    setPasswordToggleTarget(true);
+                    setAuthActionTarget('enablePassword');
                   }}
                 />
               )
@@ -1428,14 +1444,29 @@ export function KeysSegment({
               <div className="ui-kv-row is-wrap">
                 <dt className="ui-kv-key">{zh.hostOps.keys.kvPubkeyAuth}</dt>
                 <dd className="ui-kv-value is-wrap">
-                  <Badge
-                    tone={sshd.pubkeyAuthentication ? 'ok' : 'danger'}
-                    label={
-                      sshd.pubkeyAuthentication
-                        ? zh.hostOps.keys.pubkeyEnabled
-                        : zh.hostOps.keys.pubkeyDisabled
-                    }
-                  />
+                  <Row gap={2} wrap align="center">
+                    <Badge
+                      tone={sshd.pubkeyAuthentication ? 'ok' : 'danger'}
+                      label={
+                        sshd.pubkeyAuthentication
+                          ? zh.hostOps.keys.pubkeyEnabled
+                          : zh.hostOps.keys.pubkeyDisabled
+                      }
+                    />
+                    {!sshd.pubkeyAuthentication && canTogglePassword ? (
+                      <Button
+                        label={zh.hostOps.keys.enablePubkeyBtn}
+                        size="sm"
+                        variant="primary"
+                        disabled={Boolean(addBlock)}
+                        disabledReason={addBlock}
+                        onClick={() => {
+                          setActionError(null);
+                          setAuthActionTarget('enablePubkey');
+                        }}
+                      />
+                    ) : null}
+                  </Row>
                 </dd>
               </div>
               <div className="ui-kv-row">
@@ -1494,6 +1525,9 @@ export function KeysSegment({
                 </div>
               ) : null}
             </dl>
+            {!sshd.pubkeyAuthentication ? (
+              <Banner tone="warn" title={zh.hostOps.keys.pubkeyDisabledHint} />
+            ) : null}
             {loginKeyCount === 0 &&
             keysMeta.defaultLoginUser &&
             keysMeta.defaultLoginUser !== effectiveUser ? (
@@ -1504,28 +1538,34 @@ export function KeysSegment({
             {sshCommand ? (
               <CodeBlock label={zh.hostOps.keys.connectCmdLabel} code={sshCommand} />
             ) : null}
-            {passwordToggleTarget !== null ? (
+            {authActionTarget !== null ? (
               <OpsConfirm
                 inline={confirmInline}
                 action={action('hostOps.sshSetAuth')}
                 danger={false}
                 title={
-                  passwordToggleTarget
-                    ? zh.hostOps.keys.enablePasswordTitle
-                    : zh.hostOps.keys.disablePasswordTitle
+                  authActionTarget === 'enablePubkey'
+                    ? zh.hostOps.keys.enablePubkeyTitle
+                    : authActionTarget === 'enablePassword'
+                      ? zh.hostOps.keys.enablePasswordTitle
+                      : zh.hostOps.keys.disablePasswordTitle
                 }
                 body={
-                  passwordToggleTarget
-                    ? zh.hostOps.keys.enablePasswordBody
-                    : fmt(zh.hostOps.keys.disablePasswordBody, { user: effectiveUser })
+                  authActionTarget === 'enablePubkey'
+                    ? zh.hostOps.keys.enablePubkeyBody
+                    : authActionTarget === 'enablePassword'
+                      ? zh.hostOps.keys.enablePasswordBody
+                      : fmt(zh.hostOps.keys.disablePasswordBody, { user: effectiveUser })
                 }
                 confirmLabel={
-                  passwordToggleTarget
-                    ? zh.hostOps.keys.enablePasswordBtn
-                    : zh.hostOps.keys.disablePasswordBtn
+                  authActionTarget === 'enablePubkey'
+                    ? zh.hostOps.keys.enablePubkeyBtn
+                    : authActionTarget === 'enablePassword'
+                      ? zh.hostOps.keys.enablePasswordBtn
+                      : zh.hostOps.keys.disablePasswordBtn
                 }
-                onCancel={() => setPasswordToggleTarget(null)}
-                onConfirm={() => togglePasswordAuth(passwordToggleTarget)}
+                onCancel={() => setAuthActionTarget(null)}
+                onConfirm={() => applyAuthChange(authActionTarget)}
               />
             ) : null}
           </Stack>

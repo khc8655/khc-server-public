@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ConfirmAction } from '../../patterns';
+import { AdvancedSection, ConfirmAction } from '../../patterns';
 import { action, actionLabel } from '../../registry/actions';
 import {
   callHostOps,
@@ -25,6 +25,7 @@ import {
   Button,
   Card,
   Checkbox,
+  CodeBlock,
   InlineError,
   Row,
   Segmented,
@@ -113,6 +114,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     fixedPorts: [],
   });
   const [sshd, setSshd] = useState<HostOpsSshdStatus | null>(null);
+  const [liveRuleset, setLiveRuleset] = useState<string | null>(null);
   const [confirmedAt, setConfirmedAt] = useState<number | null>(null);
   const [rolledBackAt, setRolledBackAt] = useState<number | null>(null);
   const [version, setVersion] = useState<HostOpsVersion | null>(null);
@@ -178,6 +180,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     setWgSubnets(data.wgSubnets);
     setProtectedPorts(data.protected ?? { sshPorts: [], wgPorts: [], fixedPorts: [] });
     setSshd(data.sshd ?? null);
+    setLiveRuleset(data.liveRuleset ?? null);
     setConfirmedAt(data.confirmedAt ?? null);
     setRolledBackAt(data.rolledBackAt ?? null);
     setLoadedAt(Date.now());
@@ -614,7 +617,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     rules, draft, version, loading, loadedAt, installingNft, error, phase, countdown,
     rollbackReason,
     mode, serverMode, closePublicSsh, serverClosePublicSsh, appPorts, wgInterfaces, wgSubnets,
-    protectedPorts, sshd, confirmedAt, rolledBackAt,
+    protectedPorts, sshd, liveRuleset, confirmedAt, rolledBackAt,
     applying, confirming, taskProgress, validationError, draftError, fieldErrors,
     readOnly, unsupported, canEdit, awaiting, dirtyDraft, pendingApply, changedCount, summary,
     errorRetry,
@@ -786,6 +789,7 @@ export function FirewallSegment({
     (fw.confirmedAt === null || fw.rolledBackAt > fw.confirmedAt);
   // 离线且本次会话从未读到防火墙：不展示默认的「宽松放行 / 没有规则」假状态（#08）。
   const offlineNoCache = disabled && !fw.loadedAt;
+  const awaitingFirstLoad = !offlineNoCache && !fw.unsupported && fw.loadedAt === 0 && !fw.error;
 
   const columns: ColumnDef<HostOpsFirewallRule>[] = [
     {
@@ -808,7 +812,7 @@ export function FirewallSegment({
       type: 'mono',
       width: '104px',
       header: zh.hostOps.firewallRules.port,
-      value: (rule) => rule.port,
+      value: (rule) => rule.port || '—',
     },
     {
       key: 'source',
@@ -949,7 +953,17 @@ export function FirewallSegment({
         />
       ) : null}
 
-      {!fw.unsupported && !offlineNoCache ? (
+      {awaitingFirstLoad ? (
+        <Card>
+          <Stack gap={2}>
+            <Skeleton height={16} width="40%" />
+            <Skeleton height={10} />
+            <Skeleton height={10} width="70%" />
+          </Stack>
+        </Card>
+      ) : null}
+
+      {!fw.unsupported && !offlineNoCache && fw.loadedAt > 0 ? (
         <Card>
           <Stack gap={3}>
             <Row gap={3} wrap>
@@ -1192,6 +1206,15 @@ export function FirewallSegment({
       {/* 锁定规则提示放行内徽章集合之外的信息位 */}
       {fw.rules.some((rule) => rule.locked) ? (
         <span className="ui-field-help">{zh.hostOps.firewallRules.lockedHint}</span>
+      ) : null}
+
+      {!offlineNoCache && fw.liveRuleset ? (
+        <AdvancedSection title={zh.hostOps.firewallRules.liveRulesetTitle}>
+          <CodeBlock
+            label={zh.hostOps.firewallRules.liveRulesetLabel}
+            code={fw.liveRuleset}
+          />
+        </AdvancedSection>
       ) : null}
 
       <ConfirmAction

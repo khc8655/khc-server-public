@@ -994,6 +994,8 @@ export const zh = {
       blockedNone: '未发现会被拦截的 TCP 监听端口（按最近一次状态快照判断）。',
       blockedUnknown: '还没有读到本机监听端口，无法预估会被拦截的端口；未在面板登记的自装服务将无法从外部访问。',
       blockedHint: '只统计 TCP 监听端口（UDP 不在快照里）；受保护 SSH 与面板应用端口会自动保留，其余端口需要放行可先添加「允许」规则。',
+      liveRulesetTitle: '查看当前生效 nft 规则',
+      liveRulesetLabel: 'nft -n list table inet khc_fw',
     },
     keys: {
       loadFailed: '读取 SSH 访问配置失败',
@@ -1058,6 +1060,11 @@ export const zh = {
       enablePasswordBody: '将写入 sshd 配置开启密码登录并校验重载 sshd；主机将允许使用系统口令远程登录。',
       passwordDisabledToast: '已关闭密码登录（仅允许密钥）',
       passwordEnabledToast: '已开启 SSH 密码登录',
+      enablePubkeyBtn: '开启公钥认证',
+      pubkeyDisabledHint: '当前 sshd 未开启公钥认证（PubkeyAuthentication no），已添加的公钥暂无法用于免密登录。',
+      enablePubkeyTitle: '开启 SSH 公钥认证？',
+      enablePubkeyBody: '将写入 sshd 配置开启 PubkeyAuthentication yes（保持当前密码登录状态不变）并校验重载 sshd；校验失败自动回滚。',
+      pubkeyEnabledToast: '已开启 SSH 公钥认证',
     },
     tune: {
       title: '优化',

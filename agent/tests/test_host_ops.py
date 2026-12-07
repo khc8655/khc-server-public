@@ -994,7 +994,7 @@ class ScriptFirewallTests(ScriptTestBase):
                 # 模拟真实 nft：apply 成功后 `list table` 能读回表体
                 self.live_table = (input_text or "").split("delete table inet khc_fw\n", 1)[-1]
             return self.nft_apply_rc, "", "apply failed" if self.nft_apply_rc else ""
-        if argv[1:3] == ["list", "table"]:
+        if argv[1:4] == ["-n", "list", "table"] or argv[1:3] == ["list", "table"]:
             if self.table_present:
                 return 0, self.live_table or "table inet khc_fw {\n}\n", ""
             return 1, "", "no such table"
@@ -1072,9 +1072,9 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertTrue(result["ok"], result)
         data = result["data"]
         self.assertTrue(data["token"])
-        # nft -c -f -> systemd-run -> nft -f 顺序
+        # nft -c -f -> nft -n list table -> systemd-run -> nft -f 顺序
         nft_calls = self.runner.commands("nft")
-        self.assertEqual([call[1] for call in nft_calls][:3], ["-c", "list", "-f"])
+        self.assertEqual([call[1] for call in nft_calls][:3], ["-c", "-n", "-f"])
         self.assertTrue(self.runner.commands("systemd-run"))
         state = json.loads(read_text(os.path.join(self.state_dir, "fw.state.json")) or "{}")
         self.assertEqual(state["rules"][0]["id"], "r1")
@@ -1223,7 +1223,7 @@ class ScriptFirewallTests(ScriptTestBase):
         result = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": "web"}])
         self.assertTrue(result["ok"], result)
         nft_calls = [call[1] for call in self.runner.commands("nft")]
-        self.assertEqual(nft_calls[:4], ["-c", "list", "-f", "list"])  # 末次为回读校验
+        self.assertEqual(nft_calls[:4], ["-c", "-n", "-f", "-n"])  # 末次为 -n 回读校验
 
     def test_apply_readback_silent_failure_rejected(self) -> None:
         # nft -f 返回 0 但规则没进表（静默失败）→ E_FW_VERIFY；
@@ -1277,7 +1277,9 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertTrue(result["ok"], result)
         self.assertTrue(result["data"]["confirmed"])
         self.assertTrue(os.path.isfile(os.path.join(self.state_dir, "fw.nft")))
-        self.assertTrue(os.path.isfile(os.path.join(self.unit_dir, "khc-fw.service")))
+        unit_path = os.path.join(self.unit_dir, "khc-fw.service")
+        self.assertTrue(os.path.isfile(unit_path))
+        self.assertIn("After=network-pre.target nftables.service", read_text(unit_path) or "")
         state = json.loads(read_text(os.path.join(self.state_dir, "fw.state.json")) or "{}")
         self.assertIsNone(state["pending"])
         stop_calls = [call for call in self.runner.commands("systemctl") if call[1] == "stop"]
@@ -1470,13 +1472,16 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertIn("policy drop;", ruleset)
         self.assertIn("meta l4proto icmp accept", ruleset)
         self.assertIn("meta l4proto ipv6-icmp accept", ruleset)
+        self.assertIn('iifname "wg0" accept', ruleset)
         self.assertIn("tcp dport { 443, 9000 } accept", ruleset)
         self.assertIn("udp dport { 5300 } accept", ruleset)
         self.assertIn("tcp dport 8080 accept", ruleset)
 
         shown_allow = self.run_verb("fw.show")["data"]
         self.assertEqual(shown_allow["mode"], "allowlist")
+        self.assertIn("table inet khc_fw", shown_allow["liveRuleset"] or "")
         locked_ids = {rule["id"] for rule in shown_allow["lockedRules"]}
+        self.assertIn("__wg_iface_wg0", locked_ids)
         self.assertIn("__app_tcp_443", locked_ids)
         self.assertIn("__app_tcp_9000", locked_ids)
         self.assertIn("__app_udp_5300", locked_ids)
@@ -1526,7 +1531,7 @@ class ScriptFirewallTests(ScriptTestBase):
         )
         self.assertEqual(agent_deny["error"]["code"], "E_LOCKOUT")
 
-        # 合法开启 closePublicSsh=True：仅在 wg0 放行 SSH，不全局放行 22/2222
+        # 合法开启 closePublicSsh=True：仅在 wg0 放行内网流量（含 SSH），不全局放行 22/2222
         second = self.run_verb(
             "fw.apply",
             {
@@ -1540,7 +1545,7 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertTrue(second["data"]["closePublicSsh"])
         ruleset = self.nft_inputs[-1]
         self.assertIn("policy drop;", ruleset)
-        self.assertIn('iifname "wg0" tcp dport { 22, 2222 } accept', ruleset)
+        self.assertIn('iifname "wg0" accept', ruleset)
         self.assertNotIn("\n        tcp dport { 22, 2222 } accept", ruleset)
         self.assertIn("tcp dport { 8443 } accept", ruleset)
         self.assertIn("udp dport { 51820, 51821 } accept", ruleset)
@@ -1589,11 +1594,12 @@ class ScriptFirewallTests(ScriptTestBase):
         # 23333 = 0x5B25（同时在 socket override 与 sshd-session ESTABLISHED）；0x9F11 (40721) 不在 LISTEN 中故被忽略
         self.assertEqual(HOST_SCRIPT._ssh_ports(), [23333])
 
-        # 3) _managed_app_ports 同时读取 <DATA_DIR>/manifests/*.json 的 direct/any endpoints 与 facts.publicPorts
-        manifests_dir = os.path.join(HOST_SCRIPT.DATA_DIR, "manifests")
+        # 3) _managed_app_ports 优先读取 <DATA_DIR>/app-manifests/*.json（app_manifests.py 真实路径）
+        #    并兼容历史 <DATA_DIR>/manifests/*.json 的 direct/any endpoints 与 facts.publicPorts
+        manifests_dir = os.path.join(HOST_SCRIPT.DATA_DIR, "app-manifests")
         os.makedirs(manifests_dir, exist_ok=True)
         _write(
-            os.path.join(manifests_dir, "sing-box__default.json"),
+            os.path.join(manifests_dir, "sing-box--default.json"),
             json.dumps(
                 {
                     "manifestId": "sing-box",
@@ -1603,8 +1609,10 @@ class ScriptFirewallTests(ScriptTestBase):
                 }
             ),
         )
+        legacy_dir = os.path.join(HOST_SCRIPT.DATA_DIR, "manifests")
+        os.makedirs(legacy_dir, exist_ok=True)
         _write(
-            os.path.join(manifests_dir, "directapp__default.json"),
+            os.path.join(legacy_dir, "directapp__default.json"),
             json.dumps(
                 {
                     "manifestId": "directapp",
@@ -1641,6 +1649,47 @@ class ScriptFirewallTests(ScriptTestBase):
         # Peer 模式绝对禁止调用 __fw_sync_apps
         peer_res = HOST_SCRIPT.main(["--peer", "__fw_sync_apps"], "{}")
         self.assertEqual(peer_res["error"]["code"], "E_PEER_FORBIDDEN")
+
+    def test_readback_canonicalizes_single_ip_cidr_and_single_port_range(self) -> None:
+        # 回归：单 IP（/32、/128）与单端口区间（8080-8080）在真实 nft -n list table 输出中
+        # 会被精简为裸 IP 与裸端口，不应触发 E_FW_VERIFY 误回滚。
+        normalized = HOST_SCRIPT.normalize_rules(
+            [
+                {"id": "r1", "action": "allow", "proto": "tcp", "port": "8080-8080", "source": "1.2.3.4", "note": ""},
+                {"id": "r2", "action": "allow", "proto": "udp", "port": "09000", "source": "2001:db8::1", "note": ""},
+                {"id": "r3", "action": "allow", "proto": "tcp", "port": "", "source": "10.20.30.40", "note": ""},
+            ]
+        )
+        self.assertEqual(normalized[0]["port"], "8080")
+        self.assertEqual(normalized[1]["port"], "9000")
+        ruleset = HOST_SCRIPT.build_ruleset(normalized, mode="allowlist")
+        # 模拟真实 Debian 12 nftables v1.0.6 的 `nft -n list table inet khc_fw` 输出：
+        # 剥掉 /32 与 /128、单元素 set 去掉花括号、ip saddr + meta l4proto tcp 输出为 ip protocol tcp
+        self.live_table = (
+            "table inet khc_fw {\n"
+            "\tchain input {\n"
+            "\t\ttype filter hook input priority filter - 5; policy drop;\n"
+            "\t\tct state established,related accept\n"
+            '\t\tiifname "lo" accept\n'
+            "\t\tmeta l4proto icmp accept\n"
+            "\t\tmeta l4proto ipv6-icmp accept\n"
+            '\t\tiifname "wg0" accept\n'
+            "\t\tip saddr 10.8.0.1 accept\n"
+            "\t\ttcp dport { 22, 2222 } accept\n"
+            "\t\tudp dport { 51820, 51821 } accept\n"
+            "\t\tip saddr 1.2.3.4 tcp dport 8080 accept\n"
+            "\t\tip6 saddr 2001:db8::1 udp dport 9000 accept\n"
+            "\t\tip saddr 10.20.30.40 ip protocol tcp accept\n"
+            "\t}\n"
+            "}\n"
+        )
+        self.assertEqual(HOST_SCRIPT._fw_readback_issues(ruleset), [])
+
+        # fw.show 在表不存在时返回 liveRuleset=None
+        self.table_present = False
+        shown = self.run_verb("fw.show")["data"]
+        self.assertFalse(shown["tablePresent"])
+        self.assertIsNone(shown["liveRuleset"])
 
 
 # ===========================================================================

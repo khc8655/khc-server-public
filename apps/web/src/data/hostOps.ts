@@ -188,6 +188,7 @@ export interface HostOpsFirewallShow {
   confirmedAt?: number | null;
   rolledBackAt?: number | null;
   sshd?: HostOpsSshdStatus | null;
+  liveRuleset?: string | null;
   autoRules: HostOpsFirewallAutoRule[];
   protected?: HostOpsFirewallProtectedPorts;
 }
@@ -996,6 +997,10 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
   const closePublicSsh = mode === 'allowlist' && asBoolean(record.closePublicSsh) === true;
   const confirmedAt = asNumber(record.confirmedAt);
   const rolledBackAt = asNumber(record.rolledBackAt);
+  const liveRuleset =
+    typeof record.liveRuleset === 'string' && record.liveRuleset.trim()
+      ? record.liveRuleset
+      : null;
   return {
     rules,
     baseRev:
@@ -1015,6 +1020,7 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
     confirmedAt: confirmedAt !== null ? Math.floor(confirmedAt) : null,
     rolledBackAt: rolledBackAt !== null ? Math.floor(rolledBackAt) : null,
     sshd: normalizeSshdStatus(record.sshd),
+    liveRuleset,
     autoRules: normalizeFirewallAutoRules(record.autoRules),
     protected: normalizeProtectedPorts(record.protected, rules),
   };

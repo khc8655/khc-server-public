@@ -100,6 +100,7 @@ let taskState: 'done' | 'error' | 'running' = 'done';
 let removedManagedKey = false;
 let sshAccessPolicyMode = false;
 let sshPasswordAuth = true;
+let sshPubkeyAuth = true;
 let sshZeroLoginKeys = false;
 /** 模拟发行版自带单元失败（真机 aws-hui-us 上的 fwupd / apt-daily-upgrade 就是这个形态）。 */
 let systemUnitFailed = false;
@@ -112,6 +113,9 @@ let versionNft = true;
 let versionNftInstallable = false;
 let versionNftReason: string | null = null;
 let fwShowUnsupported = false;
+let fwShowPendingGate = false;
+let fwShowResolve: ((response: Response) => void) | null = null;
+let fwLiveRuleset: string | null = null;
 let fwModeState: 'open' | 'allowlist' = 'open';
 let fwClosePublicSshState = false;
 let fwSshPortsState: number[] = [22];
@@ -253,7 +257,11 @@ function mockApi() {
   removedManagedKey = false;
   sshAccessPolicyMode = false;
   sshPasswordAuth = true;
+  sshPubkeyAuth = true;
   sshZeroLoginKeys = false;
+  fwShowPendingGate = false;
+  fwShowResolve = null;
+  fwLiveRuleset = null;
   hostOpsConfig = { peers: {} };
   hostOpsConfigExists = false;
   taskState = 'done';
@@ -704,6 +712,11 @@ function mockApi() {
           });
         }
         if (verb === 'fw.show') {
+          if (fwShowPendingGate) {
+            return new Promise<Response>((resolve) => {
+              fwShowResolve = resolve;
+            });
+          }
           if (fwShowUnsupported) {
             return json({
               ok: false,
@@ -719,10 +732,11 @@ function mockApi() {
                 : null,
               mode: fwModeState,
               closePublicSsh: fwClosePublicSshState,
+              liveRuleset: fwLiveRuleset,
               sshd: {
                 port: fwSshPortsState[0] ?? 22,
                 ports: fwSshPortsState,
-                pubkeyAuthentication: true,
+                pubkeyAuthentication: sshPubkeyAuth,
                 passwordAuthentication: sshPasswordAuth,
                 permitRootLogin: 'prohibit-password',
                 managed: true,
@@ -811,7 +825,7 @@ function mockApi() {
                 sshd: {
                   port: 2222,
                   ports: [2222],
-                  pubkeyAuthentication: true,
+                  pubkeyAuthentication: sshPubkeyAuth,
                   passwordAuthentication: sshPasswordAuth,
                   permitRootLogin: sshZeroLoginKeys ? 'no' : 'prohibit-password',
                   managed: true,
@@ -834,13 +848,14 @@ function mockApi() {
         }
         if (verb === 'ssh.set-auth') {
           sshPasswordAuth = Boolean(body.params.params.passwordAuthentication);
+          sshPubkeyAuth = true;
           return json({
             ok: true,
             data: {
               sshd: {
                 port: 2222,
                 ports: [2222],
-                pubkeyAuthentication: true,
+                pubkeyAuthentication: sshPubkeyAuth,
                 passwordAuthentication: sshPasswordAuth,
                 permitRootLogin: 'prohibit-password',
                 managed: true,
@@ -2433,5 +2448,91 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
     );
     expect(applyTask).toBeTruthy();
     expect(String(applyTask?.init?.body)).toContain('"mode":"allowlist"');
+  });
+
+  it('防火墙首次加载期间不闪现默认宽松策略/端口 22，加载后支持展开查看当前生效 nft 规则', async () => {
+    fwModeState = 'allowlist';
+    fwSshPortsState = [250];
+    fwLiveRuleset = 'table inet khc_fw {\n\tchain input {\n\t\ttcp dport 250 accept\n\t}\n}\n';
+    fwShowPendingGate = true;
+    await renderRoute('/hubs/tyo-1/ops?seg=firewall');
+    await waitFor(() => {
+      expect(fwShowResolve).not.toBeNull();
+    });
+    // 加载完成前不应闪现默认的「一键关闭非应用端口」或「端口 22」
+    expect(screen.queryByRole('button', { name: '一键关闭非应用端口' })).toBeNull();
+    expect(screen.queryByText('端口 22')).toBeNull();
+
+    // 放行 fw.show 响应
+    fwShowPendingGate = false;
+    const resolveShow = fwShowResolve!;
+    fwShowResolve = null;
+    resolveShow(
+      json({
+        ok: true,
+        data: {
+          baseRev: 'fw-rev-1',
+          pending: null,
+          mode: 'allowlist',
+          closePublicSsh: false,
+          liveRuleset: fwLiveRuleset,
+          sshd: {
+            port: 250,
+            ports: [250],
+            pubkeyAuthentication: true,
+            passwordAuthentication: true,
+            permitRootLogin: 'yes',
+            managed: false,
+          },
+          appPorts: [{ app: 'caddy-site', proto: 'tcp', port: 8443 }],
+          wgInterfaces: ['khc0'],
+          wgSubnets: ['10.99.0.0/24'],
+          protected: { sshPorts: [250], wgPorts: [51820], fixedPorts: [2053] },
+          rules: [
+            { id: '__ssh_250', action: 'allow', proto: 'tcp', port: '250', source: '0.0.0.0/0', note: 'SSH', locked: true },
+          ],
+        },
+      }),
+    );
+
+    expect(await screen.findByText('TCP/250')).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: '查看当前生效 nft 规则' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(await screen.findByText(/tcp dport 250 accept/)).toBeTruthy();
+  });
+
+  it('SSH 访问在 PubkeyAuthentication=no 时提供「开启公钥认证」按钮并保持密码登录状态不变', async () => {
+    sshAccessPolicyMode = true;
+    sshPasswordAuth = true;
+    sshPubkeyAuth = false;
+    await renderRoute('/hubs/tyo-1/ops?seg=keys');
+
+    expect(await screen.findByText('未开启')).toBeTruthy();
+    expect(screen.getByText(/PubkeyAuthentication no/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '开启公钥认证' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('开启 SSH 公钥认证？')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: '开启公钥认证' }));
+
+    await waitFor(() => {
+      const setAuthReq = requests.find(
+        (req) =>
+          req.url.endsWith('/apps/host-ops/call') &&
+          String(req.init?.body ?? '').includes('"verb":"ssh.set-auth"'),
+      );
+      expect(setAuthReq).toBeTruthy();
+      const parsed = JSON.parse(String(setAuthReq!.init!.body)) as {
+        params: { params: { passwordAuthentication: boolean; user: string } };
+      };
+      expect(parsed.params.params.passwordAuthentication).toBe(true);
+      expect(parsed.params.params.user).toBe('root');
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '开启公钥认证' })).toBeNull();
+    });
   });
 });

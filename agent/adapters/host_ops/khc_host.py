@@ -69,7 +69,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.1"
+SCRIPT_VERSION = "1.12.2"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -2140,8 +2140,12 @@ def _managed_app_ports() -> list[dict[str, Any]]:
                 continue
             dedup.setdefault((proto, int(port)), app)
 
-    manifests_dir = os.path.join(DATA_DIR, "manifests")
-    if os.path.isdir(manifests_dir):
+    # app_manifests.py 实际把安装记录写入 <DATA_DIR>/app-manifests/*.json；
+    # 兼容极早期路径 <DATA_DIR>/manifests/*.json（app-manifests 优先）。
+    for dirname in ("app-manifests", "manifests"):
+        manifests_dir = os.path.join(DATA_DIR, dirname)
+        if not os.path.isdir(manifests_dir):
+            continue
         for record_path in sorted(glob.glob(os.path.join(manifests_dir, "*.json"))):
             rec = _load_json_file(record_path, default=None)
             if not isinstance(rec, Mapping):
@@ -2227,7 +2231,11 @@ def normalize_rule(raw: Any, index: int) -> dict[str, Any]:
     if proto not in ("tcp", "udp"):
         raise HostError("E_BAD_REQUEST", f"rules[{index}].proto 只能是 tcp/udp")
     port = _as_text(raw.get("port"))
-    _parse_port_spec(port)
+    if port:
+        low, high = _parse_port_spec(port)
+        port = str(low) if low == high else f"{low}-{high}"
+    else:
+        _parse_port_spec(port)
     source = _as_text(raw.get("source")) or "0.0.0.0/0"
     if not CIDR_RE.match(source) or len(source) > 64:
         raise HostError("E_BAD_REQUEST", f"rules[{index}].source 必须是 IP/CIDR")
@@ -2364,7 +2372,7 @@ def build_ruleset(
     ssh_ports = _ssh_ports()
     wg_ports = _wg_ports()
     agent_ports = _agent_ports()
-    wg_access = _wg_ssh_access() if close_ssh else {"interfaces": [], "v4Subnets": [], "v6Subnets": []}
+    wg_access = _wg_ssh_access() if fw_mode == "allowlist" else {"interfaces": [], "v4Subnets": [], "v6Subnets": []}
     app_ports = _managed_app_ports() if fw_mode == "allowlist" else []
     policy = "drop" if fw_mode == "allowlist" else "accept"
 
@@ -2379,6 +2387,9 @@ def build_ruleset(
     if fw_mode == "allowlist":
         lines.append("        meta l4proto icmp accept")
         lines.append("        meta l4proto ipv6-icmp accept")
+        # 白名单模式下放行已配置 WireGuard 内网接口流量（含内网 SSH 与受管内网服务）。
+        for iface in wg_access["interfaces"]:
+            lines.append(f'        iifname "{iface}" accept')
     if hub_ip:
         family = "ip6" if ":" in hub_ip else "ip"
         lines.append(f"        {family} saddr {hub_ip} accept")
@@ -2386,14 +2397,12 @@ def build_ruleset(
         port_expr = ", ".join(str(item) for item in ssh_ports)
         if not close_ssh:
             lines.append(f"        tcp dport {{ {port_expr} }} accept")
-        else:
-            for iface in wg_access["interfaces"]:
-                lines.append(f'        iifname "{iface}" tcp dport {{ {port_expr} }} accept')
-            if not wg_access["interfaces"]:
-                for net in wg_access["v4Subnets"]:
-                    lines.append(f"        ip saddr {net} tcp dport {{ {port_expr} }} accept")
-                for net in wg_access["v6Subnets"]:
-                    lines.append(f"        ip6 saddr {net} tcp dport {{ {port_expr} }} accept")
+        elif not wg_access["interfaces"]:
+            # 无 WireGuard 接口名时退回按子网放行内网 SSH；有接口名时已由上方 iifname accept 放行。
+            for net in wg_access["v4Subnets"]:
+                lines.append(f"        ip saddr {net} tcp dport {{ {port_expr} }} accept")
+            for net in wg_access["v6Subnets"]:
+                lines.append(f"        ip6 saddr {net} tcp dport {{ {port_expr} }} accept")
     if wg_ports:
         lines.append("        udp dport { " + ", ".join(str(item) for item in wg_ports) + " } accept")
     fixed = list(agent_ports) if close_ssh else [port for port in agent_ports if port not in ssh_ports]
@@ -2437,9 +2446,17 @@ def _write_fw_state(state: Mapping[str, Any]) -> None:
     _atomic_write(_fw_state_path(), json.dumps(dict(state), ensure_ascii=False, sort_keys=True) + "\n", mode=0o600)
 
 
+def _read_live_table() -> tuple[bool, Optional[str]]:
+    rc, stdout, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=5)
+    if rc != 0:
+        return False, None
+    text = stdout.strip()
+    return True, (text + "\n") if text else ""
+
+
 def _table_present() -> bool:
-    rc, _, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=5)
-    return rc == 0
+    present, _ = _read_live_table()
+    return present
 
 
 def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
@@ -2519,6 +2536,20 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
             }
         )
     if mode == "allowlist":
+        for iface in wg_access["interfaces"]:
+            iface_source = f"{iface} ({', '.join(wg_subnets)})" if wg_subnets else iface
+            locked.append(
+                {
+                    "id": f"__wg_iface_{iface}",
+                    "action": "allow",
+                    "proto": "",
+                    "port": "",
+                    "source": iface_source,
+                    "note": "WireGuard 内网接口全部流量（防误锁保留）",
+                    "locked": True,
+                    "lockReason": "白名单模式下自动放行 WireGuard 内网接口流量",
+                }
+            )
         covered = {("tcp", port) for port in [*protected["ssh"], *protected["fixed"]]}
         covered.update(("udp", port) for port in protected["wg"])
         for entry in app_ports:
@@ -2564,6 +2595,7 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
         sshd_status = _read_sshd_status()
     except Exception:
         sshd_status = None
+    table_present, live_ruleset = _read_live_table()
     return ok(
         {
             "table": FW_TABLE,
@@ -2579,7 +2611,8 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
             "lockedCount": len(locked),
             "managedCount": len(managed),
             "lockedRules": locked,
-            "tablePresent": _table_present(),
+            "tablePresent": table_present,
+            "liveRuleset": live_ruleset,
             "pending": pending_payload,
             "confirmedAt": state.get("confirmedAt"),
             "rolledBackAt": state.get("rolledBackAt"),
@@ -2622,7 +2655,7 @@ def _persist_firewall(ruleset: str) -> dict[str, Any]:
     unit = (
         "[Unit]\n"
         "Description=khc-host firewall restore (oneshot)\n"
-        "After=network-pre.target\n"
+        "After=network-pre.target nftables.service\n"
         "Before=network.target\n"
         "\n"
         "[Service]\n"
@@ -2648,12 +2681,35 @@ def _apply_ruleset(ruleset: str) -> tuple[bool, str]:
     return rc == 0, (stderr or stdout or "").strip()
 
 
+def _canonical_saddr(raw: str) -> str:
+    """将源地址规范化为与 nft -n list table 一致的形态（/32、/128 去掉前缀长度）。"""
+    try:
+        net = ipaddress.ip_network(raw, strict=False)
+    except ValueError:
+        return raw
+    if (net.version == 4 and net.prefixlen == 32) or (net.version == 6 and net.prefixlen == 128):
+        return str(net.network_address)
+    return str(net)
+
+
+def _canonical_port_token(raw: str) -> str:
+    token = raw.strip()
+    m = re.fullmatch(r"(\d+)-(\d+)", token)
+    if m:
+        low, high = int(m.group(1)), int(m.group(2))
+        return str(low) if low == high else f"{low}-{high}"
+    if token.isdigit():
+        return str(int(token))
+    return token
+
+
 def _parse_fw_rule_line(line: str) -> Optional[tuple[str, str, str, str]]:
     """一行 nft 规则 -> (scope, proto, port, verdict)；非规则行返回 None。
 
     回读校验专用（走查 #5：apply 后必须比对线上真实规则）。兼容 set 写法
     （``tcp dport { 22, 80 } accept``）与裸写法（``tcp dport 22 accept``）、
-    接口限定（``iifname "wg0" tcp dport 22 accept``）、ICMP 与纯源规则。
+    单 IP 省略 /32 /128、单端口区间 ``8080-8080``、接口限定
+    （``iifname "wg0" accept``）、ICMP 与纯源规则。
     """
     text = " ".join(line.split())
     verdict = ""
@@ -2672,23 +2728,26 @@ def _parse_fw_rule_line(line: str) -> Optional[tuple[str, str, str, str]]:
     saddr = ""
     match = re.search(r"(?:ip|ip6) saddr (\S+)", text)
     if match:
-        saddr = match.group(1)
+        saddr = _canonical_saddr(match.group(1))
         text = " ".join((text[: match.start()] + " " + text[match.end():]).split())
     scope = f"iif:{iif}+{saddr}" if iif and saddr else (f"iif:{iif}" if iif else saddr)
     match = re.search(r"(tcp|udp) dport \{ ?([^{}]+?) ?\}", text)
     if match:
         ports = sorted(
-            (part.strip() for part in match.group(2).split(",") if part.strip()),
+            (_canonical_port_token(part) for part in match.group(2).split(",") if part.strip()),
             key=lambda p: (0, int(p)) if p.isdigit() else (1, p),
         )
         return scope, match.group(1), ",".join(ports), verdict
     match = re.search(r"(tcp|udp) dport (\S+)", text)
     if match:
-        return scope, match.group(1), match.group(2), verdict
+        return scope, match.group(1), _canonical_port_token(match.group(2)), verdict
     match = re.search(r"meta l4proto (\S+)", text)
     if match:
         return scope, match.group(1), "", verdict
-    match = re.search(r"ip protocol (icmp)", text)
+    match = re.search(r"ip protocol (tcp|udp|icmp)\b", text)
+    if match:
+        return scope, match.group(1), "", verdict
+    match = re.search(r"ip6 nexthdr (tcp|udp|ipv6-icmp)\b", text)
     if match:
         return scope, match.group(1), "", verdict
     if not text:
@@ -2697,13 +2756,13 @@ def _parse_fw_rule_line(line: str) -> Optional[tuple[str, str, str, str]]:
 
 
 def _fw_readback_issues(ruleset: str) -> list[str]:
-    """apply 后回读 ``nft list table`` 实际内容与生成的 ruleset 比对。
+    """apply 后回读 ``nft -n list table`` 实际内容与生成的 ruleset 比对。
 
     返回差异清单（空 = 校验通过）。禁止"面板已应用、线上没生效"的静默假成功
     （走查 #5）；基线（ct state / lo / policy）用子串校验，用户、ICMP 与保护端口
-    规则用签名集合比对，避免依赖 nft 输出的空格/花括号排版。
+    规则用签名集合比对，避免依赖 nft 输出的空格/花括号/服务名映射排版。
     """
-    rc, stdout, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=8)
+    rc, stdout, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=8)
     if rc != 0 or f"table inet {FW_TABLE}" not in stdout:
         return ["线上 nft 表读取失败（表不存在或 nft 无响应），规则未确认生效"]
     live_lines = stdout.splitlines()
@@ -2790,7 +2849,7 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
 
     _ensure_state_dir()
     # 备份当前表（不存在时备份文件为空 -> 回滚时删除表）
-    backup_rc, backup_out, _ = _run([NFT_BIN, "list", "table", "inet", FW_TABLE], timeout=8)
+    backup_rc, backup_out, _ = _run([NFT_BIN, "-n", "list", "table", "inet", FW_TABLE], timeout=8)
     backup_text = backup_out if backup_rc == 0 else ""
     _atomic_write(_fw_backup_path(), backup_text, mode=0o600)
     if os.path.isfile(_fw_state_path()):

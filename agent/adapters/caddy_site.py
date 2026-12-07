@@ -1528,7 +1528,8 @@ class CaddySite(Adapter):
         return [name for name in names if name.endswith(".caddy")]
 
     # ------------------------------------------------------------------
-    # 端口 claims（内核 port_claims 钩子：enabled 站点 tcp/<listenPort>）
+    # 端口 claims（内核 port_claims 钩子：enabled 站点 tcp/<listenPort>；
+    # 启用 TLS 时同时声明 udp/<listenPort> 以放行 HTTP/3 QUIC）
     # ------------------------------------------------------------------
     def port_claims(self, config: Mapping[str, Any]) -> list[dict[str, Any]]:
         claims: list[dict[str, Any]] = []
@@ -1545,10 +1546,20 @@ class CaddySite(Adapter):
                 continue
             if not 1 <= port <= 65535:
                 continue
-            claim = {"proto": "tcp", "port": int(port), "release": True}
-            if claim not in claims:
-                claims.append(claim)
-        claims.sort(key=lambda item: item["port"])
+            tcp_claim = {"proto": "tcp", "port": int(port), "release": True}
+            if tcp_claim not in claims:
+                claims.append(tcp_claim)
+            tls = site.get("tls")
+            tls_mode = (
+                _text(tls.get("mode"))
+                if isinstance(tls, Mapping)
+                else _text(site.get("tlsMode"))
+            ) or "auto"
+            if tls_mode != "off":
+                udp_claim = {"proto": "udp", "port": int(port), "release": True}
+                if udp_claim not in claims:
+                    claims.append(udp_claim)
+        claims.sort(key=lambda item: (item["port"], 0 if item["proto"] == "tcp" else 1))
         return claims
 
     def _check_port_conflicts(
@@ -1597,6 +1608,8 @@ class CaddySite(Adapter):
         if not listeners:
             return
         for claim in claims:
+            if claim.get("proto") != "tcp":
+                continue
             port = int(claim["port"])
             inodes = listeners.get(port)
             if not inodes:
