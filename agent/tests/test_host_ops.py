@@ -1061,6 +1061,11 @@ class ScriptFirewallTests(ScriptTestBase):
         self.assertTrue(all(rule.get("lockReason") for rule in data["lockedRules"]))
         self.assertTrue(all(rule.get("lockReason") is None for rule in data["rules"] if not rule["locked"]))
         self.assertIsNone(data["pending"])
+        self.assertIsNone(data["confirmedAt"])
+        self.assertIsNone(data["rolledBackAt"])
+        self.assertIn("sshd", data)
+        self.assertIsInstance(data["sshd"]["passwordAuthentication"], bool)
+        self.assertIsInstance(data["sshd"]["ports"], list)
 
     def test_apply_happy_path(self) -> None:
         result = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": "web"}])
@@ -1491,6 +1496,7 @@ class ScriptFirewallTests(ScriptTestBase):
         )
         self.assertFalse(bad["ok"])
         self.assertEqual(bad["error"]["code"], "E_BAD_REQUEST")
+        self.assertNotIn("22", bad["error"]["message"])
 
         # 2) 先建立 open 基线并确认，再切 allowlist + closePublicSsh=True，最后模拟超时回滚
         first = self._apply([])

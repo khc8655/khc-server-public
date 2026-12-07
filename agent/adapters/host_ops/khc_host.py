@@ -69,7 +69,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.0"
+SCRIPT_VERSION = "1.12.1"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -2357,7 +2357,7 @@ def build_ruleset(
     fw_mode = normalize_fw_mode(mode)
     close_ssh = bool(close_public_ssh)
     if close_ssh and fw_mode != "allowlist":
-        raise HostError("E_BAD_REQUEST", "仅在白名单（allowlist）模式下允许关闭公网 SSH 22 端口")
+        raise HostError("E_BAD_REQUEST", "仅在白名单（allowlist）模式下允许关闭公网 SSH 端口")
 
     protected = _protected_by_proto(include_ssh=not close_ssh)
     hub_ip = _hub_wg_ip()
@@ -2465,8 +2465,8 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
             ssh_lock_reason = "SSH 仅在 WireGuard 内网放行"
         else:
             ssh_source = "0.0.0.0/0"
-            ssh_note = "SSH 端口（脚本强制保留）"
-            ssh_lock_reason = "SSH 端口由 khc-host 强制保留"
+            ssh_note = "SSH 端口（公网放行 · 防误锁保留）"
+            ssh_lock_reason = "SSH 端口由 khc-host 防误锁保留"
         locked.append(
             {
                 "id": f"__ssh_{port}",
@@ -2487,9 +2487,9 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
                 "proto": "udp",
                 "port": str(port),
                 "source": "0.0.0.0/0",
-                "note": "WireGuard 端口（脚本强制保留）",
+                "note": "WireGuard 端口（防误锁保留）",
                 "locked": True,
-                "lockReason": "WireGuard 端口由 khc-host 强制保留",
+                "lockReason": "WireGuard 端口由 khc-host 防误锁保留",
             }
         )
     for port in protected["fixed"]:
@@ -2500,9 +2500,9 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
                 "proto": "tcp",
                 "port": str(port),
                 "source": "0.0.0.0/0",
-                "note": "Agent 入口端口（脚本强制保留）",
+                "note": "Agent 入口端口（防误锁保留）",
                 "locked": True,
-                "lockReason": "Agent 入口端口由 khc-host 强制保留",
+                "lockReason": "Agent 入口端口由 khc-host 防误锁保留",
             }
         )
     if hub_ip:
@@ -2513,9 +2513,9 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
                 "proto": "",
                 "port": "",
                 "source": hub_ip,
-                "note": "来自 Hub WG IP 的全部流量（脚本强制保留）",
+                "note": "来自 Hub WG IP 的全部流量（防误锁保留）",
                 "locked": True,
-                "lockReason": "Hub WG IP 流量由 khc-host 强制保留",
+                "lockReason": "Hub WG IP 流量由 khc-host 防误锁保留",
             }
         )
     if mode == "allowlist":
@@ -2560,6 +2560,10 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
         if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
             seconds_left = max(0, int(expires_at - time.time()))
         pending_payload = {"token": pending.get("token"), "expiresAt": expires_at, "secondsLeft": seconds_left}
+    try:
+        sshd_status = _read_sshd_status()
+    except Exception:
+        sshd_status = None
     return ok(
         {
             "table": FW_TABLE,
@@ -2577,6 +2581,9 @@ def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
             "lockedRules": locked,
             "tablePresent": _table_present(),
             "pending": pending_payload,
+            "confirmedAt": state.get("confirmedAt"),
+            "rolledBackAt": state.get("rolledBackAt"),
+            "sshd": sshd_status,
             "protected": {
                 "sshPorts": protected["ssh"],
                 "wgPorts": protected["wg"],
@@ -2753,7 +2760,7 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     else:
         close_public_ssh = bool(state.get("closePublicSsh", False)) if mode == "allowlist" else False
     if close_public_ssh and mode != "allowlist":
-        raise HostError("E_BAD_REQUEST", "仅在白名单（allowlist）模式下允许关闭公网 SSH 22 端口")
+        raise HostError("E_BAD_REQUEST", "仅在白名单（allowlist）模式下允许关闭公网 SSH 端口")
 
     raw_rules = params.get("rules")
     if isinstance(raw_rules, list):

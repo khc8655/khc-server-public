@@ -45,7 +45,9 @@ export function ModeCard({
         ? zh.mode.wgDesc
         : mode.mode === 'caddy'
           ? zh.mode.caddyDesc
-          : zh.mode.unknownHint;
+          : !modeOffline
+            ? zh.mode.unconfiguredWgHint
+            : zh.mode.unknownHint;
     return modeOffline && mode.mode !== 'unknown' ? `${base}（${zh.mode.offlineHint}）` : base;
   })();
 
@@ -75,7 +77,7 @@ export function ModeCard({
           <div className="ui-mode-row">
             <div className="ui-mode-info">
               <Row gap={2} align="center" wrap>
-                <ModeBadge mode={mode.mode} />
+                <ModeBadge mode={mode.mode} reachable={!modeOffline} />
                 <span className="ui-text-caption">{summaryText}</span>
               </Row>
             </div>

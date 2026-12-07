@@ -47,6 +47,7 @@ const wgConfig = {
 };
 
 let mode: 'wg' | 'caddy' | 'unknown' = 'wg';
+let modeReachableOverride: boolean | null = null;
 let blockers: { code: string; message: string; fixRoute?: string }[] = [];
 let warnings: { code: string; message: string }[] = [];
 let wireguardRunning = true;
@@ -59,7 +60,7 @@ function modeBody() {
     nodeId: 'tyo-1',
     mode,
     target: mode === 'wg' ? 'caddy' : mode === 'caddy' ? 'wg' : null,
-    reachable: mode !== 'unknown',
+    reachable: modeReachableOverride ?? mode !== 'unknown',
     blockers,
     warnings,
     checkedAt: NOW,
@@ -79,6 +80,7 @@ function appConfig() {
 
 function mockApi() {
   mode = 'wg';
+  modeReachableOverride = null;
   blockers = [];
   warnings = [];
   wireguardRunning = true;
@@ -373,6 +375,16 @@ describe('节点模式 UI', () => {
     expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/overview')).toBe(true);
     expect(requests.some((item) => item.url.endsWith('/mode'))).toBe(false);
     expect(requests.some((item) => item.url.endsWith('/state'))).toBe(false);
+  });
+
+  it('unknown 且节点在线时展示「未配置组网」而不是「未确认」', async () => {
+    mode = 'unknown';
+    modeReachableOverride = true;
+    wireguardRunning = false;
+    await renderRoute('/hubs/tyo-1/settings');
+    await openModeSegment();
+    expect((await screen.findAllByText('未配置组网')).length).toBeGreaterThan(0);
+    expect(screen.getByText(/当前尚未配置 WireGuard 组网/)).toBeTruthy();
   });
 
   it('设置页 /overview 已返回 mode 时直接回填缓存，不再额外请求 /mode', async () => {

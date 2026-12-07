@@ -264,8 +264,9 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(within(hostCardEl).getByText('IP 地址')).toBeTruthy();
     expect(within(hostCardEl).getByText('198.51.100.10')).toBeTruthy();
     expect(within(hostCardEl).getByRole('button', { name: '复制' })).toBeTruthy();
+    expect(within(hostCardEl).getByText('云厂商')).toBeTruthy();
     expect(within(hostCardEl).getByText('到期时间')).toBeTruthy();
-    expect(within(hostCardEl).getByText('未设置')).toBeTruthy();
+    expect(within(hostCardEl).getAllByText('未设置')).toHaveLength(2);
     expect(screen.queryByText('受管服务')).toBeNull();
     expect(screen.getByText('12.4%')).toBeTruthy();
     expect(screen.getByText('25%')).toBeTruthy();
@@ -542,13 +543,20 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     );
   });
 
-  it('主机卡片展示云厂商提供商与双栈公网 IPv6 地址', async () => {
+  it('主机卡片常驻展示云厂商与双栈公网 IPv6 地址（未填时显示未设置）', async () => {
     nodeProvider = '阿里云';
     overviewPatch = { publicIpv6: '2408:4005::1' };
     await renderOverview();
-    expect(await screen.findByText('提供商')).toBeTruthy();
+    expect(await screen.findByText('云厂商')).toBeTruthy();
     expect(screen.getByText('阿里云')).toBeTruthy();
     expect(screen.getByText('公网 IPv6')).toBeTruthy();
     expect(screen.getByText('2408:4005::1')).toBeTruthy();
+
+    cleanup();
+    nodeProvider = null;
+    overviewPatch = {};
+    await renderOverview();
+    expect(await screen.findByText('云厂商')).toBeTruthy();
+    expect(screen.getAllByText('未设置').length).toBeGreaterThanOrEqual(2);
   });
 });

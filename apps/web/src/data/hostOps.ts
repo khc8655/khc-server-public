@@ -185,6 +185,9 @@ export interface HostOpsFirewallShow {
   wgSubnets: string[];
   other: string[];
   pending: HostOpsFirewallPending | null;
+  confirmedAt?: number | null;
+  rolledBackAt?: number | null;
+  sshd?: HostOpsSshdStatus | null;
   autoRules: HostOpsFirewallAutoRule[];
   protected?: HostOpsFirewallProtectedPorts;
 }
@@ -991,6 +994,8 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
   const rawMode = asString(record.mode);
   const mode: HostOpsFirewallMode = rawMode === 'allowlist' ? 'allowlist' : 'open';
   const closePublicSsh = mode === 'allowlist' && asBoolean(record.closePublicSsh) === true;
+  const confirmedAt = asNumber(record.confirmedAt);
+  const rolledBackAt = asNumber(record.rolledBackAt);
   return {
     rules,
     baseRev:
@@ -1007,6 +1012,9 @@ export function normalizeFirewallShow(data: unknown): HostOpsFirewallShow {
       record.other ?? record.otherRules ?? record.tables ?? record.otherTables,
     ),
     pending,
+    confirmedAt: confirmedAt !== null ? Math.floor(confirmedAt) : null,
+    rolledBackAt: rolledBackAt !== null ? Math.floor(rolledBackAt) : null,
+    sshd: normalizeSshdStatus(record.sshd),
     autoRules: normalizeFirewallAutoRules(record.autoRules),
     protected: normalizeProtectedPorts(record.protected, rules),
   };

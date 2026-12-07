@@ -15,6 +15,8 @@ import {
   HOST_OPS_TARGET_SELF,
   hostOpsQueryKey,
   hostOpsQueryOptions,
+  normalizeFirewallShow,
+  normalizeKeysList,
   normalizeSlimServices,
   type HostOpsCronEntry,
   type HostOpsProcess,
@@ -137,6 +139,24 @@ export default function HubOpsPage() {
     }
   }, [search.unit, search.user, search.seg, hubId, navigate]);
   const fw = useFirewallState(hubId, opsDisabled, segment === 'firewall');
+  // 兼容旧版未在 fw.show 携带 sshd 的 Agent：切换到防火墙分段时按需兜底读 keys.list 展示 sshd 密码登录状态。
+  const fwSshdFallbackQuery = useQuery({
+    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'keys.list', {}),
+    enabled: segment === 'firewall' && !opsDisabled && fw.loadedAt > 0 && !fw.sshd,
+  });
+  const fwSshdFallback = useMemo(
+    () => (fwSshdFallbackQuery.data ? normalizeKeysList(fwSshdFallbackQuery.data.data).sshd : null),
+    [fwSshdFallbackQuery.data],
+  );
+  // 独立进入「SSH 访问」分段时走 30s 查询缓存读取 fw.show，避免未先点防火墙时缺失公网拦截状态，且不重复请求 version。
+  const keysFwQuery = useQuery({
+    ...hostOpsQueryOptions(hubId, HOST_OPS_TARGET_SELF, 'fw.show', {}),
+    enabled: segment === 'keys' && !opsDisabled && fw.loadedAt === 0,
+  });
+  const keysFwFallback = useMemo(
+    () => (keysFwQuery.data?.ok ? normalizeFirewallShow(keysFwQuery.data.data) : null),
+    [keysFwQuery.data],
+  );
   // allowlist 影响预览（#06）：最近快照里的监听端口；快照没上报 listening 时为 null（无法估算）。
   const listening = useMemo(() => {
     const items = parseListeningItems(metrics);
@@ -652,6 +672,8 @@ export default function HubOpsPage() {
           onOpenEdit={() => setDrawer({ kind: 'fw-edit' })}
           listening={listening}
           keepPorts={agentPorts}
+          sshdFallback={fwSshdFallback}
+          onOpenSshAccess={() => setSegment('keys')}
         />
       ) : null}
       {segment === 'keys' ? (
@@ -661,6 +683,14 @@ export default function HubOpsPage() {
           keysUser={keysUser || undefined}
           onKeysUserChange={setKeysUser}
           connectHost={connectHost}
+          publicSshClosed={
+            fw.loadedAt > 0
+              ? fw.serverMode === 'allowlist' && fw.serverClosePublicSsh
+              : keysFwFallback
+                ? keysFwFallback.mode === 'allowlist' && keysFwFallback.closePublicSsh
+                : null
+          }
+          onOpenFirewall={() => setSegment('firewall')}
           onAdd={() => setDrawer({ kind: 'key-add' })}
         />
       ) : null}

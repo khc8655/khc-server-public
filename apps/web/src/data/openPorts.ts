@@ -8,7 +8,7 @@ import {
 import type { ListeningPort } from './services';
 import { zh } from '../i18n/zh';
 
-export const MAX_OPEN_PORTS = 64;
+export const MAX_OPEN_PORTS = 256;
 
 export interface OpenPortListeningItem {
   port: number;
@@ -125,17 +125,24 @@ export function parseOpenPortSpecs(
       return { items: [], error: zh.hostOps.portsPool.quickInputInvalid };
     }
     const [s, e] = parsed.data.split('-').map(Number);
-    const normalizedSpec = s === e || e === undefined ? String(s) : `${s}-${e}`;
-    items.push({
-      port: normalizedSpec,
-      proto,
-      note: cleanNote,
-    });
+    const start = s ?? 0;
+    const end = e ?? start;
+    const count = end - start + 1;
+    if (count > MAX_OPEN_PORTS || items.length + count > MAX_OPEN_PORTS) {
+      return { items: [], error: zh.hostOps.portsPool.limitExceeded };
+    }
+    for (let port = start; port <= end; port += 1) {
+      items.push({
+        port: String(port),
+        proto,
+        note: cleanNote,
+      });
+    }
   }
   return { items, error: null };
 }
 
-export function normalizeOpenPortItems(
+export function expandOpenPortItems(
   items: readonly NodeOpenPortItem[],
 ): { items: NodeOpenPortItem[]; error: string | null } {
   const result: NodeOpenPortItem[] = [];
@@ -153,25 +160,34 @@ export function normalizeOpenPortItems(
       };
     }
     const bounds = portSpecBounds(parsed.data.port);
-    const port =
-      bounds && bounds.start === bounds.end
-        ? String(bounds.start)
-        : bounds
-          ? `${bounds.start}-${bounds.end}`
-          : parsed.data.port;
-    const key = `${port}::${parsed.data.proto}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push({
-      port,
-      proto: parsed.data.proto,
-      note: parsed.data.note,
-    });
-  }
-  if (result.length > MAX_OPEN_PORTS) {
-    return { items: [], error: zh.hostOps.portsPool.limitExceeded };
+    const start = bounds ? bounds.start : Number(parsed.data.port);
+    const end = bounds ? bounds.end : start;
+    const span = end - start + 1;
+    if (span > MAX_OPEN_PORTS) {
+      return { items: [], error: zh.hostOps.portsPool.limitExceeded };
+    }
+    for (let portNum = start; portNum <= end; portNum += 1) {
+      const port = String(portNum);
+      const key = `${port}::${parsed.data.proto}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (result.length >= MAX_OPEN_PORTS) {
+        return { items: [], error: zh.hostOps.portsPool.limitExceeded };
+      }
+      result.push({
+        port,
+        proto: parsed.data.proto,
+        note: parsed.data.note,
+      });
+    }
   }
   return { items: result, error: null };
+}
+
+export function normalizeOpenPortItems(
+  items: readonly NodeOpenPortItem[],
+): { items: NodeOpenPortItem[]; error: string | null } {
+  return expandOpenPortItems(items);
 }
 
 export function mergeListeningIntoOpenPorts(
@@ -215,7 +231,9 @@ export function buildOpenPortPoolStatus(
   openPorts: readonly NodeOpenPortItem[],
   listening: readonly OpenPortListeningItem[],
 ): OpenPortPoolStatus {
-  const rows: OpenPortPoolRow[] = openPorts.map((item, index) => {
+  const expanded = expandOpenPortItems(openPorts);
+  const itemsToRender = expanded.error ? openPorts : expanded.items;
+  const rows: OpenPortPoolRow[] = itemsToRender.map((item, index) => {
     const bounds = portSpecBounds(item.port);
     if (!bounds) {
       return {

@@ -25,7 +25,6 @@ import {
   KeyValue,
   Row,
   Stack,
-  Tag,
   useToast,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
@@ -192,6 +191,8 @@ export function AccessCard({
   };
 
   const items = [
+    { key: zh.nodeSettings.accessNodeName, value: hub.name },
+    { key: zh.nodeSettings.accessModeRow, value: accessModeLabel(hub.accessMode) },
     { key: zh.nodeSettings.accessCurrent, value: hub.endpoint, mono: true, copyValue: hub.endpoint },
     ...(hub.accessMode === 'domain' && hub.domain
       ? [{ key: zh.nodeSettings.accessDomain, value: hub.domain, mono: true }]
@@ -224,11 +225,9 @@ export function AccessCard({
     ...(hub.accessMode === 'ip' && hub.allowInsecure
       ? [{ key: zh.access.insecureBadge, value: zh.access.insecureValue }]
       : []),
-    ...(hub.location ? [{ key: zh.nodeSettings.accessLocation, value: hub.location }] : []),
-    ...(hub.provider ? [{ key: zh.nodeSettings.accessProvider, value: hub.provider }] : []),
-    ...(hub.expiresAt
-      ? [{ key: zh.nodeSettings.accessExpiresAt, value: hub.expiresAt, mono: true }]
-      : []),
+    { key: zh.nodeSettings.accessProvider, value: hub.provider?.trim() || zh.hub.notSet },
+    { key: zh.nodeSettings.accessLocation, value: hub.location?.trim() || zh.hub.notSet },
+    { key: zh.nodeSettings.accessExpiresAt, value: hub.expiresAt?.trim() || zh.hub.expiryUnset, mono: Boolean(hub.expiresAt?.trim()) },
   ];
 
   return (
@@ -236,10 +235,7 @@ export function AccessCard({
       <Card
         title={zh.nodeSettings.accessTitle}
         action={
-          <Row gap={2}>
-            <Tag label={accessModeLabel(hub.accessMode)} />
-            <Button label={actionLabel(action('hub.access.update'))} size="sm" onClick={open} />
-          </Row>
+          <Button label={actionLabel(action('hub.access.update'))} size="sm" onClick={open} />
         }
       >
         <Stack gap={3}>

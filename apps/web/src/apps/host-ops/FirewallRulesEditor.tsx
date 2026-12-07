@@ -1,5 +1,5 @@
 import type { HostOpsFirewallRule } from '../../data/hostOps';
-import { Badge, Banner, Button, Card, InlineError, Row, Select, Stack, TextInput } from '../../ui';
+import { Badge, Banner, Button, Field, InlineError, Row, Select, Stack, TextInput } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { portError, sourceError, type FirewallFieldErrors } from './firewallPreview';
 
@@ -44,117 +44,171 @@ export function FirewallRulesEditor({
   /** 抽屉内的汇总错误（保存失败时），避免错误只出现在被抽屉挡住的页面上。 */
   formError?: string | null;
 }) {
+  const indexedRules = draft.map((rule, index) => ({ rule, index }));
+  const lockedRules = indexedRules.filter((item) => item.rule.locked);
+  const customRules = indexedRules.filter((item) => !item.rule.locked);
+
   return (
-    <Stack gap={3}>
+    <Stack gap={4}>
       <Banner tone="info" title={zh.hostOps.firewallRules.applyNote} />
       {formError ? <InlineError message={formError} /> : null}
-      {draft.some((rule) => rule.locked) ? (
-        <Banner
-          tone="neutral"
-          title={zh.hostOps.firewallRules.lockedHint}
-          description={zh.hostOps.firewallRules.lockedOnly}
-        />
+
+      {lockedRules.length > 0 ? (
+        <section className="ui-drawer-section">
+          <div className="ui-drawer-section-head">
+            <h3 className="ui-drawer-section-title">{zh.hostOps.firewallRules.lockedSectionTitle}</h3>
+            <span className="ui-field-help">{lockedRules.length}</span>
+          </div>
+          <span className="ui-field-help">{zh.hostOps.firewallRules.lockedHint}</span>
+          <div className="ui-drawer-list">
+            {lockedRules.map(({ rule }) => {
+              const target = rule.proto
+                ? `${rule.proto.toUpperCase()}/${rule.port || '*'}`
+                : rule.port || '*';
+              return (
+                <div className="ui-drawer-list-row" key={rule.id}>
+                  <div className="ui-drawer-list-main">
+                    <div className="ui-drawer-list-meta">
+                      <Badge
+                        tone="neutral"
+                        label={
+                          rule.action === 'deny'
+                            ? zh.hostOps.firewallRules.deny
+                            : zh.hostOps.firewallRules.allow
+                        }
+                      />
+                      <span className="mono">{target}</span>
+                      <span className="ui-muted mono">← {rule.source}</span>
+                    </div>
+                    <Badge tone="neutral" label={zh.hostOps.firewallRules.locked} />
+                  </div>
+                  {rule.note ? <span className="ui-field-help">{rule.note}</span> : null}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
-      {draft.length === 0 ? (
-        <Banner
-          tone="neutral"
-          title={zh.hostOps.firewallRules.empty}
-          description={zh.hostOps.firewallRules.noRulesHint}
-        />
-      ) : null}
-      {draft.map((rule, index) => {
-        const errors = fieldErrors?.[rule.id];
-        return (
-        <Card key={rule.id}>
-          <Stack gap={2}>
-            <Row gap={2} wrap>
-              <Select
-                id={`hostops-fw-action-${index}`}
-                ariaLabel={zh.hostOps.firewallRules.action}
-                value={rule.action}
-                options={[
-                  { value: 'allow', label: zh.hostOps.firewallRules.allow },
-                  { value: 'deny', label: zh.hostOps.firewallRules.deny },
-                ]}
-                disabled={rule.locked}
-                onChange={(value) =>
-                  onUpdate(rule.id, {
-                    action: value === 'deny' ? 'deny' : 'allow',
-                  })
-                }
-              />
-              <Select
-                id={`hostops-fw-proto-${index}`}
-                ariaLabel={zh.hostOps.firewallRules.proto}
-                value={rule.proto === 'udp' ? 'udp' : 'tcp'}
-                options={[
-                  { value: 'tcp', label: 'TCP' },
-                  { value: 'udp', label: 'UDP' },
-                ]}
-                disabled={rule.locked}
-                onChange={(value) => onUpdate(rule.id, { proto: value })}
-              />
-              <TextInput
-                id={`hostops-fw-port-${index}`}
-                ariaLabel={zh.hostOps.firewallRules.port}
-                placeholder={zh.hostOps.firewallRules.port}
-                mono
-                value={rule.port}
-                invalid={Boolean(errors?.port)}
-                disabled={rule.locked}
-                disabledReason={zh.hostOps.firewallRules.lockedHint}
-                onChange={(value) => onUpdate(rule.id, { port: value })}
-              />
-            </Row>
-            <Row gap={2} wrap>
-              <TextInput
-                id={`hostops-fw-source-${index}`}
-                ariaLabel={zh.hostOps.firewallRules.source}
-                placeholder={zh.hostOps.firewallRules.source}
-                mono
-                value={rule.source}
-                invalid={Boolean(errors?.source)}
-                disabled={rule.locked}
-                disabledReason={zh.hostOps.firewallRules.lockedHint}
-                onChange={(value) => onUpdate(rule.id, { source: value })}
-              />
-              <TextInput
-                id={`hostops-fw-note-${index}`}
-                ariaLabel={zh.hostOps.firewallRules.note}
-                placeholder={zh.hostOps.firewallRules.note}
-                value={rule.note}
-                disabled={rule.locked}
-                disabledReason={zh.hostOps.firewallRules.lockedHint}
-                onChange={(value) => onUpdate(rule.id, { note: value })}
-              />
-              <Button
-                label={zh.hostOps.firewallRules.deleteRule}
-                icon="x"
-                size="sm"
-                variant="ghost"
-                disabled={rule.locked}
-                disabledReason={zh.hostOps.firewallRules.lockedHint}
-                onClick={() => onRemove(rule.id)}
-              />
-            </Row>
-            {errors?.port ? (
-              <span className="ui-field-error" role="alert">
-                {fmt(zh.hostOps.firewallRules.fieldError, { field: zh.hostOps.firewallRules.port, message: errors.port })}
-              </span>
-            ) : null}
-            {errors?.source ? (
-              <span className="ui-field-error" role="alert">
-                {fmt(zh.hostOps.firewallRules.fieldError, { field: zh.hostOps.firewallRules.source, message: errors.source })}
-              </span>
-            ) : null}
-            {rule.locked ? <Badge tone="neutral" label={zh.hostOps.firewallRules.locked} /> : null}
+
+      <section className="ui-drawer-section">
+        <div className="ui-drawer-section-head">
+          <h3 className="ui-drawer-section-title">{zh.hostOps.firewallRules.customSectionTitle}</h3>
+        </div>
+
+        {customRules.length === 0 ? (
+          <span className="ui-field-help">{zh.hostOps.firewallRules.customEmptyHint}</span>
+        ) : (
+          <Stack gap={3}>
+            {customRules.map(({ rule, index }, customIdx) => {
+              const errors = fieldErrors?.[rule.id];
+              return (
+                <div className="ui-drawer-item" key={rule.id}>
+                  <div className="ui-drawer-item-head">
+                    <span className="ui-drawer-item-title">
+                      {fmt(zh.hostOps.firewallRules.ruleItemTitle, { index: String(customIdx + 1) })}
+                    </span>
+                    <Button
+                      label={zh.hostOps.firewallRules.deleteRule}
+                      icon="x"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => onRemove(rule.id)}
+                    />
+                  </div>
+                  <div className="ui-drawer-grid-3">
+                    <Field id={`hostops-fw-action-${index}`} label={zh.hostOps.firewallRules.action}>
+                      <Select
+                        id={`hostops-fw-action-${index}`}
+                        ariaLabel={zh.hostOps.firewallRules.action}
+                        value={rule.action}
+                        options={[
+                          { value: 'allow', label: zh.hostOps.firewallRules.allow },
+                          { value: 'deny', label: zh.hostOps.firewallRules.deny },
+                        ]}
+                        onChange={(value) =>
+                          onUpdate(rule.id, {
+                            action: value === 'deny' ? 'deny' : 'allow',
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field id={`hostops-fw-proto-${index}`} label={zh.hostOps.firewallRules.proto}>
+                      <Select
+                        id={`hostops-fw-proto-${index}`}
+                        ariaLabel={zh.hostOps.firewallRules.proto}
+                        value={rule.proto === 'udp' ? 'udp' : 'tcp'}
+                        options={[
+                          { value: 'tcp', label: 'TCP' },
+                          { value: 'udp', label: 'UDP' },
+                        ]}
+                        onChange={(value) => onUpdate(rule.id, { proto: value })}
+                      />
+                    </Field>
+                    <Field
+                      id={`hostops-fw-port-${index}`}
+                      label={zh.hostOps.firewallRules.port}
+                      error={
+                        errors?.port
+                          ? fmt(zh.hostOps.firewallRules.fieldError, {
+                              field: zh.hostOps.firewallRules.port,
+                              message: errors.port,
+                            })
+                          : undefined
+                      }
+                    >
+                      <TextInput
+                        id={`hostops-fw-port-${index}`}
+                        ariaLabel={zh.hostOps.firewallRules.port}
+                        placeholder="8080"
+                        mono
+                        value={rule.port}
+                        invalid={Boolean(errors?.port)}
+                        onChange={(value) => onUpdate(rule.id, { port: value })}
+                      />
+                    </Field>
+                  </div>
+                  <div className="ui-drawer-grid-2">
+                    <Field
+                      id={`hostops-fw-source-${index}`}
+                      label={zh.hostOps.firewallRules.source}
+                      error={
+                        errors?.source
+                          ? fmt(zh.hostOps.firewallRules.fieldError, {
+                              field: zh.hostOps.firewallRules.source,
+                              message: errors.source,
+                            })
+                          : undefined
+                      }
+                    >
+                      <TextInput
+                        id={`hostops-fw-source-${index}`}
+                        ariaLabel={zh.hostOps.firewallRules.source}
+                        placeholder={zh.hostOps.firewallRules.sourcePlaceholder}
+                        mono
+                        value={rule.source}
+                        invalid={Boolean(errors?.source)}
+                        onChange={(value) => onUpdate(rule.id, { source: value })}
+                      />
+                    </Field>
+                    <Field id={`hostops-fw-note-${index}`} label={zh.hostOps.firewallRules.note}>
+                      <TextInput
+                        id={`hostops-fw-note-${index}`}
+                        ariaLabel={zh.hostOps.firewallRules.note}
+                        placeholder={zh.hostOps.firewallRules.note}
+                        value={rule.note}
+                        onChange={(value) => onUpdate(rule.id, { note: value })}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              );
+            })}
           </Stack>
-        </Card>
-        );
-      })}
-      <Row gap={2}>
-        <Button label={zh.hostOps.firewallRules.addRule} icon="plus" size="sm" onClick={onAdd} />
-      </Row>
+        )}
+        <Row gap={2}>
+          <Button label={zh.hostOps.firewallRules.addRule} icon="plus" size="sm" onClick={onAdd} />
+        </Row>
+      </section>
     </Stack>
   );
 }

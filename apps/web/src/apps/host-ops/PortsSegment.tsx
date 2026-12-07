@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { NodeOpenPortItem, NodeOpenPortProto } from '@khc/contracts';
 import { updateHub } from '../../data/hubs';
 import {
+  MAX_OPEN_PORTS,
   buildOpenPortPoolStatus,
+  expandOpenPortItems,
   mergeListeningIntoOpenPorts,
   normalizeOpenPortItems,
   parseOpenPortSpecs,
@@ -60,7 +62,7 @@ function rowStatusBadge(row: OpenPortPoolRow): {
 }
 
 /**
- * 主机运维 → 端口池分段（可录入 VM 开放的直连同端口，非必选）。
+ * 主机运维 → 端口池分段（可录入 VM 开放的直连端口，非必选）。
  */
 export function PortsSegment({
   hubId,
@@ -103,7 +105,9 @@ export function PortsSegment({
   };
 
   const handleImportListening = async () => {
-    const { next, addedCount } = mergeListeningIntoOpenPorts(openPorts, listening);
+    const expanded = expandOpenPortItems(openPorts);
+    const baseItems = expanded.error ? openPorts : expanded.items;
+    const { next, addedCount } = mergeListeningIntoOpenPorts(baseItems, listening);
     if (addedCount === 0) {
       toast.show({ message: zh.hostOps.portsPool.importNone });
       return;
@@ -117,19 +121,23 @@ export function PortsSegment({
   const columns: ColumnDef<OpenPortPoolRow>[] = [
     {
       key: 'port',
-      type: 'mono',
+      type: 'name',
+      width: '96px',
       header: zh.hostOps.portsPool.colPort,
       value: (row) => row.item.port,
+      render: (row) => <span className="mono">{row.item.port}</span>,
     },
     {
       key: 'proto',
       type: 'text',
+      width: '104px',
       header: zh.hostOps.portsPool.colProto,
       value: (row) => protoLabel(row.item.proto),
     },
     {
       key: 'status',
       type: 'status',
+      width: '188px',
       header: zh.hostOps.portsPool.colStatus,
       status: (row) => rowStatusBadge(row),
     },
@@ -137,24 +145,26 @@ export function PortsSegment({
       key: 'note',
       type: 'text',
       header: zh.hostOps.portsPool.colNote,
-      priority: 'low',
       value: (row) => row.item.note || '—',
     },
     {
       key: 'actions',
       type: 'actions',
+      width: '88px',
       header: zh.hostOps.portsPool.colActions,
       render: (row) => (
-        <Button
-          size="sm"
-          variant="ghost"
-          label={zh.hostOps.portsPool.removeRow}
-          disabled={busy}
-          onClick={() => {
-            const next = openPorts.filter((_, idx) => idx !== row.index);
-            void savePool(next, zh.hostOps.portsPool.savedToast);
-          }}
-        />
+        <span onClick={(event) => event.stopPropagation()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            label={zh.hostOps.portsPool.removeRow}
+            disabled={busy}
+            onClick={() => {
+              const next = rows.filter((item) => item.id !== row.id).map((item) => item.item);
+              void savePool(next, zh.hostOps.portsPool.savedToast);
+            }}
+          />
+        </span>
       ),
     },
   ];
@@ -257,7 +267,12 @@ export function PortsEditDrawer({
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [rows, setRows] = useState<DraftPortRow[]>(() => toDraftRows(openPorts));
+  const initialExpanded = useMemo(() => {
+    const expanded = expandOpenPortItems(openPorts);
+    return expanded.error ? [...openPorts] : expanded.items;
+  }, [openPorts]);
+  const [rows, setRows] = useState<DraftPortRow[]>(() => toDraftRows(initialExpanded));
+  const [editingKey, setEditingKey] = useState<string | null>(null);
   const [batchInput, setBatchInput] = useState('');
   const [batchProto, setBatchProto] = useState<NodeOpenPortProto>('both');
   const [batchNote, setBatchNote] = useState('');
@@ -265,7 +280,7 @@ export function PortsEditDrawer({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const baselineSignature = useMemo(() => JSON.stringify(openPorts), [openPorts]);
+  const baselineSignature = useMemo(() => JSON.stringify(initialExpanded), [initialExpanded]);
   const draftAsItems = useMemo<NodeOpenPortItem[]>(
     () =>
       rows
@@ -273,7 +288,8 @@ export function PortsEditDrawer({
         .map((row) => ({ port: row.port.trim(), proto: row.proto, note: row.note.trim() })),
     [rows],
   );
-  const dirty = JSON.stringify(draftAsItems) !== baselineSignature;
+  const dirty =
+    JSON.stringify(draftAsItems) !== baselineSignature || batchInput.trim().length > 0;
 
   const protoOptions = [
     { value: 'both', label: zh.hostOps.portsPool.protoBoth },
@@ -281,18 +297,24 @@ export function PortsEditDrawer({
     { value: 'udp', label: zh.hostOps.portsPool.protoUdp },
   ];
 
-  const handleBatchAdd = () => {
+  const mergePendingInput = (): NodeOpenPortItem[] | null => {
     const parsed = parseOpenPortSpecs(batchInput, batchProto, batchNote);
     if (parsed.error) {
       setBatchError(parsed.error);
-      return;
+      return null;
     }
     const merged = normalizeOpenPortItems([...draftAsItems, ...parsed.items]);
     if (merged.error) {
       setBatchError(merged.error);
-      return;
+      return null;
     }
-    setRows(toDraftRows(merged.items));
+    return merged.items;
+  };
+
+  const handleBatchAdd = () => {
+    const nextItems = mergePendingInput();
+    if (!nextItems) return;
+    setRows(toDraftRows(nextItems));
     setBatchInput('');
     setBatchNote('');
     setBatchError(null);
@@ -300,7 +322,8 @@ export function PortsEditDrawer({
   };
 
   const handleDiscard = () => {
-    setRows(toDraftRows(openPorts));
+    setRows(toDraftRows(initialExpanded));
+    setEditingKey(null);
     setBatchInput('');
     setBatchNote('');
     setBatchError(null);
@@ -308,7 +331,13 @@ export function PortsEditDrawer({
   };
 
   const handleSave = async () => {
-    const normalized = normalizeOpenPortItems(draftAsItems);
+    let candidate = draftAsItems;
+    if (batchInput.trim()) {
+      const merged = mergePendingInput();
+      if (!merged) return;
+      candidate = merged;
+    }
+    const normalized = normalizeOpenPortItems(candidate);
     if (normalized.error) {
       setSaveError(normalized.error);
       return;
@@ -345,12 +374,23 @@ export function PortsEditDrawer({
       }
     >
       <Stack gap={4}>
-        <Card title={zh.hostOps.portsPool.quickInputLabel}>
-          <Stack gap={3}>
-            <Field
-              id="ports-batch-input"
-              label={zh.hostOps.portsPool.colPort}
-              error={batchError ?? undefined}
+        <section className="ui-drawer-section">
+          <div className="ui-drawer-section-head">
+            <h3 className="ui-drawer-section-title">{zh.hostOps.portsPool.quickInputLabel}</h3>
+            <span className="ui-field-help">{`${rows.length} / ${MAX_OPEN_PORTS}`}</span>
+          </div>
+          <Field
+            id="ports-batch-input"
+            label={zh.hostOps.portsPool.colPort}
+            error={batchError ?? undefined}
+          >
+            <div
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && batchInput.trim() && !saving) {
+                  event.preventDefault();
+                  handleBatchAdd();
+                }
+              }}
             >
               <TextInput
                 id="ports-batch-input"
@@ -362,116 +402,139 @@ export function PortsEditDrawer({
                   setBatchInput(value);
                 }}
               />
+            </div>
+          </Field>
+          <div className="ui-drawer-grid-proto">
+            <Field id="ports-batch-proto" label={zh.hostOps.portsPool.quickProtoLabel}>
+              <Select
+                id="ports-batch-proto"
+                value={batchProto}
+                options={protoOptions}
+                onChange={(value) => setBatchProto(value as NodeOpenPortProto)}
+              />
             </Field>
-            <Row gap={2} wrap>
-              <div style={{ flex: 1, minWidth: 120 }}>
-                <Field id="ports-batch-proto" label={zh.hostOps.portsPool.quickProtoLabel}>
-                  <Select
-                    id="ports-batch-proto"
-                    value={batchProto}
-                    options={protoOptions}
-                    onChange={(value) => setBatchProto(value as NodeOpenPortProto)}
-                  />
-                </Field>
-              </div>
-              <div style={{ flex: 2, minWidth: 160 }}>
-                <Field id="ports-batch-note" label={zh.hostOps.portsPool.quickNoteLabel}>
-                  <TextInput
-                    id="ports-batch-note"
-                    value={batchNote}
-                    placeholder={zh.hostOps.portsPool.rowNotePlaceholder}
-                    onChange={setBatchNote}
-                  />
-                </Field>
-              </div>
-            </Row>
-            <Row gap={2}>
-              <Button
-                size="sm"
-                icon="plus"
-                label={zh.hostOps.portsPool.quickAddAction}
-                disabled={!batchInput.trim() || saving}
-                onClick={handleBatchAdd}
+            <Field id="ports-batch-note" label={zh.hostOps.portsPool.quickNoteLabel}>
+              <TextInput
+                id="ports-batch-note"
+                value={batchNote}
+                placeholder={zh.hostOps.portsPool.rowNotePlaceholder}
+                onChange={setBatchNote}
               />
-            </Row>
-          </Stack>
-        </Card>
-
-        <Stack gap={2}>
-          {rows.map((row, index) => (
-            <Row gap={2} key={row.key} align="center">
-              <div style={{ flex: 2, minWidth: 120 }}>
-                <TextInput
-                  id={`port-row-spec-${index}`}
-                  ariaLabel={zh.hostOps.portsPool.colPort}
-                  value={row.port}
-                  mono
-                  placeholder={zh.hostOps.portsPool.rowPortPlaceholder}
-                  onChange={(port) =>
-                    setRows((prev) =>
-                      prev.map((item, idx) => (idx === index ? { ...item, port } : item)),
-                    )
-                  }
-                />
-              </div>
-              <div style={{ flex: 1, minWidth: 100 }}>
-                <Select
-                  id={`port-row-proto-${index}`}
-                  ariaLabel={zh.hostOps.portsPool.colProto}
-                  value={row.proto}
-                  options={protoOptions}
-                  onChange={(value) =>
-                    setRows((prev) =>
-                      prev.map((item, idx) =>
-                        idx === index ? { ...item, proto: value as NodeOpenPortProto } : item,
-                      ),
-                    )
-                  }
-                />
-              </div>
-              <div style={{ flex: 2, minWidth: 120 }}>
-                <TextInput
-                  id={`port-row-note-${index}`}
-                  ariaLabel={zh.hostOps.portsPool.colNote}
-                  value={row.note}
-                  placeholder={zh.hostOps.portsPool.rowNotePlaceholder}
-                  onChange={(note) =>
-                    setRows((prev) =>
-                      prev.map((item, idx) => (idx === index ? { ...item, note } : item)),
-                    )
-                  }
-                />
-              </div>
-              <Button
-                label={zh.hostOps.portsPool.removeRow}
-                icon="x"
-                variant="ghost"
-                size="sm"
-                iconOnly
-                onClick={() => setRows((prev) => prev.filter((_, idx) => idx !== index))}
-              />
-            </Row>
-          ))}
+            </Field>
+          </div>
           <Row gap={2}>
             <Button
               size="sm"
               icon="plus"
-              label={zh.hostOps.portsPool.rowAdd}
-              disabled={rows.length >= 64}
-              onClick={() =>
-                setRows((prev) => [
-                  ...prev,
-                  {
-                    key: `port-new-${Date.now()}-${prev.length}`,
-                    port: '',
-                    proto: 'both',
-                    note: '',
-                  },
-                ])
-              }
+              label={zh.hostOps.portsPool.quickAddAction}
+              disabled={!batchInput.trim() || saving}
+              onClick={handleBatchAdd}
             />
           </Row>
-        </Stack>
+        </section>
+
+        <section className="ui-drawer-section">
+          <div className="ui-drawer-section-head">
+            <h3 className="ui-drawer-section-title">
+              {fmt(zh.hostOps.portsPool.listSectionTitle, { count: String(rows.length) })}
+            </h3>
+            {rows.length > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                label={zh.hostOps.portsPool.clearAllAction}
+                disabled={saving}
+                onClick={() => {
+                  setRows([]);
+                  setEditingKey(null);
+                  setSaveError(null);
+                }}
+              />
+            ) : null}
+          </div>
+
+          {rows.length === 0 ? (
+            <span className="ui-field-help">{zh.hostOps.portsPool.emptyListHint}</span>
+          ) : (
+            <div className="ui-drawer-list">
+              {rows.map((row, index) => {
+                const editing = editingKey === row.key;
+                return (
+                  <div className="ui-drawer-list-row" key={row.key}>
+                    <div className="ui-drawer-list-main">
+                      <div className="ui-drawer-list-meta">
+                        <span className="mono">{row.port}</span>
+                        <Badge tone="neutral" label={protoLabel(row.proto)} />
+                        <span className={row.note ? 'ui-drawer-list-note' : 'ui-muted'}>
+                          {row.note || zh.hostOps.portsPool.emptyNote}
+                        </span>
+                      </div>
+                      <div className="ui-drawer-list-actions">
+                        <Button
+                          label={
+                            editing
+                              ? zh.hostOps.portsPool.doneRow
+                              : zh.hostOps.portsPool.editRow
+                          }
+                          variant="ghost"
+                          size="sm"
+                          disabled={saving}
+                          onClick={() => setEditingKey(editing ? null : row.key)}
+                        />
+                        <Button
+                          label={zh.hostOps.portsPool.removeRow}
+                          icon="x"
+                          variant="ghost"
+                          size="sm"
+                          iconOnly
+                          disabled={saving}
+                          onClick={() => {
+                            if (editing) setEditingKey(null);
+                            setRows((prev) => prev.filter((_, idx) => idx !== index));
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {editing ? (
+                      <div className="ui-drawer-grid-proto">
+                        <Field id={`port-row-proto-${index}`} label={zh.hostOps.portsPool.colProto}>
+                          <Select
+                            id={`port-row-proto-${index}`}
+                            ariaLabel={zh.hostOps.portsPool.colProto}
+                            value={row.proto}
+                            options={protoOptions}
+                            onChange={(value) =>
+                              setRows((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === index
+                                    ? { ...item, proto: value as NodeOpenPortProto }
+                                    : item,
+                                ),
+                              )
+                            }
+                          />
+                        </Field>
+                        <Field id={`port-row-note-${index}`} label={zh.hostOps.portsPool.colNote}>
+                          <TextInput
+                            id={`port-row-note-${index}`}
+                            ariaLabel={zh.hostOps.portsPool.colNote}
+                            value={row.note}
+                            placeholder={zh.hostOps.portsPool.rowNotePlaceholder}
+                            onChange={(note) =>
+                              setRows((prev) =>
+                                prev.map((item, idx) => (idx === index ? { ...item, note } : item)),
+                              )
+                            }
+                          />
+                        </Field>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {saveError ? <InlineError message={saveError} /> : null}
       </Stack>

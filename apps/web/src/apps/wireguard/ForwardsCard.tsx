@@ -439,6 +439,7 @@ export function ForwardsCard({
     {
       key: 'name',
       type: 'name',
+      width: '20%',
       header: zh.forwards.colName,
       value: (row) => row.forward.name,
       dot: (row) => forwardStatusBadge(row, unapplied, status).tone,
@@ -447,6 +448,7 @@ export function ForwardsCard({
     {
       key: 'listen',
       type: 'text',
+      width: '160px',
       header: zh.forwards.colListen,
       value: (row) => `${row.forward.listenHost}:${row.forward.listenPort}`,
     },
@@ -459,6 +461,7 @@ export function ForwardsCard({
     {
       key: 'protocol',
       type: 'text',
+      width: '84px',
       header: zh.forwards.colProtocol,
       value: (row) =>
         row.forward.protocol === 'udp' ? zh.forwards.protocolUdp : zh.forwards.protocolTcp,
@@ -466,6 +469,7 @@ export function ForwardsCard({
     {
       key: 'status',
       type: 'status',
+      width: '128px',
       header: zh.forwards.colStatus,
       status: (row) => ({
         ...forwardStatusBadge(row, unapplied, status),

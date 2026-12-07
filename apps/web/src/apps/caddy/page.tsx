@@ -1546,7 +1546,6 @@ export default function SitesPage() {
       key: 'url',
       type: 'mono',
       header: zh.sites.colAccessUrl,
-      width: '36%',
       value: (row) => siteAccessUrl(row.site) || row.site.domains.join(', '),
       render: (row) => {
         const url = siteAccessUrl(row.site);

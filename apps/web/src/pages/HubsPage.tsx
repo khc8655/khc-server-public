@@ -136,6 +136,7 @@ export default function HubsPage() {
     {
       key: 'name',
       type: 'name',
+      width: '22%',
       header: zh.hubs.colName,
       value: (node) => node.name,
       dot: (node) => hubStatusView(node as HubView, phase).tone,
@@ -143,6 +144,7 @@ export default function HubsPage() {
     {
       key: 'status',
       type: 'status',
+      width: '120px',
       header: zh.hubs.colStatus,
       // 统一口径（useHubProbe.hubStatusView）：探测中… / 在线 / 离线，
       // 只有探测请求整体失败时才显示「未知」，不再出现「未探测」。
@@ -157,6 +159,7 @@ export default function HubsPage() {
     {
       key: 'lastSeen',
       type: 'time',
+      width: '128px',
       header: zh.hubs.colLastSeen,
       value: (node) => node.lastSeenAt ?? undefined,
     },

@@ -169,4 +169,74 @@ describe('节点提供商 provider、开放端口池 openPorts 与双栈 publicI
     expect(v6Only.publicIp).toBe('2408:4005::99');
     expect(v6Only.publicIpv6).toBe('2408:4005::99');
   });
+
+  it('存量节点已有 location 但缺少 provider 时，/overview 与 /probe 仅回填 provider 且不覆盖手填 location', async () => {
+    const geoFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          country: '韩国',
+          city: '首尔',
+          connection: { org: 'Oracle Corporation', isp: 'Oracle Cloud' },
+        }),
+        { status: 200 },
+      ),
+    );
+    const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
+    const cookie = await loginAsAdmin(ctx);
+    const headers = { ...authHeaders(cookie), 'content-type': 'application/json' };
+
+    const createdRes = await ctx.app.request(
+      '/api/v1/nodes',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'oracle-x86-2',
+          endpoint: 'http://140.245.108.105:8880',
+          accessMode: 'ip',
+          allowInsecure: true,
+          location: '韩国 · 自定备注',
+        }),
+      },
+      ctx.env,
+    );
+    expect(createdRes.status).toBe(201);
+    const { node } = (await createdRes.json()) as { node: { id: string } };
+
+    ctx.agent.handler = async () => ({
+      status: 200,
+      body: {
+        host: {
+          hostname: 'oracle-x86-2',
+          os: 'Ubuntu 24.04',
+          kernel: '7.0.0-1016-oracle',
+          uptime: 3600,
+          publicIp: '140.245.108.105',
+        },
+        adapters: [],
+        ports: [],
+      },
+    });
+
+    const pending: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+      passThroughOnException: () => {},
+      props: {},
+    } as unknown as ExecutionContext;
+
+    const ovRes = await ctx.app.request(
+      `/api/v1/nodes/${node.id}/overview`,
+      { headers: authHeaders(cookie) },
+      ctx.env,
+      execCtx,
+    );
+    expect(ovRes.status).toBe(200);
+    await Promise.all(pending);
+
+    const updated = await ctx.nodes.get(node.id);
+    expect(updated?.location).toBe('韩国 · 自定备注');
+    expect(updated?.provider).toBe('Oracle');
+  });
 });
