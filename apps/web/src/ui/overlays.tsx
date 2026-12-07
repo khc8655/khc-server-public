@@ -63,6 +63,59 @@ function useFocusTrap<T extends HTMLElement>(
 }
 
 
+const DEFAULT_OVERLAY_EXIT_MS = 140;
+
+function resolveOverlayExitMs(exitDurationMs?: number): number {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 0;
+  }
+  if (exitDurationMs !== undefined) return Math.max(0, exitDurationMs);
+  return import.meta.env.MODE === 'test' ? 0 : DEFAULT_OVERLAY_EXIT_MS;
+}
+
+/**
+ * 保留最近一次非空值，让受控浮层在 `open={Boolean(state)}` 关闭动画期间仍能维持内容帧。
+ */
+export function usePreservedValue<T>(value: T | null | undefined): T | null {
+  const ref = useRef<T | null>(value ?? null);
+  if (value !== null && value !== undefined) {
+    ref.current = value;
+  }
+  return value ?? ref.current;
+}
+
+function useOverlayPresence(open: boolean, exitDurationMs?: number) {
+  const exitMs = resolveOverlayExitMs(exitDurationMs);
+  const [closing, setClosing] = useState(false);
+  const wasOpenRef = useRef(open);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      setClosing(false);
+      return;
+    }
+    if (!wasOpenRef.current || exitMs <= 0) {
+      wasOpenRef.current = false;
+      setClosing(false);
+      return;
+    }
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      wasOpenRef.current = false;
+      setClosing(false);
+    }, exitMs);
+    return () => window.clearTimeout(timer);
+  }, [open, exitMs]);
+
+  const isClosing = !open && (closing || (wasOpenRef.current && exitMs > 0));
+  return { present: open || isClosing, closing: isClosing, exitMs };
+}
+
 /* ------------------------------------------------------------------ Drawer */
 
 export interface DrawerProps {
@@ -74,14 +127,36 @@ export interface DrawerProps {
   children: ReactNode;
   footer?: ReactNode;
   size?: 'default' | 'wide';
+  /** 可选退出动画时长（毫秒）；默认生产 140ms、测试环境 0ms。 */
+  exitDurationMs?: number;
 }
 
 /** 右侧抽屉：宽 480（手机全屏）；脏状态关闭时先确认（ui-spec §4.21 / §5.3）。 */
-export function Drawer({ open, title, context, dirty = false, onClose, children, footer, size = 'default' }: DrawerProps) {
+export function Drawer({
+  open,
+  title,
+  context,
+  dirty = false,
+  onClose,
+  children,
+  footer,
+  size = 'default',
+  exitDurationMs,
+}: DrawerProps) {
   const [dirtyNotice, setDirtyNotice] = useState(false);
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  const { present, closing, exitMs } = useOverlayPresence(open, exitDurationMs);
+
+  const snapshotRef = useRef({ title, context, size, children, footer });
+  if (open) {
+    snapshotRef.current = { title, context, size, children, footer };
+  }
+
+  useEffect(() => {
+    if (!open) setDirtyNotice(false);
+  }, [open]);
 
   const requestClose = useCallback(() => {
     if (dirty) {
@@ -104,18 +179,38 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
     // 只在 open 变 true 时聚焦首个输入；父组件重渲染不能把焦点抢回顶部。
   }, [open]);
 
-  if (!open) return null;
+  if (!present) return null;
+
+  const rendered = open ? { title, context, size, children, footer } : snapshotRef.current;
+  const durationStyle =
+    closing && exitDurationMs !== undefined
+      ? { animationDuration: `${Math.min(exitMs, DEFAULT_OVERLAY_EXIT_MS)}ms` }
+      : undefined;
 
   return createPortal(
     <>
-      <div className="ui-scrim" onClick={requestClose} aria-hidden="true" />
-      <aside className="ui-drawer" data-size={size} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}>
+      <div
+        className={`ui-scrim${closing ? ' is-closing' : ''}`}
+        style={durationStyle}
+        onClick={closing ? undefined : requestClose}
+        aria-hidden="true"
+      />
+      <aside
+        className={`ui-drawer${closing ? ' is-closing' : ''}`}
+        style={durationStyle}
+        data-size={rendered.size}
+        role={closing ? undefined : 'dialog'}
+        aria-modal={closing ? undefined : true}
+        aria-labelledby={closing ? undefined : titleId}
+        aria-hidden={closing ? true : undefined}
+        ref={panelRef}
+      >
         <header className="ui-drawer-h">
           <div className="ui-drawer-title-wrap">
             <h2 className="ui-drawer-title" id={titleId}>
-              {title}
+              {rendered.title}
             </h2>
-            {context ? <p className="ui-drawer-context">{context}</p> : null}
+            {rendered.context ? <p className="ui-drawer-context">{rendered.context}</p> : null}
           </div>
           <Button
             variant="ghost"
@@ -127,7 +222,7 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
           />
         </header>
         <div className="ui-drawer-b" ref={bodyRef}>
-          {dirtyNotice ? (
+          {dirtyNotice && !closing ? (
             <div className="ui-drawer-dirty" role="alert">
               <p>{zh.common.discardBody}</p>
               <div className="ui-drawer-dirty-actions">
@@ -144,9 +239,9 @@ export function Drawer({ open, title, context, dirty = false, onClose, children,
               </div>
             </div>
           ) : null}
-          {children}
+          {rendered.children}
         </div>
-        {footer ? <footer className="ui-drawer-f">{footer}</footer> : null}
+        {rendered.footer ? <footer className="ui-drawer-f">{rendered.footer}</footer> : null}
       </aside>
     </>,
     document.body,
@@ -162,11 +257,27 @@ export interface DialogProps {
   footer: ReactNode;
   onClose: () => void;
   labelledBy?: string;
+  /** 可选退出动画时长（毫秒）；默认生产 140ms、测试环境 0ms。 */
+  exitDurationMs?: number;
 }
 
-export function Dialog({ open, title, children, footer, onClose, labelledBy }: DialogProps) {
+export function Dialog({
+  open,
+  title,
+  children,
+  footer,
+  onClose,
+  labelledBy,
+  exitDurationMs,
+}: DialogProps) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement | null>(null);
+  const { present, closing, exitMs } = useOverlayPresence(open, exitDurationMs);
+
+  const snapshotRef = useRef({ title, children, footer, labelledBy });
+  if (open) {
+    snapshotRef.current = { title, children, footer, labelledBy };
+  }
 
   const layer = useOverlayLayer(open, onClose);
   useFocusTrap(ref, open, layer);
@@ -180,25 +291,38 @@ export function Dialog({ open, title, children, footer, onClose, labelledBy }: D
     // 只在 open 变 true 时聚焦；避免父组件每次渲染重置光标。
   }, [open]);
 
-  if (!open) return null;
+  if (!present) return null;
+
+  const rendered = open ? { title, children, footer, labelledBy } : snapshotRef.current;
+  const durationStyle =
+    closing && exitDurationMs !== undefined
+      ? { animationDuration: `${Math.min(exitMs, DEFAULT_OVERLAY_EXIT_MS)}ms` }
+      : undefined;
 
   return createPortal(
     <>
-      <div className="ui-scrim" onClick={onClose} aria-hidden="true" />
       <div
-        className="ui-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={labelledBy ?? titleId}
+        className={`ui-scrim${closing ? ' is-closing' : ''}`}
+        style={durationStyle}
+        onClick={closing ? undefined : onClose}
+        aria-hidden="true"
+      />
+      <div
+        className={`ui-dialog${closing ? ' is-closing' : ''}`}
+        style={durationStyle}
+        role={closing ? undefined : 'dialog'}
+        aria-modal={closing ? undefined : true}
+        aria-labelledby={closing ? undefined : (rendered.labelledBy ?? titleId)}
+        aria-hidden={closing ? true : undefined}
         ref={ref}
       >
         <div className="ui-dialog-b">
           <h3 className="ui-dialog-title" id={titleId}>
-            {title}
+            {rendered.title}
           </h3>
-          <div className="ui-dialog-body">{children}</div>
+          <div className="ui-dialog-body">{rendered.children}</div>
         </div>
-        <footer className="ui-dialog-f">{footer}</footer>
+        <footer className="ui-dialog-f">{rendered.footer}</footer>
       </div>
     </>,
     document.body,
@@ -225,6 +349,7 @@ export interface ConfirmDialogProps {
   confirmDisabled?: boolean;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
+  exitDurationMs?: number;
 }
 
 /** 唯一允许的对话框用途（ui-spec §4.22）：L3 必须输入对象名才能确认。 */
@@ -241,6 +366,7 @@ export function ConfirmDialog({
   confirmDisabled = false,
   onConfirm,
   onCancel,
+  exitDurationMs,
 }: ConfirmDialogProps) {
   const inputId = useId();
   const [typed, setTyped] = useState('');
@@ -262,6 +388,7 @@ export function ConfirmDialog({
       open={open}
       title={title}
       onClose={onCancel}
+      exitDurationMs={exitDurationMs}
       footer={
         <>
           <Button label={zh.common.cancel} variant="default" onClick={onCancel} />

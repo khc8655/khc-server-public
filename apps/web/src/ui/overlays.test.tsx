@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ConfirmDialog } from './overlays';
+import { ConfirmDialog, Dialog, Drawer } from './overlays';
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
 
 describe('L3 确认框复用统一输入框', () => {
   it('输入对象名之前禁用确认，完全匹配后放行', async () => {
@@ -34,5 +37,78 @@ describe('L3 确认框复用统一输入框', () => {
 
     await userEvent.click(confirm);
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Drawer / Dialog 关闭退出动画', () => {
+  it('Drawer 关闭期间保留 .is-closing 快照，到期卸载；中途重开立即恢复', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <Drawer open title="编辑规则" onClose={() => undefined} exitDurationMs={120}>
+        <p>规则表单内容</p>
+      </Drawer>,
+    );
+
+    expect(screen.getByRole('dialog', { name: '编辑规则' })).toBeTruthy();
+
+    // 关闭：立即进入 .is-closing，冻结内容并移出无障碍对话框角色
+    rerender(
+      <Drawer open={false} title="已清空" onClose={() => undefined} exitDurationMs={120}>
+        <p>空内容</p>
+      </Drawer>,
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const closingDrawer = document.body.querySelector('.ui-drawer.is-closing');
+    expect(closingDrawer).toBeTruthy();
+    expect(closingDrawer?.getAttribute('aria-hidden')).toBe('true');
+    expect(closingDrawer?.textContent).toContain('规则表单内容');
+
+    // 中途于 60ms 重开：取消退出并立刻恢复交互态
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    rerender(
+      <Drawer open title="重新打开" onClose={() => undefined} exitDurationMs={120}>
+        <p>新内容</p>
+      </Drawer>,
+    );
+    expect(document.body.querySelector('.ui-drawer.is-closing')).toBeNull();
+    expect(screen.getByRole('dialog', { name: '重新打开' }).textContent).toContain('新内容');
+
+    // 再次关闭并走完 120ms：彻底卸载
+    rerender(
+      <Drawer open={false} title="重新打开" onClose={() => undefined} exitDurationMs={120}>
+        <p>新内容</p>
+      </Drawer>,
+    );
+    expect(document.body.querySelector('.ui-drawer.is-closing')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(document.body.querySelector('.ui-drawer')).toBeNull();
+  });
+
+  it('Dialog 关闭期间保留 .is-closing 状态并于到期后卸载', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <Dialog open title="确认" onClose={() => undefined} footer={<button type="button">确定</button>} exitDurationMs={120}>
+        <p>操作不可撤销</p>
+      </Dialog>,
+    );
+
+    rerender(
+      <Dialog open={false} title="确认" onClose={() => undefined} footer={<button type="button">确定</button>} exitDurationMs={120}>
+        <p>操作不可撤销</p>
+      </Dialog>,
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const closingDialog = document.body.querySelector('.ui-dialog.is-closing');
+    expect(closingDialog).toBeTruthy();
+    expect(closingDialog?.textContent).toContain('操作不可撤销');
+
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(document.body.querySelector('.ui-dialog')).toBeNull();
   });
 });

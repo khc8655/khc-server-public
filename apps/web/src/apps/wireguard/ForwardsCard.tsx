@@ -37,6 +37,7 @@ import {
   InlineError,
   Stack,
   Table,
+  usePreservedValue,
   useToast,
   type ColumnDef,
   type Tone,
@@ -159,10 +160,12 @@ export function ForwardsCard({
   );
 
   const [form, setForm] = useState<ForwardFormState | null>(null);
+  const activeForm = usePreservedValue(form);
   const [errors, setErrors] = useState<ForwardErrors>({});
   const [saveError, setSaveError] = useState<ForwardError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [togglingForwards, setTogglingForwards] = useState<Set<string>>(() => new Set());
   const [applyError, setApplyError] = useState<ForwardError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ForwardRule | null>(null);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
@@ -368,6 +371,11 @@ export function ForwardsCard({
   const toggle = async (forward: ForwardRule) => {
     if (nodeOffline) return;
     setPageError(null);
+    setTogglingForwards((prev) => {
+      const next = new Set(prev);
+      next.add(forward.name);
+      return next;
+    });
     const appKey = ['hubs', hubId, 'apps', PORT_FORWARD_APP] as const;
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
     const nextConfig = setForwardEnabled(config, forward.name, !forward.enabled);
@@ -404,6 +412,13 @@ export function ForwardsCard({
         queryClient.setQueryData(appKey, prevApp);
       }
       setPageError(forwardApiError(error, zh.forwards.applyFailed).message);
+    } finally {
+      setTogglingForwards((prev) => {
+        if (!prev.has(forward.name)) return prev;
+        const next = new Set(prev);
+        next.delete(forward.name);
+        return next;
+      });
     }
   };
 
@@ -425,6 +440,7 @@ export function ForwardsCard({
       header: zh.forwards.colName,
       value: (row) => row.forward.name,
       dot: (row) => forwardStatusBadge(row, unapplied, status).tone,
+      dotPulse: (row) => togglingForwards.has(row.forward.name),
     },
     {
       key: 'listen',
@@ -449,7 +465,10 @@ export function ForwardsCard({
       key: 'status',
       type: 'status',
       header: zh.forwards.colStatus,
-      status: (row) => forwardStatusBadge(row, unapplied, status),
+      status: (row) => ({
+        ...forwardStatusBadge(row, unapplied, status),
+        pulse: togglingForwards.has(row.forward.name),
+      }),
     },
     { key: 'actions', type: 'actions', header: '' },
   ];
@@ -640,9 +659,11 @@ export function ForwardsCard({
         />
       ) : null}
 
-      {form ? (
+      {activeForm ? (
         <ForwardDrawer
-          form={form}
+          key={`${activeForm.mode}:${activeForm.originalName ?? 'new'}`}
+          open={Boolean(form)}
+          form={activeForm}
           errors={errors}
           saveError={saveError}
           saving={saving}

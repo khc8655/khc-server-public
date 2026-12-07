@@ -190,6 +190,7 @@ export function buildForward(form: ForwardFormState): ForwardRule {
 }
 
 export function ForwardDrawer({
+  open = true,
   form,
   errors,
   saveError,
@@ -201,6 +202,7 @@ export function ForwardDrawer({
   onClose,
   onSave,
 }: {
+  open?: boolean;
   form: ForwardFormState;
   errors: ForwardErrors;
   saveError: ForwardError | null;
@@ -223,7 +225,7 @@ export function ForwardDrawer({
       : 'local';
   return (
     <Drawer
-      open
+      open={open}
       title={form.mode === 'create' ? zh.forwards.addTitle : zh.forwards.editTitle}
       context={fmt(zh.forwards.context, { hub: hubName })}
       dirty={dirty}

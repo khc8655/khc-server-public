@@ -1,4 +1,7 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import { useRouter } from '@tanstack/react-router';
+import { preloadHrefIntent, useIntentPreload } from '../data/intentPreload';
 import { hubNotInstalled, hubStatusView, type HubProbePhase, type HubView } from '../data/useHubProbe';
 import { zh } from '../i18n/zh';
 import { paths } from '../registry/routes';
@@ -133,10 +136,34 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
     .filter(Boolean)
     .join(' ');
 
+  const targetHref = notInstalled
+    ? `${paths.hubSection(hub.id, 'settings')}?action=install`
+    : paths.hub(hub.id);
+  const router = useRouter({ warn: false }) as
+    | { preloadRoute?: (opts: { href: string }) => Promise<unknown> }
+    | null
+    | undefined;
+  const queryClient = useContext(QueryClientContext) ?? null;
+  const intent = useIntentPreload(() => {
+    preloadHrefIntent(targetHref, {
+      preloadRoute:
+        typeof router?.preloadRoute === 'function'
+          ? (opts) => router.preloadRoute!(opts)
+          : undefined,
+      queryClient,
+      allowLiveHubPrefetch: !notInstalled && hub.status !== 'offline',
+    });
+  });
+
   return (
     <a
       className={cardClass}
-      href={notInstalled ? `${paths.hubSection(hub.id, 'settings')}?action=install` : paths.hub(hub.id)}
+      href={targetHref}
+      onPointerEnter={intent.onPointerEnter}
+      onPointerLeave={intent.onPointerLeave}
+      onPointerDown={intent.onPointerDown}
+      onFocus={intent.onFocus}
+      onBlur={intent.onBlur}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();

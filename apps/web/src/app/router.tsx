@@ -13,6 +13,7 @@ import { meQueryOptions } from '../data/queries';
 import { clearPersistedQueryCache } from '../data/queryPersistence';
 import { ApiError } from '../data/client';
 import { safeRedirectTarget, setSessionExpiredHandler } from '../data/session';
+import { Skeleton } from '../ui';
 import AppShell from './AppShell';
 import LoginPage from '../pages/LoginPage';
 import { NotFoundPage } from '../pages/GlobalPages';
@@ -268,11 +269,23 @@ const routeTree = rootRoute.addChildren(
   import.meta.env.DEV ? [...baseRoutes, galleryRoute] : baseRoutes,
 );
 
+function RoutePendingView() {
+  return (
+    <div className="ui-route-pending" aria-busy="true">
+      <Skeleton width="28%" height={18} />
+      <Skeleton width="100%" height={120} />
+    </div>
+  );
+}
+
 export function createAppRouter(queryClient: QueryClient, history?: RouterHistory) {
   const router = createRouter({
     routeTree,
     context: { queryClient },
     defaultPreload: 'intent',
+    defaultPendingComponent: RoutePendingView,
+    defaultPendingMs: 160,
+    defaultPendingMinMs: 180,
     ...(history ? { history } : {}),
   });
   // S-01：任意请求遇到会话过期（401）→ 清掉 ['auth','me'] → 带 redirect 与 expired 标记跳回 /login；

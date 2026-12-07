@@ -1431,6 +1431,7 @@ export default function WireGuardPage() {
       header: zh.wireguard.colName,
       value: (row) => row.peer.name,
       dot: (row) => peerTone(row),
+      dotPulse: (row) => busy === `toggle:${row.peer.name}`,
     },
     {
       key: 'address',
@@ -1442,7 +1443,10 @@ export default function WireGuardPage() {
       key: 'status',
       type: 'status',
       header: zh.wireguard.colStatus,
-      status: (row) => peerBadge(row, unapplied),
+      status: (row) => ({
+        ...peerBadge(row, unapplied),
+        pulse: busy === `toggle:${row.peer.name}`,
+      }),
     },
     {
       key: 'handshake',
