@@ -909,7 +909,7 @@ describe('WireGuard 页', () => {
     );
   });
 
-  it('页头更多操作支持 L3 卸载 WireGuard 并勾选彻底清空 D1 配置', async () => {
+  it('页头更多操作支持 L2 卸载 WireGuard 并勾选彻底清空 D1 配置', async () => {
     const calls = mockApi({
       peers: [peerConfig],
       rev: 1,
@@ -926,11 +926,11 @@ describe('WireGuard 页', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('卸载节点 tyo-1 上的 WireGuard 服务？')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
     const purgeBox = within(dialog).getByRole('checkbox', {
       name: /同时清空节点密钥缓存与面板保存的 Peer 配置/,
     }) as HTMLInputElement;
     expect(purgeBox.checked).toBe(true);
-    await userEvent.type(within(dialog).getByLabelText(/输入节点名「tyo-1」/), 'tyo-1');
     await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载' }));
 
     await waitFor(() => {

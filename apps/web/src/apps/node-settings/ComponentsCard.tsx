@@ -88,6 +88,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
 
   const hasWgConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === WIREGUARD_APP);
   const hasPfConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === PORT_FORWARD_APP);
+  const wgInstalled = wgStatus ? wgStatus.installed : null;
+  const pfInstalled = pfStatus ? (pfStatus.socatAvailable ?? pfStatus.installed) : null;
 
   const rows: BuiltinRow[] = [
     {
@@ -105,10 +107,13 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       key: WIREGUARD_APP,
       name: zh.nodeSettings.componentWgName,
       desc: zh.nodeSettings.componentWgDesc,
-      installed: wgStatus ? wgStatus.installed : null,
+      installed: wgInstalled,
       running: wgStatus ? wgStatus.running : null,
       canInstall: hasPkgInstall(WIREGUARD_APP),
-      canUninstall: hasWgConfig || Boolean(wgStatus?.interface) || wgStatus?.installed === true,
+      canUninstall:
+        wgInstalled === true ||
+        Boolean(wgStatus?.interface) ||
+        (wgInstalled !== false && hasWgConfig),
       to: paths.hubSection(hubId, 'wireguard'),
       toLabel: zh.nodeSettings.componentOpenNetwork,
     },
@@ -116,15 +121,13 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       key: PORT_FORWARD_APP,
       name: zh.nodeSettings.componentForwardName,
       desc: zh.nodeSettings.componentForwardDesc,
-      installed: pfStatus
-        ? pfStatus.socatAvailable === false
-          ? false
-          : pfStatus.installed
-        : null,
+      installed: pfInstalled,
       running: pfStatus ? pfStatus.running : null,
       canInstall: hasPkgInstall(PORT_FORWARD_APP),
       canUninstall:
-        hasPfConfig || Boolean(pfStatus?.rules?.length) || pfStatus?.socatAvailable === true,
+        pfInstalled === true ||
+        Boolean(pfStatus?.rules?.length) ||
+        (pfInstalled !== false && hasPfConfig),
       to: paths.hubSection(hubId, 'wireguard'),
       toLabel: zh.nodeSettings.componentOpenNetwork,
     },
@@ -336,7 +339,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       render: (row) => (
         <span className="ui-cell-actions" onClick={(event) => event.stopPropagation()}>
           <Row gap={1}>
-            {row.installed === false && row.canInstall ? (
+            {row.installed === false && row.canInstall && !row.canUninstall ? (
               <Button
                 label={zh.nodeSettings.componentInstall}
                 size="sm"
@@ -421,7 +424,9 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
             onRowOpen={(row) => void navigate({ href: row.to })}
             rowActions={(row) => {
               const items: ActionRef[] = [];
-              if (row.installed === false && row.canInstall) items.push(action('app.install'));
+              if (row.installed === false && row.canInstall && !row.canUninstall) {
+                items.push(action('app.install'));
+              }
               if (row.canUninstall) items.push(action('app.uninstall'));
               return items;
             }}
@@ -481,7 +486,6 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
               ? zh.nodeSettings.componentWgUninstallConfirm
               : zh.nodeSettings.componentPfUninstallConfirm
           }
-          targetName={uninstallTarget.key}
           onCancel={() => setUninstallTarget(null)}
           onConfirm={() => runComponentUninstall(uninstallTarget)}
         />

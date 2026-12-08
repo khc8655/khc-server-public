@@ -12,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
 import { Button, Icon, type ButtonVariant, type ControlSize } from './primitives';
-import { zh } from '../i18n/zh';
+import { fmt, zh } from '../i18n/zh';
 import { isTopLayer, useOverlayLayer } from './overlayStack';
 
 /* ------------------------------------------------------------- FocusTrap */
@@ -381,7 +381,11 @@ export function ConfirmDialog({
     }
   }, [open]);
 
-  const matched = level === 'L2' || (confirmName !== undefined && typed === confirmName);
+  const resolvedNameLabel =
+    nameLabel ?? (confirmName ? fmt(zh.common.typeToConfirm, { name: confirmName }) : confirmLabel);
+  const matched =
+    level === 'L2' ||
+    (confirmName !== undefined && typed.trim().toLowerCase() === confirmName.trim().toLowerCase());
 
   return (
     <Dialog
@@ -396,7 +400,7 @@ export function ConfirmDialog({
             label={confirmLabel}
             variant={confirmTone}
             disabled={!matched || pending || confirmDisabled}
-            disabledReason={level === 'L3' ? (nameLabel ?? undefined) : undefined}
+            disabledReason={level === 'L3' ? resolvedNameLabel : undefined}
             loading={pending}
             onClick={async () => {
               if (!matched) return;
@@ -418,12 +422,13 @@ export function ConfirmDialog({
       {level === 'L3' ? (
         <div className="ui-dialog-field">
           <label className="ui-field-label" htmlFor={inputId}>
-            {nameLabel ?? confirmLabel}
+            {resolvedNameLabel}
           </label>
           <input
             id={inputId}
             className="ui-input"
             value={typed}
+            placeholder={confirmName}
             autoComplete="off"
             data-autofocus="true"
             onChange={(event) => setTyped(event.target.value)}

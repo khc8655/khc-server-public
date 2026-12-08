@@ -388,8 +388,6 @@ export default function AppPage() {
           title={fmt(zh.apps.uninstallTitle, { app })}
           body={zh.apps.uninstallBody}
           confirmLabel={zh.apps.uninstallConfirm}
-          targetName={app}
-          nameLabel={fmt(zh.apps.uninstallNameLabel, { app })}
           onCancel={() => setUninstallOpen(false)}
           onConfirm={async () => {
             await run('uninstall');

@@ -253,7 +253,7 @@ describe('Agent 命令 UI', () => {
     expect((await screen.findAllByText('节点离线')).length).toBeGreaterThan(0);
   });
 
-  it('远程升级：展示发布清单并 L3 确认后下发 upgrade 接口', async () => {
+  it('远程升级：展示发布清单并在抽屉内一键下发 upgrade 接口', async () => {
     reportedAgentVersion = '0.1.0';
     await renderRoute('/hubs/tyo-1/settings');
     await waitFor(() =>
@@ -264,11 +264,8 @@ describe('Agent 命令 UI', () => {
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing upgrade drawer');
     expect(within(drawer).getByText('0.2.0')).toBeTruthy();
-    // ui-guidelines §8.3：先关闭抽屉，再在页面级 ConfirmAction 做 L3 确认
+    // 抽屉已展示当前→目标版本与摘要，点击「下发升级」直接触发请求，不再二次弹窗或输版本号
     await userEvent.click(within(drawer).getByRole('button', { name: '下发升级' }));
-    const input = await screen.findByLabelText(/输入版本号/);
-    await userEvent.type(input, '0.2.0');
-    await userEvent.click(screen.getByRole('button', { name: '下发升级' }));
     await waitFor(() => {
       expect(requests.some((item) => item.url.endsWith('/agent/upgrade'))).toBe(true);
     });
@@ -304,9 +301,9 @@ describe('Agent 命令 UI', () => {
     ];
     await renderRoute('/hubs/tyo-1/settings');
     await userEvent.click(await screen.findByRole('button', { name: '回滚 Agent' }));
-    const input = await screen.findByLabelText(/输入版本号 0\.1\.0 以确认回滚/);
-    await userEvent.type(input, '0.1.0');
-    await userEvent.click(screen.getByRole('button', { name: '下发回滚' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: '下发回滚' }));
     expect(await screen.findByText(/回滚到 v0\.1\.0 的指令已下发/)).toBeTruthy();
     expect(screen.queryByText(/升级到 v.* 的指令已下发/)).toBeNull();
     const rollback = screen.getByRole('button', { name: '回滚 Agent' }) as HTMLButtonElement;

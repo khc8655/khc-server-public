@@ -38,6 +38,32 @@ describe('L3 确认框复用统一输入框', () => {
     await userEvent.click(confirm);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
+
+  it('省略 nameLabel 时自动生成包含目标名的提示与 placeholder，并忽略首尾空格与大小写', async () => {
+    const onConfirm = vi.fn(async () => undefined);
+    render(
+      <ConfirmDialog
+        open
+        level="L3"
+        title="删除节点 tyo-Edge?"
+        body="此操作不可恢复。"
+        confirmLabel="删除节点"
+        confirmName="tyo-Edge"
+        onCancel={() => undefined}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const input = screen.getByLabelText('请输入「tyo-Edge」以确认') as HTMLInputElement;
+    expect(input.getAttribute('placeholder')).toBe('tyo-Edge');
+    const confirm = screen.getByRole('button', { name: '删除节点' }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    await userEvent.type(input, '  TYO-edge ');
+    expect(confirm.disabled).toBe(false);
+    await userEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Drawer / Dialog 关闭退出动画', () => {

@@ -98,6 +98,7 @@ export const zh = {
     next: '下一步',
     blockedReason: '请先处理阻断项',
     warningUnaccepted: '请确认全部注意事项',
+    typeToConfirm: '请输入「{name}」以确认',
     errorUnknown: '切换过程中发生未知错误',
     finish: '完成',
     advancedSection: '高级',

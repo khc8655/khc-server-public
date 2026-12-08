@@ -1294,8 +1294,6 @@ export function FirewallSegment({
             : fmt(zh.hostOps.firewallRules.closePublicSshBodyNoWg, { ports: sshPortsText })
         }
         confirmLabel={zh.hostOps.firewallRules.closePublicSshConfirm}
-        targetName={hubName}
-        nameLabel={fmt(zh.hostOps.firewallRules.closePublicSshNameLabel, { name: hubName })}
         confirmDisabled={!vncConfirmed}
         onCancel={() => {
           setCloseSshConfirmOpen(false);

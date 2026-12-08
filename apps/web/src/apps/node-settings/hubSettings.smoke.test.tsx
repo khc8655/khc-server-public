@@ -72,6 +72,8 @@ let cfDnsDeleteResult: unknown = null;
 /** 批次 Q：host-ops 适配器是否安装在节点上（决定删除节点清理项的默认值/可用性）。 */
 let hostOpsAdapterInstalled = true;
 let wgStatusMock: Record<string, unknown> = { installed: false, running: false };
+let pfStatusMock: Record<string, unknown> = { installed: true, socatAvailable: true, running: false };
+let appsListMock: Array<Record<string, unknown>> | null = null;
 let holdOverviewPromise: Promise<Response> | null = null;
 let overviewPublicIpMock: string | null = null;
 let tunnelsMock: Array<Record<string, unknown>> = [];
@@ -194,7 +196,7 @@ function mockApi() {
               {
                 name: 'port-forward',
                 version: '1.0.0',
-                status: { installed: true, socatAvailable: true, running: false },
+                status: pfStatusMock,
               },
             ],
             ports: [],
@@ -204,7 +206,7 @@ function mockApi() {
       }
       if (url === '/api/v1/nodes/tyo-1/apps') {
         return json({
-          apps: [
+          apps: appsListMock ?? [
             { app: 'wireguard', schemaVersion: 1, config: {}, rev: 1, appliedRev: 1, updatedAt: NOW },
             { app: 'caddy-site', schemaVersion: 1, config: {}, rev: 1, appliedRev: 1, updatedAt: NOW },
           ],
@@ -222,11 +224,17 @@ function mockApi() {
       if (url === '/api/v1/nodes/tyo-1/apps/wireguard/uninstall' && init?.method === 'POST') {
         return json({ ok: true, taskId: 't-wg-uninst' });
       }
-      if (url === '/api/v1/nodes/tyo-1/tasks/t-wg-uninst') {
+      if (url === '/api/v1/nodes/tyo-1/apps/port-forward/uninstall' && init?.method === 'POST') {
+        return json({ ok: true, taskId: 't-pf-uninst' });
+      }
+      if (
+        url === '/api/v1/nodes/tyo-1/tasks/t-wg-uninst' ||
+        url === '/api/v1/nodes/tyo-1/tasks/t-pf-uninst'
+      ) {
         return json({
           task: {
-            id: 't-wg-uninst',
-            action: 'wireguard.uninstall',
+            id: url.endsWith('/t-pf-uninst') ? 't-pf-uninst' : 't-wg-uninst',
+            action: url.endsWith('/t-pf-uninst') ? 'port-forward.uninstall' : 'wireguard.uninstall',
             state: 'done',
             progress: 100,
             logs: [],
@@ -261,6 +269,8 @@ beforeEach(() => {
   certsMock = [];
   hostOpsAdapterInstalled = true;
   wgStatusMock = { installed: false, running: false };
+  pfStatusMock = { installed: true, socatAvailable: true, running: false };
+  appsListMock = null;
   holdOverviewPromise = null;
   overviewPublicIpMock = null;
   tunnelsMock = [];
@@ -561,7 +571,7 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(requests.some((item) => item.url.includes('/bind'))).toBe(false);
   });
 
-  it('内置组件：WireGuard 已存在接口配置时支持 L3 二次确认卸载并自动删面板配置', async () => {
+  it('内置组件：WireGuard 已存在接口配置时支持 L2 一键确认卸载并自动删面板配置', async () => {
     wgStatusMock = { installed: true, running: false, interface: 'khc0' };
     await renderRoute('/hubs/tyo-1/settings?tab=components');
     expect(await screen.findByText('内置组件')).toBeTruthy();
@@ -572,13 +582,10 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('卸载 WireGuard？')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
     const confirmBtn = within(dialog).getByRole('button', {
       name: '确认卸载 WireGuard',
     }) as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-
-    const input = within(dialog).getByRole('textbox');
-    await userEvent.type(input, 'wireguard');
     expect(confirmBtn.disabled).toBe(false);
     await userEvent.click(confirmBtn);
 
@@ -598,6 +605,64 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
       ).toBe(true);
     });
     expect(await screen.findByText('WireGuard 已卸载')).toBeTruthy();
+  });
+
+  it('内置组件：端口转发（socat）按真实安装态互斥显示「安装 / 卸载」，并支持 L2 一键卸载', async () => {
+    pfStatusMock = { installed: false, socatAvailable: true, running: false, rules: [] };
+    appsListMock = [
+      { app: 'port-forward', schemaVersion: 1, config: { forwards: [] }, rev: 1, appliedRev: 1, updatedAt: NOW },
+    ];
+    await renderRoute('/hubs/tyo-1/settings?tab=components');
+    expect(await screen.findByText('内置组件')).toBeTruthy();
+    const builtinTable = (await screen.findAllByRole('table'))[0]!;
+    const pfRow = within(builtinTable).getByText('端口转发（socat）').closest('tr');
+    if (!pfRow) throw new Error('missing port-forward row');
+
+    // socat 已安装时应标「已安装」且仅出现「卸载」，不再同时显示「安装」
+    expect(within(pfRow).getByText('已安装')).toBeTruthy();
+    expect(within(pfRow).queryByRole('button', { name: '安装' })).toBeNull();
+    await userEvent.click(within(pfRow).getByRole('button', { name: '卸载' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('卸载端口转发（socat）？')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    const confirmBtn = within(dialog).getByRole('button', {
+      name: '确认卸载端口转发',
+    }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+    await userEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      const req = requests.find(
+        (item) =>
+          item.url === '/api/v1/nodes/tyo-1/apps/port-forward/uninstall' && item.init?.method === 'POST',
+      );
+      expect(req).toBeTruthy();
+      expect(JSON.parse(String(req?.init?.body))).toEqual({
+        params: { purge: true, purgePackages: true },
+      });
+      expect(
+        requests.some(
+          (item) => item.url === '/api/v1/nodes/tyo-1/apps/port-forward' && item.init?.method === 'DELETE',
+        ),
+      ).toBe(true);
+    });
+    expect(await screen.findByText('端口转发（socat） 已卸载')).toBeTruthy();
+  });
+
+  it('内置组件：socat 未安装即使 D1 曾留存 port-forward 记录，也仅显示「安装」而不显示「卸载」', async () => {
+    pfStatusMock = { installed: false, socatAvailable: false, running: false, rules: [] };
+    appsListMock = [
+      { app: 'port-forward', schemaVersion: 1, config: { forwards: [] }, rev: 1, appliedRev: 1, updatedAt: NOW },
+    ];
+    await renderRoute('/hubs/tyo-1/settings?tab=components');
+    expect(await screen.findByText('内置组件')).toBeTruthy();
+    const builtinTable = (await screen.findAllByRole('table'))[0]!;
+    const pfRow = within(builtinTable).getByText('端口转发（socat）').closest('tr');
+    if (!pfRow) throw new Error('missing port-forward row');
+    expect(within(pfRow).getByText('未安装')).toBeTruthy();
+    expect(within(pfRow).getByRole('button', { name: '安装' })).toBeTruthy();
+    expect(within(pfRow).queryByRole('button', { name: '卸载' })).toBeNull();
   });
 
   it('AccessCard：单域名证书名称与域名相同时去重，ComponentsCard 在 overview 加载中显示 Table 骨架态', async () => {

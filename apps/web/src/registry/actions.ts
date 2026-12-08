@@ -72,7 +72,7 @@ export const actions = {
   'app.uninstall': {
     kind: 'delete',
     label: 'app.uninstall',
-    level: 'L3',
+    level: 'L2',
   },
   'app.rollback': {
     kind: 'update',
@@ -176,7 +176,7 @@ export const actions = {
   'wg.uninstall': {
     kind: 'delete',
     label: 'wg.uninstall',
-    level: 'L3',
+    level: 'L2',
   },
   'cert.create': {
     kind: 'create',
@@ -405,13 +405,13 @@ export const actions = {
   'agent.remoteUpgrade': {
     kind: 'update',
     label: 'agent.remoteUpgrade',
-    level: 'L3',
+    level: 'L2',
     icon: 'refresh',
   },
   'agent.rollback': {
     kind: 'update',
     label: 'agent.rollback',
-    level: 'L3',
+    level: 'L2',
     icon: 'refresh',
   },
   'agent.uninstallCommand': {
@@ -589,7 +589,7 @@ export const actions = {
   'hostOps.fwClosePublicSsh': {
     kind: 'update',
     label: 'hostOps.fwClosePublicSsh',
-    level: 'L3',
+    level: 'L2',
     icon: 'shield',
   },
   'hostOps.keyAdd': {

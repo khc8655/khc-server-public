@@ -406,7 +406,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).queryByRole('button', { name: /升级到/ })).toBeNull();
 
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
-    await userEvent.type(within(drawer).getByLabelText('输入 demo-v1 确认卸载'), 'demo-v1');
+    expect(within(drawer).queryByRole('textbox')).toBeNull();
     const btns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(btns[btns.length - 1]!);
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/manifest_uninstall'))).toBe(true));
@@ -477,7 +477,6 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     await userEvent.click(screen.getByRole('button', { name: '详情' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
-    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
     const btns = within(drawer).getAllByRole('button', { name: '卸载' });
     await userEvent.click(btns[btns.length - 1]!);
 
@@ -613,7 +612,7 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).getByText('tok-secret-1')).toBeTruthy();
   });
 
-  it('卸载为 L3：须输入应用标识；关联发布站点默认保留并列出域名，主动勾选才删（ui-audit A-02）', async () => {
+  it('卸载为行内 L2 确认：无需输入应用标识；关联发布站点默认保留并列出域名，主动勾选才删（ui-audit A-02）', async () => {
     const calls: Call[] = [];
     stubUpgradeNode({ calls });
     const site = normalizeCaddySite({
@@ -638,23 +637,20 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
 
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
-    // 抽屉内不叠第二个 Dialog
+    // 抽屉内不叠第二个 Dialog，且无需输入确认名
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(within(drawer).queryByRole('textbox')).toBeNull();
     const checkbox = within(drawer).getByRole('checkbox', {
       name: /同时删除关联的 Caddy 发布站点/,
     }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     expect(within(drawer).getByText(/受影响站点：demo-up-site（demo\.example\.com）/)).toBeTruthy();
 
-    // 按钮顺序：取消在左、卸载在右；未输入名称时卸载禁用
+    // 按钮顺序：取消在左、卸载在右；直接可点击
     const confirmRow = within(drawer).getByRole('button', { name: '取消' }).parentElement!;
     const rowButtons = within(confirmRow).getAllByRole('button');
     expect(rowButtons.map((b) => b.textContent)).toEqual(['取消', '卸载']);
     const confirmBtn = rowButtons[1] as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-u');
-    expect(confirmBtn.disabled).toBe(true);
-    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'p');
     expect(confirmBtn.disabled).toBe(false);
 
     // 默认不勾选 → 确认卸载不删站点
@@ -683,7 +679,6 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     }) as HTMLInputElement;
     expect(checkbox2.checked).toBe(false);
     await userEvent.click(checkbox2);
-    await userEvent.type(within(drawer2).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
     await userEvent.click(within(drawer2).getAllByRole('button', { name: '卸载' }).at(-1)!);
     await waitFor(() => expect(onDelete2).toHaveBeenCalledWith(site));
     await waitFor(() => expect(onClose2).toHaveBeenCalledTimes(1));
@@ -732,7 +727,6 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     const drawer = await screen.findByRole('dialog');
     // 无 view 时没有升级按钮：走卸载路径验证超时逻辑（升级与卸载共用 pollTask）
     await userEvent.click(within(drawer).getByRole('button', { name: '卸载' }));
-    await userEvent.type(within(drawer).getByLabelText('输入 demo-up 确认卸载'), 'demo-up');
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('/manifest_uninstall')) return json({ ok: true, taskId: 'task-up-slow' });

@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { action, actionMeta } from './actions';
+import { actions, action, actionMeta } from './actions';
 import { zh, fmt } from '../i18n/zh';
 
 describe('agent.rollback 动作注册（ADR-0019）', () => {
-  it('是 L3 危险动作', () => {
+  it('是 L2 危险动作', () => {
     const meta = actionMeta(action('agent.rollback'));
-    expect(meta.level).toBe('L3');
+    expect(meta.level).toBe('L2');
     expect(meta.kind).toBe('update');
+  });
+
+  it('全站 L3 毁灭性确认仅保留给删除节点（hub.delete）', () => {
+    const l3Ids = Object.entries(actions)
+      .filter(([, meta]) => 'level' in meta && meta.level === 'L3')
+      .map(([id]) => id);
+    expect(l3Ids).toEqual(['hub.delete']);
   });
 
   it('标签与升级动作区分开', () => {

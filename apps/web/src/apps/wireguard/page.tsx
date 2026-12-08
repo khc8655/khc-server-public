@@ -1980,8 +1980,6 @@ export default function WireGuardPage() {
           title={fmt(zh.wireguard.uninstallTitle, { hub: hubName })}
           body={zh.wireguard.uninstallBody}
           confirmLabel={zh.wireguard.uninstallConfirmLabel}
-          targetName={hubName}
-          nameLabel={fmt(zh.wireguard.uninstallNameLabel, { hub: hubName })}
           onCancel={() => setUninstallConfirm(false)}
           onConfirm={submitUninstall}
         >

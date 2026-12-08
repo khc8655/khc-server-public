@@ -2,7 +2,7 @@
  * 已装应用详情抽屉（V4）：概要、单元启停重启、按需日志、升级、卸载（含强制跳过 hook）。
  *
  * 约定：
- * - 所有确认采用抽屉内行内确认（不叠 Dialog）；卸载为 L3（输入应用标识解锁），关联站点默认保留；
+ * - 所有确认采用抽屉内行内确认（不叠 Dialog）；卸载为行内 L2 二次确认，关联站点默认保留；
  * - 升级/卸载任务最长等 {@link TASK_WAIT_MS}；超时不判失败，提示「仍在进行」并可继续等待，
  *   关闭抽屉后重新打开会接回进行中的任务。
  * - 前端不传 `instance` 字段；
@@ -44,7 +44,6 @@ import {
   Card,
   Checkbox,
   Drawer,
-  Field,
   KeyValue,
   Link,
   LogViewer,
@@ -52,7 +51,6 @@ import {
   Select,
   Skeleton,
   Stack,
-  TextInput,
   useToast,
   type KeyValueItem,
 } from '../../ui';
@@ -153,7 +151,6 @@ export function InstalledAppDrawer({
   const [accessLoading, setAccessLoading] = useState(false);
   const [accessError, setAccessError] = useState<unknown>(null);
   const [alsoDeleteSite, setAlsoDeleteSite] = useState(false);
-  const [uninstallTyped, setUninstallTyped] = useState('');
   const taskKey = `${hubId}:${entry.manifestId}:${entry.instance}`;
   const [stillRunning, setStillRunning] = useState<PendingLifecycleTask | null>(null);
 
@@ -169,7 +166,6 @@ export function InstalledAppDrawer({
     setAccessCards(null);
     setAccessError(null);
     setAlsoDeleteSite(false);
-    setUninstallTyped('');
   }, [entry.manifestId, entry.instance]);
 
   useEffect(() => {
@@ -221,9 +217,6 @@ export function InstalledAppDrawer({
   const hasPreUpgradeHook = Boolean(view && !view.invalid && view.def.hooks?.preUpgrade);
   const actionDisabled =
     Boolean(offlineReason) || busy || unitBusy !== null || stillRunning !== null;
-  /** L3 卸载需要输入的标识：非默认实例输入实例名，否则输入清单 id。 */
-  const uninstallConfirmName =
-    entry.instance && entry.instance !== entry.manifestId ? entry.instance : entry.manifestId;
   const agentVersion = state?.agent?.version;
   // 0.8.1 起 Agent 才保存安装参数值；版本无法解析时不提示。
   const agentForgetsInstallValues = Boolean(
@@ -400,7 +393,6 @@ export function InstalledAppDrawer({
   const runUninstall = async (skipHooks: boolean) => {
     const deleteSite = alsoDeleteSite;
     setConfirm(null);
-    setUninstallTyped('');
     setBusy(true);
     setActionError(null);
     setFailedAction(null);
@@ -924,7 +916,6 @@ export function InstalledAppDrawer({
                   disabledReason={offlineReason}
                   onClick={() => {
                     setAlsoDeleteSite(false);
-                    setUninstallTyped('');
                     setConfirm({ kind: 'uninstall' });
                   }}
                 />
@@ -997,19 +988,6 @@ export function InstalledAppDrawer({
                     title={fmt(zh.catalog.uninstallConfirmTitle, { name: displayName })}
                     description={zh.catalog.uninstallConfirmDesc}
                   />
-                  {/* L3：输入应用标识才解锁（registry app.uninstall = L3；抽屉内不叠 Dialog，行内完成）。 */}
-                  <Field
-                    id="installed-app-uninstall-name"
-                    label={fmt(zh.catalog.uninstallNameLabel, { name: uninstallConfirmName })}
-                  >
-                    <TextInput
-                      id="installed-app-uninstall-name"
-                      value={uninstallTyped}
-                      mono
-                      autoComplete="off"
-                      onChange={setUninstallTyped}
-                    />
-                  </Field>
                   {linkedSite && onDeleteLinkedSite ? (
                     <Stack gap={1}>
                       <Checkbox
@@ -1029,19 +1007,14 @@ export function InstalledAppDrawer({
                     <Button
                       label={zh.common.cancel}
                       size="sm"
-                      onClick={() => {
-                        setUninstallTyped('');
-                        setConfirm(null);
-                      }}
+                      onClick={() => setConfirm(null)}
                     />
                     <Button
                       label={zh.catalog.uninstall}
                       variant="danger"
                       size="sm"
-                      disabled={actionDisabled || uninstallTyped.trim() !== uninstallConfirmName}
-                      disabledReason={fmt(zh.catalog.uninstallNameLabel, {
-                        name: uninstallConfirmName,
-                      })}
+                      disabled={actionDisabled}
+                      disabledReason={offlineReason}
                       onClick={() => void runUninstall(false)}
                     />
                   </Row>

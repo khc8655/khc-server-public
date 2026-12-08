@@ -26,6 +26,7 @@ import {
   Button,
   Card,
   Drawer,
+  InlineError,
   KeyValue,
   Row,
   Skeleton,
@@ -78,7 +79,7 @@ export function AgentCard({
     if (initialDrawerKind) setDrawerKind(initialDrawerKind);
   }, [initialDrawerKind]);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
-  const [upgradeConfirm, setUpgradeConfirm] = useState(false);
+  const [upgradeSubmitting, setUpgradeSubmitting] = useState(false);
   const [rollbackConfirm, setRollbackConfirm] = useState(false);
   const [rotateConfirm, setRotateConfirm] = useState(false);
   // 已下发的升级/回滚（#10）：按 hubId 存 sessionStorage，切页回来仍保持节流与提示。
@@ -379,7 +380,8 @@ export function AgentCard({
               <Button
                 label={zh.agent.remoteUpgradeConfirm}
                 variant="primary"
-                disabled={stateOffline || cooldownSeconds > 0 || !newerRelease}
+                loading={upgradeSubmitting}
+                disabled={upgradeSubmitting || stateOffline || cooldownSeconds > 0 || !newerRelease}
                 disabledReason={
                   stateOffline
                     ? zh.agent.disabledOffline
@@ -390,20 +392,25 @@ export function AgentCard({
                         : undefined
                 }
                 onClick={() => {
-                  // ui-guidelines §8.3：关闭抽屉 → 页面级 ConfirmAction。
-                  setUpgradeOpen(false);
-                  setUpgradeConfirm(true);
+                  setUpgradeSubmitting(true);
+                  void confirmRemoteUpgrade()
+                    .catch(() => {})
+                    .finally(() => setUpgradeSubmitting(false));
                 }}
               />
             </Row>
           }
         >
           <Stack gap={3}>
+            {upgradeError ? (
+              <InlineError message={upgradeError} onDismiss={() => setUpgradeError(null)} />
+            ) : null}
             <Banner
               tone="neutral"
               title={zh.agent.remoteUpgradeCadenceTitle}
               description={zh.agent.remoteUpgradeCadence}
             />
+            <p className="ui-text-caption">{zh.agent.remoteUpgradeBody}</p>
             <KeyValue
               items={[
                 { key: zh.agent.version, value: version ?? zh.agent.notReported, mono: true },
@@ -416,27 +423,6 @@ export function AgentCard({
         </Drawer>
       ) : null}
 
-      {upgradeConfirm && latest ? (
-        <ConfirmAction
-          open
-          action={action('agent.remoteUpgrade')}
-          title={zh.agent.remoteUpgradeTitle}
-          body={zh.agent.remoteUpgradeBody}
-          confirmLabel={zh.agent.remoteUpgradeConfirm}
-          targetName={latest.version}
-          nameLabel={fmt(zh.agent.remoteUpgradeNameLabel, { version: latest.version })}
-          onCancel={() => setUpgradeConfirm(false)}
-          onConfirm={async () => {
-            try {
-              await confirmRemoteUpgrade();
-            } catch {
-              // 失败信息由页面级 Banner（upgradeError）展示，确认框直接关闭。
-            } finally {
-              setUpgradeConfirm(false);
-            }
-          }}
-        />
-      ) : null}
       {rollbackConfirm && previous ? (
         <ConfirmAction
           open
@@ -448,8 +434,6 @@ export function AgentCard({
             to: previous.version,
           })}
           confirmLabel={zh.agent.rollbackConfirm}
-          targetName={previous.version}
-          nameLabel={fmt(zh.agent.rollbackNameLabel, { version: previous.version })}
           onCancel={() => setRollbackConfirm(false)}
           onConfirm={async () => {
             try {

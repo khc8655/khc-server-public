@@ -883,11 +883,11 @@ export default function GalleryPage() {
       <ConfirmDialog
         open={confirmL3}
         level="L3"
-        title={zh.apps.uninstallTitle.replace('{app}', 'node-exporter')}
-        body={zh.apps.uninstallBody}
-        confirmLabel={zh.apps.uninstallConfirm}
-        confirmName="node-exporter"
-        nameLabel={zh.apps.uninstallNameLabel.replace('{app}', 'node-exporter')}
+        title={zh.hubs.deleteTitle.replace('{name}', 'tyo-edge-1')}
+        body={zh.hubs.deleteBody}
+        confirmLabel={zh.hubs.deleteConfirm}
+        confirmName="tyo-edge-1"
+        nameLabel={zh.hubs.deleteNameLabel.replace('{name}', 'tyo-edge-1')}
         onCancel={() => setConfirmL3(false)}
         onConfirm={async () => setConfirmL3(false)}
       />

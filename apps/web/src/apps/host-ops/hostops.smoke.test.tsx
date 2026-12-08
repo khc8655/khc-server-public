@@ -1854,7 +1854,7 @@ describe('防火墙 nftables 一键安装与白名单模式（批次 2/3）', ()
     expect(screen.queryByRole('button', { name: '查看详情' })).toBeNull();
   });
 
-  it('切换「仅开面板应用」并关闭公网 SSH 22 时，要求 L3 强确认（节点名 + VNC 勾选）并下发模式参数', async () => {
+  it('切换「仅开面板应用」并关闭公网 SSH 22 时，要求 L2 强确认（仅勾选 VNC 确认）并下发模式参数', async () => {
     await renderRoute('/hubs/tyo-1/ops');
     await userEvent.click(await screen.findByRole('button', { name: '防火墙' }));
     expect(await screen.findByText('web')).toBeTruthy();
@@ -1868,15 +1868,12 @@ describe('防火墙 nftables 一键安装与白名单模式（批次 2/3）', ()
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('关闭节点 tyo-1 的公网 SSH 22 端口？')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
     const confirmBtn = within(dialog).getByRole('button', { name: '确认生效并关闭公网 SSH' });
+    // 未勾选 VNC 可用确认时禁用
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
 
-    const nameInput = within(dialog).getByLabelText('输入节点名 tyo-1 以确认关闭公网 SSH');
-    await userEvent.type(nameInput, 'tyo-1');
-    // 未勾选 VNC 可用确认时仍禁用
-    expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
-
-    // L3 强确认里同样带变更摘要（#06）
+    // L2 确认里同样带变更摘要（#06）
     expect(within(dialog).getByText('访问模式：宽松放行（默认） → 仅开面板应用')).toBeTruthy();
     await userEvent.click(within(dialog).getByLabelText(/我已确认云厂商 VNC 控制台可用/));
     expect((confirmBtn as HTMLButtonElement).disabled).toBe(false);
