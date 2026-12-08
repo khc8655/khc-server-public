@@ -3,12 +3,13 @@ import type { ReactNode } from 'react';
 import type { IconName } from './icons';
 import { Button, Icon, Link, ScopeChip, StatusDot, SyncStatus, Truncate, type SyncStatusProps, type Tone } from './primitives';
 import { statusTone } from '../registry/statusTone';
-import { MenuButton } from './overlays';
+import { MenuButton, type MenuItem } from './overlays';
 import type { ActionRef } from '../registry/actions';
 import { actionLabel, actionMeta } from '../registry/actions';
 import { fmt, zh } from '../i18n/zh';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type AccentPreset = 'blue' | 'zinc' | 'teal' | 'indigo';
 
 /* ---------------------------------------------------------------- Sidebar */
 
@@ -291,6 +292,8 @@ export interface TopbarProps {
   onOpenPalette: () => void;
   theme: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
+  accent?: AccentPreset;
+  onAccentChange?: (accent: AccentPreset) => void;
   userName?: string;
   onLogout: () => void;
   onLogoutAll?: () => void;
@@ -305,6 +308,8 @@ export function Topbar({
   onOpenPalette,
   theme,
   onThemeChange,
+  accent = 'blue',
+  onAccentChange,
   userName,
   onLogout,
   onLogoutAll,
@@ -312,6 +317,42 @@ export function Topbar({
   onOpenMenu,
   taskEntry,
 }: TopbarProps) {
+  const themeMenuItems: MenuItem[] = [
+    { id: 'light', label: zh.common.themeLight, icon: 'sun', checked: theme === 'light' },
+    { id: 'dark', label: zh.common.themeDark, icon: 'moon', checked: theme === 'dark' },
+    { id: 'system', label: zh.common.themeSystem, icon: 'settings', checked: theme === 'system' },
+    ...(onAccentChange
+      ? [
+          {
+            id: 'accent:blue',
+            label: zh.common.accentBlue,
+            swatch: 'blue' as const,
+            checked: accent === 'blue',
+            separatorBefore: true,
+            sectionLabel: zh.common.themeAccentGroup,
+          },
+          {
+            id: 'accent:zinc',
+            label: zh.common.accentZinc,
+            swatch: 'zinc' as const,
+            checked: accent === 'zinc',
+          },
+          {
+            id: 'accent:teal',
+            label: zh.common.accentTeal,
+            swatch: 'teal' as const,
+            checked: accent === 'teal',
+          },
+          {
+            id: 'accent:indigo',
+            label: zh.common.accentIndigo,
+            swatch: 'indigo' as const,
+            checked: accent === 'indigo',
+          },
+        ]
+      : []),
+  ];
+
   return (
     <header className="ui-topbar">
       <button type="button" className="ui-topbar-menu" aria-label={zh.app.menu} onClick={onOpenMenu}>
@@ -337,12 +378,14 @@ export function Topbar({
           icon={theme === 'dark' ? 'moon' : 'sun'}
           iconOnly
           variant="ghost"
-          items={[
-            { id: 'light', label: zh.common.themeLight, icon: theme === 'light' ? 'check' : undefined },
-            { id: 'dark', label: zh.common.themeDark, icon: theme === 'dark' ? 'check' : undefined },
-            { id: 'system', label: zh.common.themeSystem, icon: theme === 'system' ? 'check' : undefined },
-          ]}
-          onSelect={(id) => onThemeChange(id as ThemeMode)}
+          items={themeMenuItems}
+          onSelect={(id) => {
+            if (id.startsWith('accent:')) {
+              onAccentChange?.(id.slice(7) as AccentPreset);
+              return;
+            }
+            onThemeChange(id as ThemeMode);
+          }}
         />
         {userName ? (
           <MenuButton
@@ -429,6 +472,7 @@ export interface PageHeaderProps {
   title: string;
   scope?: string;
   summary?: string;
+  meta?: ReactNode;
   sync?: SyncStatusProps;
   primaryAction?: ActionRef;
   secondaryActions?: ActionRef[];
@@ -558,6 +602,7 @@ export function PageHeader({
   title,
   scope,
   summary,
+  meta,
   sync,
   primaryAction,
   secondaryActions,
@@ -583,7 +628,7 @@ export function PageHeader({
         <h1 className="ui-page-title">
           <Truncate text={title} as="div" />
         </h1>
-        {scope || summary || sync ? (
+        {scope || summary || meta || sync ? (
           <div className="ui-page-sub">
             {scope ? <ScopeChip name={scope} /> : null}
             {summary ? (
@@ -591,6 +636,7 @@ export function PageHeader({
                 <Truncate text={summary} />
               </span>
             ) : null}
+            {meta ? <span className="ui-page-meta">{meta}</span> : null}
             {sync ? <SyncStatus {...sync} /> : null}
           </div>
         ) : null}

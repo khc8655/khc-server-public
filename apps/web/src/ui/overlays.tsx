@@ -442,10 +442,25 @@ export function ConfirmDialog({
 
 /* -------------------------------------------------------------------- Menu */
 
+export type MenuSwatch = 'blue' | 'zinc' | 'teal' | 'indigo';
+
+const MENU_SWATCH_CLASS: Record<MenuSwatch, string> = {
+  blue: 'ui-menu-swatch-blue',
+  zinc: 'ui-menu-swatch-zinc',
+  teal: 'ui-menu-swatch-teal',
+  indigo: 'ui-menu-swatch-indigo',
+};
+
 export interface MenuItem {
   id: string;
   label: string;
   icon?: IconName;
+  /** 颜色圆点预览（用于主题配色选项）。 */
+  swatch?: MenuSwatch;
+  /** 是否显示右侧勾选标记。 */
+  checked?: boolean;
+  /** 分组标题（渲染在当前项上方，位于分隔线之后）。 */
+  sectionLabel?: string;
   danger?: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -520,10 +535,16 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
           {item.separatorBefore && index > 0 ? (
             <div className="ui-menu-sep" role="separator" />
           ) : null}
+          {item.sectionLabel ? (
+            <div className="ui-menu-group-label" role="presentation">
+              {item.sectionLabel}
+            </div>
+          ) : null}
           <button
             type="button"
             role="menuitem"
-            className={`ui-menu-item${item.danger ? ' is-danger' : ''}`}
+            aria-checked={item.checked}
+            className={`ui-menu-item${item.danger ? ' is-danger' : ''}${item.checked ? ' is-checked' : ''}`}
             disabled={item.disabled}
             title={item.disabled ? item.disabledReason : undefined}
             onClick={() => {
@@ -531,8 +552,17 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
               onClose();
             }}
           >
-            {item.icon ? <Icon name={item.icon} size={14} /> : null}
-            {item.label}
+            {item.swatch ? (
+              <span className={`ui-menu-swatch ${MENU_SWATCH_CLASS[item.swatch]}`} aria-hidden="true" />
+            ) : item.icon ? (
+              <Icon name={item.icon} size={14} />
+            ) : null}
+            <span className="ui-menu-item-label">{item.label}</span>
+            {item.checked ? (
+              <span className="ui-menu-check" aria-hidden="true">
+                <Icon name="check" size={14} />
+              </span>
+            ) : null}
           </button>
         </Fragment>
       ))}

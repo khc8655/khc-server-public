@@ -1,15 +1,16 @@
 /* Console UI — design tokens v1 (source of truth; components must only use these vars) */
 :root {
-  /* color · light */
-  --bg: #FAFAFA; --surface: #FFFFFF; --surface-2: #F4F4F5; --surface-3: #EDEDEF;
+  /* color · light (default preset: blue / 科技蓝) */
+  --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F4F4F5; --surface-3: #EDEDEF;
   --border: #E4E4E7; --border-strong: #D4D4D8;
-  --text: #18181B; --text-2: #52525B; --text-3: #71717A; --text-on-accent: #FFFFFF;
+  --text: #18181B; --text-2: #52525B; --text-3: #71717A; --text-on-accent: #FFFFFF; --text-on-status: #FFFFFF;
   --accent: #2F6BFF; --accent-hover: #1F57E6; --accent-solid: #2F6BFF; --accent-solid-hover: #1F57E6; --accent-soft: #EEF3FF;
   --ok: #15803D; --ok-soft: #EAF7EE;
   --warn: #B45309; --warn-soft: #FDF4E7;
   --danger: #DC2626; --danger-hover: #B91C1C; --danger-solid: #DC2626; --danger-soft: #FDECEC;
   --neutral-soft: #F1F1F3;
-  --focus: 0 0 0 3px rgba(47,107,255,.28);
+  --swatch-blue: #2F6BFF; --swatch-zinc: #18181B; --swatch-teal: #0D9488; --swatch-indigo: #4F46E5;
+  --focus: 0 0 0 3px rgba(47,107,255,.24);
   --shadow-overlay: 0 8px 24px rgba(0,0,0,.10), 0 2px 4px rgba(0,0,0,.04);
   --scrim: rgba(24,24,27,.32);
 
@@ -32,8 +33,8 @@
   --danger-line: var(--danger); --ok-line: var(--ok);
   --shadow-sm: none; --shadow-md: none;
 
-  /* shape */
-  --r-xs: 3px; /* 小圆角：标签/按键/复选项 */ --r-sm: 5px; --r-md: 6px; --r-lg: 6px; --r-pill: 999px;
+  /* shape · concentric radius scale (10 -> 6 -> 4 -> 3) */
+  --r-xs: 3px; /* 极小圆角：快捷键/复选框 */ --r-sm: 4px; /* 小圆角：徽标/接入标签 */ --r-md: 6px; /* 中圆角：按钮/输入框/菜单 */ --r-lg: 10px; /* 外层圆角：卡片/抽屉/弹窗 */ --r-pill: 999px;
   --h-control-sm: 28px; /* 小控件：分段项/小按钮/分页 */ --h-control: 32px; /* 默认控件：按钮/输入框/菜单/工具栏搜索与筛选 */ --h-control-lg: 40px; /* 大控件：≤639 的输入框与主按钮 */ --h-row: 44px;
   --h-nav: 34px; /* 导航行高 */
   --size-dot-sm: 6px; /* 徽标内的小状态圆点 */ --size-dot: 7px; /* 状态圆点 */
@@ -50,18 +51,52 @@
   /* motion */
   --t-fast: 120ms; --t-base: 200ms; --ease: cubic-bezier(.2,.8,.2,1);
 }
+:root[data-accent="zinc"] {
+  --bg: #FAFAFA;
+  --accent: #18181B; --accent-hover: #27272A; --accent-solid: #18181B; --accent-solid-hover: #27272A; --accent-soft: #F4F4F5;
+  --text-on-accent: #FFFFFF;
+  --focus: 0 0 0 3px rgba(24,24,27,.18);
+}
+:root[data-accent="teal"] {
+  --bg: #F8FAFC;
+  --accent: #0D9488; --accent-hover: #0F766E; --accent-solid: #0D9488; --accent-solid-hover: #0F766E; --accent-soft: #F0FDFA;
+  --text-on-accent: #FFFFFF;
+  --focus: 0 0 0 3px rgba(13,148,136,.24);
+}
+:root[data-accent="indigo"] {
+  --bg: #F8FAFC;
+  --accent: #4F46E5; --accent-hover: #4338CA; --accent-solid: #4F46E5; --accent-solid-hover: #4338CA; --accent-soft: #EEF2FF;
+  --text-on-accent: #FFFFFF;
+  --focus: 0 0 0 3px rgba(79,70,229,.24);
+}
 [data-theme="dark"] {
   --bg: #0A0A0B; --surface: #111113; --surface-2: #18181B; --surface-3: #202024;
   --border: #2A2A30; --border-strong: #3A3A42;
-  --text: #F4F4F5; --text-2: #A1A1AA; --text-3: #8B8B94;
+  --text: #F4F4F5; --text-2: #A1A1AA; --text-3: #8B8B94; --text-on-accent: #FFFFFF; --text-on-status: #FFFFFF;
   --accent: #6E9BFF; --accent-hover: #8FB1FF; --accent-solid: #3370FF; --accent-solid-hover: #4A82FF; --accent-soft: #16203A;
   --ok: #4ADE80; --ok-soft: #10261A;
   --warn: #FBBF24; --warn-soft: #2A2110;
   --danger: #F87171; --danger-hover: #FCA5A5; --danger-solid: #D93A3A; --danger-soft: #2C1414;
   --neutral-soft: #1C1C20;
+  --swatch-zinc: #E4E4E7;
   --focus: 0 0 0 3px rgba(91,140,255,.35);
   --shadow-overlay: 0 12px 32px rgba(0,0,0,.55);
   --shadow-sm: none; --shadow-md: none;
   --scrim: rgba(0,0,0,.55);
+}
+[data-theme="dark"][data-accent="zinc"] {
+  --accent: #F4F4F5; --accent-hover: #FFFFFF; --accent-solid: #F4F4F5; --accent-solid-hover: #E4E4E7; --accent-soft: #27272A;
+  --text-on-accent: #0A0A0B;
+  --focus: 0 0 0 3px rgba(244,244,245,.28);
+}
+[data-theme="dark"][data-accent="teal"] {
+  --accent: #2DD4BF; --accent-hover: #5EEAD4; --accent-solid: #0D9488; --accent-solid-hover: #14B8A6; --accent-soft: #112A28;
+  --text-on-accent: #FFFFFF;
+  --focus: 0 0 0 3px rgba(45,212,191,.30);
+}
+[data-theme="dark"][data-accent="indigo"] {
+  --accent: #818CF8; --accent-hover: #A5B4FC; --accent-solid: #4F46E5; --accent-solid-hover: #6366F1; --accent-soft: #1B1A3A;
+  --text-on-accent: #FFFFFF;
+  --focus: 0 0 0 3px rgba(129,140,248,.32);
 }
 @media (prefers-reduced-motion: reduce) { :root { --t-fast: 0ms; --t-base: 0ms; } }

@@ -47,7 +47,7 @@ export function accessSecurityInfo(
     return { tone: 'neutral', text: zh.overview.accessTunnelHosted };
   }
   if (hub.accessMode === 'ip') {
-    return { tone: 'neutral', text: zh.overview.accessIpPlain };
+    return { tone: 'warn', text: zh.overview.accessIpPlain };
   }
   if (accessCert?.daysLeft !== null && accessCert?.daysLeft !== undefined) {
     if (accessCert.daysLeft < 0) {
@@ -173,20 +173,23 @@ export function formatCertMetric(input: {
   };
 }
 
-/** R5 统一连接方式单行：接入方式 chip + 等宽主机 + 安全与证书说明。 */
+/** R5 统一连接方式单行：接入方式 chip + 等宽主机 + 安全与证书说明（compact 模式仅在异常/临期/明文时显式标出）。 */
 export function NodeAccessLine({
   hub,
   accessCert,
   trailing,
+  compact = false,
 }: {
   hub: Pick<Node, 'accessMode' | 'endpoint' | 'domain'>;
   accessCert?: NodeAccessCert | null;
   trailing?: ReactNode;
+  compact?: boolean;
 }) {
   const host = endpointHost(hub.endpoint) || hub.domain || '';
   const sec = accessSecurityInfo(hub, accessCert);
+  const showSec = !compact || sec.tone === 'warn' || sec.tone === 'danger';
   return (
-    <div className="ui-access-line">
+    <div className="ui-access-line" title={compact && !showSec ? sec.text : undefined}>
       <div className="ui-access-main">
         <span className="ui-node-card-access-chip">{accessModeShortLabel(hub.accessMode)}</span>
         {host ? (
@@ -195,10 +198,12 @@ export function NodeAccessLine({
           </span>
         ) : null}
       </div>
-      <div className="ui-access-meta">
-        <span className={`ui-access-sec ui-access-sec--${sec.tone}`}>{sec.text}</span>
-        {trailing ? <span className="ui-access-trailing">{trailing}</span> : null}
-      </div>
+      {showSec || trailing ? (
+        <div className="ui-access-meta">
+          {showSec ? <span className={`ui-access-sec ui-access-sec--${sec.tone}`}>{sec.text}</span> : null}
+          {trailing ? <span className="ui-access-trailing">{trailing}</span> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

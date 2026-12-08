@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { hubNotInstalled, hubOutageDays, useHubProbe } from '../data/useHubProbe';
+import { hubNotInstalled, hubOutageDays, useHubProbe, type HubView } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
@@ -16,12 +16,40 @@ import {
   EmptyState,
   Grid,
   PageHeader,
-  Row,
+  SearchInput,
+  Segmented,
   Skeleton,
   Stack,
   InlineError,
 } from '../ui';
 import { isExpiringSoon, isNodeExpiringSoon, nodeExpiryTone } from '../registry/thresholds';
+
+type HubFilterMode = 'all' | 'attention' | 'online' | 'offline';
+
+function hubNeedsAttention(hub: HubView, expiryWarn: boolean): boolean {
+  if (hubNotInstalled(hub)) return false;
+  if (hub.probed && hub.status === 'offline') return true;
+  if (expiryWarn) return true;
+  if (hub.probed && hub.status === 'online' && hub.projection) {
+    const p = hub.projection;
+    return (
+      p.apps.issues.length > 0 ||
+      p.peers.offline.length > 0 ||
+      p.certs.expiring.length > 0 ||
+      p.accessCert?.tlsState === 'failed' ||
+      isExpiringSoon(p.accessCert?.daysLeft)
+    );
+  }
+  return false;
+}
+
+function hubSortRank(hub: HubView, expiryWarn: boolean): number {
+  const notInstalled = hubNotInstalled(hub);
+  if (!notInstalled && hub.probed && hub.status === 'offline') return 0;
+  if (hubNeedsAttention(hub, expiryWarn)) return 1;
+  if (notInstalled || !hub.probed || hub.status !== 'online') return 2;
+  return 3;
+}
 
 interface KpiItem {
   key: string;
@@ -34,6 +62,8 @@ interface KpiItem {
 export function OverviewPage() {
   const routerNavigate = useNavigate();
   const goTo = (to: string) => void routerNavigate({ href: to });
+  const [filterMode, setFilterMode] = useState<HubFilterMode>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   // 首页并发发起 GET /nodes + GET /certs/expiring，随后按节点并发 POST /nodes/:id/probe（快的先显示）。
   const {
@@ -316,13 +346,63 @@ export function OverviewPage() {
             probedAt ? fmt(zh.overview.summaryRecentProbe, { time: formatRelativeTime(probedAt) }) : null,
           ].filter(Boolean);
 
+  const nodeEntries = hubs.map((hub, index) => {
+    const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
+    const expiryWarn = isNodeExpiringSoon(expiryDaysLeft);
+    const notInstalled = hubNotInstalled(hub);
+    const isOffline = !notInstalled && hub.probed && hub.status === 'offline';
+    const isOnline = !notInstalled && hub.probed && hub.status === 'online';
+    const attention = hubNeedsAttention(hub, expiryWarn);
+    const rank = hubSortRank(hub, expiryWarn);
+    return { hub, index, expiryDaysLeft, expiryWarn, notInstalled, isOffline, isOnline, attention, rank };
+  });
+
+  const attentionCount = nodeEntries.filter((e) => e.attention).length;
+  const sortedEntries = [...nodeEntries].sort((a, b) => a.rank - b.rank || a.index - b.index);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredEntries = sortedEntries.filter((entry) => {
+    if (filterMode === 'attention' && !entry.attention) return false;
+    if (filterMode === 'online' && !entry.isOnline) return false;
+    if (filterMode === 'offline' && !entry.isOffline) return false;
+    if (!normalizedQuery) return true;
+    const h = entry.hub;
+    const haystack = [h.name, h.provider, h.location, h.domain, h.endpoint]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  });
+
+  const filterOptions = [
+    { value: 'all', label: `${zh.overview.filterAll} (${hubs.length})` },
+    { value: 'attention', label: `${zh.overview.filterAttention} (${attentionCount})` },
+    { value: 'online', label: `${zh.overview.filterOnline} (${counts.online})` },
+    { value: 'offline', label: `${zh.overview.filterOffline} (${counts.offline})` },
+  ];
+
   return (
     <Stack gap={5}>
-      <PageHeader title={zh.overview.title} summary={summaryParts.join(' · ')}>
-        <p className="ui-panel-version">
-          {fmt(zh.overview.panelVersion, { label: PANEL_VERSION_LABEL })}
-        </p>
-      </PageHeader>
+      <PageHeader
+        title={zh.overview.title}
+        summary={summaryParts.join(' · ')}
+        meta={
+          <span className="ui-panel-version">
+            {fmt(zh.overview.panelVersion, { label: PANEL_VERSION_LABEL })}
+          </span>
+        }
+        actions={
+          hubs.length > 0 ? (
+            <Button
+              variant="default"
+              size="md"
+              icon="refresh"
+              label={zh.overview.refreshStatus}
+              loading={refreshing}
+              onClick={() => void runProbe()}
+            />
+          ) : undefined
+        }
+      />
 
       {hubsQuery.isError ? (
         // S-02：出错只显示 InlineError + [重试]；没有旧数据时它就占据节点区位置，不再接「还没有节点」空态。
@@ -350,15 +430,24 @@ export function OverviewPage() {
       ) : null}
 
       {kpis.length > 0 ? (
-        <div className="ui-overview-strip" role="region" aria-label={zh.overview.title}>
+        <div
+          className="ui-kpi-strip ui-overview-strip"
+          data-cols={4}
+          role="region"
+          aria-label={zh.overview.title}
+        >
           {kpis.map((kpi) => (
             <div
               key={kpi.key}
-              className={`ui-overview-stat${kpi.tone === 'warn' ? ' is-warn' : kpi.tone === 'danger' ? ' is-danger' : ''}`}
-              title={kpi.hint || undefined}
+              className={`ui-stat${
+                kpi.tone === 'danger' ? ' ui-stat--danger' : kpi.tone === 'warn' ? ' ui-stat--warn' : ''
+              }`}
             >
-              <span className="ui-overview-stat-label">{kpi.label}</span>
-              <span className="ui-overview-stat-value num">{kpi.value}</span>
+              <div className="ui-stat-head">
+                <span className="ui-stat-label">{kpi.label}</span>
+              </div>
+              <div className="ui-stat-value num">{kpi.value}</div>
+              {kpi.hint ? <div className="ui-stat-hint">{kpi.hint}</div> : null}
             </div>
           ))}
         </div>
@@ -367,9 +456,10 @@ export function OverviewPage() {
       <TodoChips items={todos} onOpen={goTo} />
 
       {hubsQuery.isLoading ? (
-        <Grid cols={2} gap={4}>
-          <Skeleton height={152} />
-          <Skeleton height={152} />
+        <Grid cols={3} gap={3}>
+          <Skeleton height={108} />
+          <Skeleton height={108} />
+          <Skeleton height={108} />
         </Grid>
       ) : hubsQuery.isError && !hubsQuery.data ? null : hubs.length === 0 ? (
         <Card>
@@ -389,15 +479,21 @@ export function OverviewPage() {
         </Card>
       ) : (
         <Stack gap={3}>
-          <div className="ui-section-header">
-            <h2 className="ui-section-title">{zh.overview.sectionNodesTitle}</h2>
-            <Row gap={2}>
-              <Button
-                variant="ghost"
-                size="sm"
-                label={zh.overview.refreshStatus}
-                loading={refreshing}
-                onClick={() => void runProbe()}
+          <div className="ui-overview-toolbar">
+            <div className="ui-overview-toolbar-left">
+              <h2 className="ui-section-title">{zh.overview.sectionNodesTitle}</h2>
+              <Segmented
+                value={filterMode}
+                ariaLabel={zh.overview.sectionNodesTitle}
+                options={filterOptions}
+                onChange={(value) => setFilterMode(value as HubFilterMode)}
+              />
+            </div>
+            <div className="ui-overview-toolbar-right">
+              <SearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder={zh.overview.searchPlaceholder}
               />
               <Button
                 variant="ghost"
@@ -405,14 +501,24 @@ export function OverviewPage() {
                 label={zh.overview.manageNodes}
                 onClick={() => goTo(paths.hubs)}
               />
-            </Row>
+            </div>
           </div>
-          <div className="ui-hub-grid">
-            {hubs.map((hub) => {
-              const expiryDaysLeft =
-                hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
-              const expiryWarn = isNodeExpiringSoon(expiryDaysLeft);
-              return (
+          {filteredEntries.length === 0 ? (
+            <div className="ui-overview-empty">
+              <span>{zh.overview.filterEmpty}</span>
+              <Button
+                variant="default"
+                size="sm"
+                label={zh.common.clearFilter}
+                onClick={() => {
+                  setFilterMode('all');
+                  setSearchQuery('');
+                }}
+              />
+            </div>
+          ) : (
+            <div className="ui-hub-grid">
+              {filteredEntries.map(({ hub, expiryDaysLeft, expiryWarn, notInstalled }) => (
                 <HubCard
                   key={hub.id}
                   hub={hub}
@@ -425,15 +531,15 @@ export function OverviewPage() {
                   }
                   onOpen={() =>
                     goTo(
-                      hubNotInstalled(hub)
+                      notInstalled
                         ? `${paths.hubSection(hub.id, 'settings')}?action=install`
                         : paths.hub(hub.id),
                     )
                   }
                 />
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )}
         </Stack>
       )}
     </Stack>

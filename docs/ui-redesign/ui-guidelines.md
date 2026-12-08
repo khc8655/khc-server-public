@@ -116,7 +116,7 @@
 | 绿 ok | 在线 / 已生效 / 正常 | Badge(ok)、StatusDot |
 | 琥珀 warn | 待生效 / 临期（证书 ≤30 天）/ 需关注 | Badge(warn)、Banner |
 | 红 danger | 失败 / 离线 / 危险操作 | Badge(danger)、Banner、Button(danger) |
-| 蓝 accent / info | 主操作按钮（`--accent-solid` 亮科技蓝）、焦点环、信息横幅与圆点（不用于徽标底色） | Button(primary)、Banner(info)、StatusDot(info)、focus |
+| 主色 accent / info | 主操作按钮（`--accent-solid`，支持 `data-accent` 四套主题：科技蓝默认 / 经典灰 / 极光青 / 靛蓝）、焦点环、信息横幅与圆点（不用于状态徽标底色） | Button(primary)、Banner(info)、StatusDot(info)、focus |
 | 灰 | 未安装 / 未配置 / 未读取 / 停用 / 分类标注 / 次要文字 | 默认 Badge、text-3 |
 
 正常状态不大面积铺绿色；颜色只给异常和分类。**「未安装」「未配置」一律用灰，不用琥珀或红色，也不生成告警 Banner**；只有 Caddy（必装）缺失才算异常。**「未安装」（Agent 明确 `installed === false`）与「未读取」（拿不到 `/state`）是两个词，不得合并**：前者是事实，后者是未知。
@@ -208,7 +208,7 @@
   - 旧规范副本（含 v2.2 的 tokens.css）已归档，仅作历史参考，**不得作为取值来源**；
   - 若令牌语义变化影响交互范式（如颜色语义表 §8.1），同 PR 更新本文件对应小节。
 - 页面标题 `--fs-xl`(20) / 卡片标题 `--fs-md`(14) / 正文 `--fs-sm`(13) 或 `--fs-md`(14) / 辅助 `--fs-xs`(12)；间距、宽度与内距见 §8.9，字号层级见 §8.10。所有取值引用令牌，不在页面或业务组件写死 px。
-- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（等宽数字/代码/密钥）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、`--r-xs`（4px 小圆角）、`--h-control-sm`（28px 小控件高）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
+- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（等宽数字/代码/密钥）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、同心圆角阶梯 `--r-lg`(10px)/`--r-md`(6px)/`--r-sm`(4px)/`--r-xs`(3px)、`--h-control-sm`（28px 小控件高）、`--text-on-accent`/`--text-on-status`（反色文字）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
 - **保留的组件内部尺寸（有意保留，不是待办）**：`apps/web/src/ui/ui.css` 仍有 59 条尺寸类字面量（列宽、容器宽、min/max 约束、单组件几何、`.ui-kbd` 18px 固定行高）。它们无跨组件复用语义，或收敛必须改变布局；逐条原因见 `docs/verification/2026-11-05/ui-css-token-audit.md` §9.3。新增代码不得再写死。
 
 ### 8.9 布局与栅格
@@ -222,7 +222,7 @@
 | 内容区 | 最大宽度 1200px，水平居中；内距 24px，≤1023 为 16px，≤639 为 12px | `--content-max`、`--s6`/`--s4`/`--s3` |
 | 页头 | 标题 + 副标题；与下方区块间距 24px；副标题距标题 2px | `--s6` |
 | 区块间距 | 卡片/区块纵向默认 16px；紧凑列表用 8px | `Stack gap=4/2`（`--s4`/`--s2`） |
-| 卡片 | 圆角 12px、边框 1px；头部内距 12/16，正文内距 16；表格可用 flush 正文（0 内距） | `--r-lg`、`--s3`/`--s4` |
+| 卡片家族 | 全站收敛为三类：`Card`（44px 头 + 16px 内距 + 10px 圆角）、`KpiStrip`/`StatusBar`、三行紧凑 `HubCard` | `--r-lg`、`--s3`/`--s4` |
 | 指标行 | 桌面 4 列，≤1023 变 2 列，≤639 保持 2×2；间距 16px（移动 12px） | `Grid cols=4` |
 | 主辅两栏 | 桌面 2fr / 1fr，≤1023 堆叠为单列 | `Split` |
 | 对象表 | 表头 36px、行高 44px、单元格横向内距 16px（≤639 为 12px） | `--h-row`、`--s4`/`--s3` |

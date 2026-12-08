@@ -344,6 +344,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
       onOpenPalette={() => setPaletteOpen(true)}
       theme={theme.mode}
       onThemeChange={theme.setMode}
+      accent={theme.accent}
+      onAccentChange={theme.setAccent}
       userName={me.data?.user.name}
       onLogout={() => void handleLogout()}
       onLogoutAll={() => void handleLogoutAll()}

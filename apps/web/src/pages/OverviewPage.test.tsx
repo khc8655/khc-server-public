@@ -239,7 +239,8 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     const { container } = await renderOverview();
-    expect(await screen.findByText('HTTPS · 证书有效')).toBeTruthy();
+    expect(await screen.findByText('在线节点')).toBeTruthy();
+    expect(screen.getByText('clean.example.dev')).toBeTruthy();
     expect(screen.queryByText('应用在线')).toBeNull();
     expect(screen.queryByText('Peer 在线')).toBeNull();
     expect(screen.queryByText('需要处理')).toBeNull();
@@ -844,7 +845,8 @@ describe('OverviewPage（首页概览 · U2）', () => {
 
     const { container } = await renderOverview();
     expect(await screen.findByText('离线')).toBeTruthy();
-    expect(screen.getByText('探测中…')).toBeTruthy();
+    expect(screen.getAllByText('探测中…').length).toBeGreaterThan(0);
+    expect(container.querySelector('.ui-hub-grid')?.textContent).toContain('探测中…');
     const stripWhileProbing = container.querySelector('.ui-overview-strip')?.textContent ?? '';
     expect(stripWhileProbing).toContain('节点');
     expect(stripWhileProbing).not.toContain('2 个离线');
@@ -864,5 +866,212 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
     expect(await screen.findByText('在线')).toBeTruthy();
     expect(container.querySelector('.ui-overview-strip')?.textContent).toContain('在线节点');
+  });
+
+  it('节点异常置顶、分段筛选与搜索、待办超过 4 条折叠及顶栏切换 4 套配色', async () => {
+    window.localStorage.clear();
+    delete document.documentElement.dataset.accent;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
+        if (url === '/api/v1/certs/expiring') {
+          return json({
+            checkedAt: NOW,
+            expiringCerts: [
+              { id: 'c1', name: 'cert-1', daysLeft: 5, nodeId: 'n-ok' },
+              { id: 'c2', name: 'cert-2', daysLeft: 6, nodeId: 'n-ok' },
+              { id: 'c3', name: 'cert-3', daysLeft: 7, nodeId: 'n-ok' },
+            ],
+          });
+        }
+        if (url === '/api/v1/nodes') {
+          return json({
+            nodes: [
+              {
+                id: 'n-ok',
+                name: 'tokyo-healthy',
+                endpoint: 'https://tokyo.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'tokyo.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                provider: 'AWS',
+                location: '东京',
+                status: 'online',
+                lastSeenAt: NOW - 5,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              {
+                id: 'n-warn',
+                name: 'sg-warn',
+                endpoint: 'https://sg.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'sg.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                provider: '腾讯云',
+                location: '新加坡',
+                status: 'online',
+                lastSeenAt: NOW - 8,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              {
+                id: 'n-down',
+                name: 'hk-down',
+                endpoint: 'http://203.0.113.10:8443',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: null,
+                accessMode: 'ip',
+                tunnelId: null,
+                allowInsecure: true,
+                preferredRoute: 'direct',
+                provider: 'BGP',
+                location: '香港',
+                status: 'offline',
+                lastSeenAt: NOW - 86400,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+            ],
+          });
+        }
+        if (url === '/api/v1/nodes/n-ok/probe') {
+          return json({
+            probedAt: NOW,
+            node: {
+              id: 'n-ok',
+              reachable: true,
+              route: 'direct',
+              via: 'fetch',
+              error: null,
+              lastSeenAt: NOW,
+              projection: {
+                apps: { online: 2, total: 2, issues: [], staticCount: 0, redirectCount: 0 },
+                peers: { online: null, total: 0, enabled: false, offline: [], interfaceName: null, listenPort: null },
+                forwards: { total: 0, tcpCount: 0, udpCount: 0 },
+                certs: { count: 0, soonestDaysLeft: null, expiring: [] },
+                accessCert: { daysLeft: 60, tlsState: 'verified' },
+              },
+            },
+          });
+        }
+        if (url === '/api/v1/nodes/n-warn/probe') {
+          return json({
+            probedAt: NOW,
+            node: {
+              id: 'n-warn',
+              reachable: true,
+              route: 'direct',
+              via: 'fetch',
+              error: null,
+              lastSeenAt: NOW,
+              projection: {
+                apps: {
+                  online: 1,
+                  total: 2,
+                  issues: [{ name: 'api', domain: 'api.sg.example.dev', state: 'down', status: 502 }],
+                  staticCount: 0,
+                  redirectCount: 0,
+                },
+                peers: {
+                  online: 0,
+                  total: 1,
+                  enabled: true,
+                  offline: ['home-nas'],
+                  interfaceName: 'khc0',
+                  listenPort: 51820,
+                },
+                forwards: { total: 0, tcpCount: 0, udpCount: 0 },
+                certs: { count: 0, soonestDaysLeft: null, expiring: [] },
+                accessCert: { daysLeft: 50, tlsState: 'verified' },
+              },
+            },
+          });
+        }
+        if (url === '/api/v1/nodes/n-down/probe') {
+          return json({
+            probedAt: NOW,
+            node: {
+              id: 'n-down',
+              reachable: false,
+              route: null,
+              via: null,
+              error: 'timeout',
+              lastSeenAt: NOW - 86400,
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+
+    const { container } = await renderOverview();
+    await waitFor(() => {
+      const names = Array.from(container.querySelectorAll('.ui-node-card-name')).map((el) => el.textContent);
+      // 异常优先：离线 (hk-down) → 告警 (sg-warn) → 健康 (tokyo-healthy)
+      expect(names).toEqual(['hk-down', 'sg-warn', 'tokyo-healthy']);
+    });
+
+    // 待办超过 4 条时默认折叠 4 条，可点击展开/收起
+    const triage = container.querySelector('.ui-triage-strip');
+    expect(triage?.className).toContain('ui-triage-strip--danger');
+    expect(container.querySelectorAll('.ui-triage-chip').length).toBe(4);
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 项' }));
+    expect(container.querySelectorAll('.ui-triage-chip').length).toBe(6);
+    fireEvent.click(screen.getByRole('button', { name: '收起' }));
+    expect(container.querySelectorAll('.ui-triage-chip').length).toBe(4);
+
+    // 状态分段筛选：需关注 / 离线 / 在线 / 全部
+    fireEvent.click(screen.getByRole('button', { name: '需关注 (2)' }));
+    expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
+      'hk-down',
+      'sg-warn',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: '离线 (1)' }));
+    expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
+      'hk-down',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: '在线 (2)' }));
+    expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
+      'sg-warn',
+      'tokyo-healthy',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: '全部 (3)' }));
+
+    // 搜索框过滤与空态清除筛选
+    const searchInput = screen.getByPlaceholderText('搜索节点、地区、域名或 IP…');
+    fireEvent.change(searchInput, { target: { value: '东京' } });
+    expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
+      'tokyo-healthy',
+    ]);
+    fireEvent.change(searchInput, { target: { value: 'not-exist' } });
+    expect(screen.getByText('没有匹配的节点')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(container.querySelectorAll('.ui-node-card').length).toBe(3);
+
+    // 顶栏主题配色菜单切换
+    const themeBtn = screen.getByRole('button', { name: '主题' });
+    fireEvent.click(themeBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: '经典灰' }));
+    expect(document.documentElement.dataset.accent).toBe('zinc');
+
+    fireEvent.click(themeBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: '极光青' }));
+    expect(document.documentElement.dataset.accent).toBe('teal');
+
+    fireEvent.click(themeBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: '靛蓝' }));
+    expect(document.documentElement.dataset.accent).toBe('indigo');
   });
 });

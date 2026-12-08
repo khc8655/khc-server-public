@@ -47,6 +47,7 @@ import {
   Toggle,
   Topbar,
   Truncate,
+  type AccentPreset,
   type ColumnDef,
   type LogLine,
   type SidebarHub,
@@ -57,6 +58,9 @@ import {
 import { action } from '../../registry/actions';
 import { zh } from '../../i18n/zh';
 import { useTheme } from '../../app/theme';
+import { HubCard } from '../../patterns/HubCard';
+import { NodeExpiryChip } from '../../patterns/NodePresentation';
+import type { HubView } from '../../data/useHubProbe';
 
 interface SampleRow {
   id: string;
@@ -142,6 +146,64 @@ const SAMPLE_HUBS: SidebarHub[] = [
   { id: 'hk-1', name: 'hk-1', status: 'unknown' },
 ];
 
+const SAMPLE_HUB_VIEWS: HubView[] = [
+  {
+    id: 'tyo-1',
+    name: 'tokyo-edge-01',
+    endpoint: 'https://tyo-1.example.dev',
+    tunnelEndpoint: null,
+    liveEndpoint: null,
+    domain: 'tyo-1.example.dev',
+    accessMode: 'domain',
+    tunnelId: null,
+    allowInsecure: false,
+    preferredRoute: 'direct',
+    provider: 'AWS',
+    location: '东京',
+    status: 'online',
+    lastSeenAt: Math.floor(Date.now() / 1000) - 10,
+    createdAt: 1,
+    updatedAt: 2,
+    probed: true,
+    projection: {
+      apps: { online: 3, total: 3, issues: [], staticCount: 0, redirectCount: 0 },
+      peers: { online: 2, total: 2, enabled: true, offline: [], interfaceName: 'khc0', listenPort: 51820 },
+      forwards: { total: 1, tcpCount: 1, udpCount: 0 },
+      certs: { count: 1, soonestDaysLeft: 63, expiring: [] },
+      accessCert: { daysLeft: 63, tlsState: 'verified' },
+    },
+  },
+  {
+    id: 'hk-1',
+    name: '0168-hk',
+    endpoint: 'http://203.0.113.8:8443',
+    tunnelEndpoint: null,
+    liveEndpoint: null,
+    domain: null,
+    accessMode: 'ip',
+    tunnelId: null,
+    allowInsecure: true,
+    preferredRoute: 'direct',
+    provider: 'BGP',
+    location: '香港',
+    expiresAt: '2026-12-19',
+    status: 'online',
+    lastSeenAt: Math.floor(Date.now() / 1000) - 18,
+    createdAt: 1,
+    updatedAt: 2,
+    probed: true,
+    projection: {
+      apps: { online: 2, total: 2, issues: [], staticCount: 0, redirectCount: 0 },
+      peers: { online: 1, total: 1, enabled: true, offline: [], interfaceName: 'khc0', listenPort: 51820 },
+      forwards: { total: 1, tcpCount: 1, udpCount: 0 },
+      certs: { count: 0, soonestDaysLeft: null, expiring: [] },
+      accessCert: { daysLeft: null, tlsState: 'none' },
+      expiresAt: '2026-12-19',
+      expiresDaysLeft: 11,
+    },
+  },
+];
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="gallery-section">
@@ -211,17 +273,30 @@ export default function GalleryPage() {
           <h1 className="gallery-title">{zh.gallery.title}</h1>
           <p className="gallery-sub">{zh.gallery.subtitle}</p>
         </div>
-        <Segmented
-          value={theme.mode}
-          ariaLabel={zh.gallery.theme}
-          options={[
-            { value: 'light', label: zh.common.themeLight },
-            { value: 'dark', label: zh.common.themeDark },
-            { value: 'system', label: zh.common.themeSystem },
-          ]}
-          onChange={(value) => theme.setMode(value as 'light' | 'dark' | 'system')}
-        />
-        <Link to="/" label={zh.errors.backHome} />
+        <div className="gallery-controls">
+          <Segmented
+            value={theme.accent}
+            ariaLabel={zh.common.themeAccentGroup}
+            options={[
+              { value: 'blue', label: zh.common.accentBlue },
+              { value: 'zinc', label: zh.common.accentZinc },
+              { value: 'teal', label: zh.common.accentTeal },
+              { value: 'indigo', label: zh.common.accentIndigo },
+            ]}
+            onChange={(value) => theme.setAccent(value as AccentPreset)}
+          />
+          <Segmented
+            value={theme.mode}
+            ariaLabel={zh.gallery.theme}
+            options={[
+              { value: 'light', label: zh.common.themeLight },
+              { value: 'dark', label: zh.common.themeDark },
+              { value: 'system', label: zh.common.themeSystem },
+            ]}
+            onChange={(value) => theme.setMode(value as 'light' | 'dark' | 'system')}
+          />
+          <Link to="/" label={zh.errors.backHome} />
+        </div>
       </div>
 
       <Section title={zh.gallery.sections.type}>
@@ -351,9 +426,10 @@ export default function GalleryPage() {
               <Stat label={zh.overview.statApps} value="12" unit="个" icon="box" hint="2 个待下发" />
             </Grid>
           </Frame>
-          <Frame label="Card / KeyValue">
+          <Frame label="Card / KeyValue / HelpTip">
             <Card
               title={zh.hub.infoTitle}
+              help="节点接入地址、首选路由与最近心跳均汇总于此。"
               action={<Link to="/" label={zh.overview.viewAll} />}
             >
               <KeyValue
@@ -365,6 +441,28 @@ export default function GalleryPage() {
               />
             </Card>
           </Frame>
+          <div className="gallery-frame gallery-wide">
+            <p className="gallery-label">三行紧凑 HubCard</p>
+            <div className="ui-hub-grid">
+              {SAMPLE_HUB_VIEWS.map((item) => (
+                <HubCard
+                  key={item.id}
+                  hub={item}
+                  phase="done"
+                  hasWarn={(item.projection?.expiresDaysLeft ?? 99) <= 30}
+                  expirySlot={
+                    item.expiresAt ? (
+                      <NodeExpiryChip
+                        expiresAt={item.expiresAt}
+                        daysLeft={item.projection?.expiresDaysLeft}
+                      />
+                    ) : undefined
+                  }
+                  onOpen={() => undefined}
+                />
+              ))}
+            </div>
+          </div>
           <Frame label="PageHeader">
             <PageHeader
               title="tyo-1"
@@ -653,6 +751,8 @@ export default function GalleryPage() {
                 onOpenPalette={() => setPaletteOpen(true)}
                 theme={theme.mode}
                 onThemeChange={theme.setMode}
+                accent={theme.accent}
+                onAccentChange={theme.setAccent}
                 userName="admin"
                 onLogout={() => undefined}
                 onOpenMenu={() => undefined}
@@ -697,6 +797,8 @@ export default function GalleryPage() {
                 onOpenPalette={() => setPaletteOpen(true)}
                 theme={theme.mode}
                 onThemeChange={theme.setMode}
+                accent={theme.accent}
+                onAccentChange={theme.setAccent}
                 userName="admin"
                 onLogout={() => undefined}
                 onOpenMenu={() => undefined}
