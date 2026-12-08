@@ -434,7 +434,8 @@ export default function WireGuardPage() {
   const [reinstallConfirm, setReinstallConfirm] = useState(false);
   const [toggleServiceConfirm, setToggleServiceConfirm] = useState<'disable' | 'enable' | null>(null);
   const [uninstallConfirm, setUninstallConfirm] = useState(false);
-  const [uninstallPurge, setUninstallPurge] = useState(false);
+  const [uninstallPurge, setUninstallPurge] = useState(true);
+  const [uninstallPurgePackages, setUninstallPurgePackages] = useState(true);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleTask, setLifecycleTask] = useState<LifecycleTaskState | null>(null);
   const handledTaskIdsRef = useRef<Set<string>>(new Set());
@@ -510,11 +511,12 @@ export default function WireGuardPage() {
 
   const submitUninstall = async () => {
     const purge = uninstallPurge;
+    const purgePackages = canPkgInstall && uninstallPurgePackages;
     setUninstallConfirm(false);
     setActionError(null);
     setLifecycleBusy(true);
     try {
-      const envelope = await runWireGuardAction(hubId, 'uninstall', { purge });
+      const envelope = await runWireGuardAction(hubId, 'uninstall', { purge, purgePackages });
       if (!envelope.ok) {
         throw new Error(envelopeErrorText(envelope) ?? envelope.error?.message ?? zh.wireguard.uninstallFailed);
       }
@@ -523,10 +525,17 @@ export default function WireGuardPage() {
         setLifecycleTask({ kind: 'uninstall', purge, response: task });
         toast.show({ message: zh.wireguard.uninstallSubmitted });
       } else {
-        if (purge) await deleteWireGuardConfig(hubId);
+        if (purge) {
+          try {
+            await deleteWireGuardConfig(hubId);
+          } catch {
+            // 配置原本不存在时忽略
+          }
+        }
         await Promise.all([
           invalidateConfig(),
           invalidateState(),
+          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
           queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
         ]);
         toast.show({
@@ -627,12 +636,17 @@ export default function WireGuardPage() {
           return;
         }
         if (activeTaskPurge) {
-          await deleteWireGuardConfig(hubId);
+          try {
+            await deleteWireGuardConfig(hubId);
+          } catch {
+            // 配置原本不存在时忽略
+          }
         }
         setLifecycleTask(null);
         await Promise.all([
           invalidateConfig(),
           invalidateState(),
+          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
           queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
         ]);
         toast.show({
@@ -1406,7 +1420,8 @@ export default function WireGuardPage() {
       return;
     }
     if (ref.id === 'wg.uninstall') {
-      setUninstallPurge(false);
+      setUninstallPurge(true);
+      setUninstallPurgePackages(canPkgInstall);
       setUninstallConfirm(true);
       return;
     }
@@ -1970,11 +1985,20 @@ export default function WireGuardPage() {
           onCancel={() => setUninstallConfirm(false)}
           onConfirm={submitUninstall}
         >
-          <Checkbox
-            checked={uninstallPurge}
-            onChange={setUninstallPurge}
-            label={zh.wireguard.uninstallPurgeLabel}
-          />
+          <Stack gap={2}>
+            <Checkbox
+              checked={uninstallPurge}
+              onChange={setUninstallPurge}
+              label={zh.wireguard.uninstallPurgeLabel}
+            />
+            {canPkgInstall ? (
+              <Checkbox
+                checked={uninstallPurgePackages}
+                onChange={setUninstallPurgePackages}
+                label={zh.wireguard.uninstallPurgePackagesLabel}
+              />
+            ) : null}
+          </Stack>
         </ConfirmAction>
       ) : null}
 

@@ -561,17 +561,19 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(requests.some((item) => item.url.includes('/bind'))).toBe(false);
   });
 
-  it('内置组件：WireGuard 已存在接口配置时支持 L3 二次确认清理配置', async () => {
+  it('内置组件：WireGuard 已存在接口配置时支持 L3 二次确认卸载并自动删面板配置', async () => {
     wgStatusMock = { installed: true, running: false, interface: 'khc0' };
     await renderRoute('/hubs/tyo-1/settings?tab=components');
     expect(await screen.findByText('内置组件')).toBeTruthy();
     const builtinTable = (await screen.findAllByRole('table'))[0]!;
-    await userEvent.click(within(builtinTable).getByRole('button', { name: '清理配置' }));
+    const wgRow = within(builtinTable).getByText('WireGuard').closest('tr');
+    if (!wgRow) throw new Error('missing WireGuard row');
+    await userEvent.click(within(wgRow).getByRole('button', { name: '卸载' }));
 
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('清理 WireGuard 配置与密钥？')).toBeTruthy();
+    expect(within(dialog).getByText('卸载 WireGuard？')).toBeTruthy();
     const confirmBtn = within(dialog).getByRole('button', {
-      name: '清理 WireGuard 配置',
+      name: '确认卸载 WireGuard',
     }) as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(true);
 
@@ -586,8 +588,16 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
           item.url === '/api/v1/nodes/tyo-1/apps/wireguard/uninstall' && item.init?.method === 'POST',
       );
       expect(req).toBeTruthy();
-      expect(JSON.parse(String(req?.init?.body))).toEqual({ params: { purge: true } });
+      expect(JSON.parse(String(req?.init?.body))).toEqual({
+        params: { purge: true, purgePackages: true },
+      });
+      expect(
+        requests.some(
+          (item) => item.url === '/api/v1/nodes/tyo-1/apps/wireguard' && item.init?.method === 'DELETE',
+        ),
+      ).toBe(true);
     });
+    expect(await screen.findByText('WireGuard 已卸载')).toBeTruthy();
   });
 
   it('AccessCard：单域名证书名称与域名相同时去重，ComponentsCard 在 overview 加载中显示 Table 骨架态', async () => {

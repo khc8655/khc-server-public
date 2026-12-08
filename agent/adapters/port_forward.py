@@ -25,7 +25,7 @@ from typing import Any, Mapping, Optional
 
 from khc import Adapter, Ctx, Unit
 from khc.adapters import validate_config
-from khc.pkg import ensure_packages
+from khc.pkg import ensure_packages, remove_packages
 from khc.util import (
     CommandFailed,
     LOG,
@@ -36,7 +36,7 @@ from khc.util import (
 )
 
 APP_NAME = "port-forward"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 UNIT_PREFIX = "khc-forward-"
 UNIT_SUFFIX = ".service"
 DEFAULT_PROTOCOL = "tcp"
@@ -800,7 +800,7 @@ class PortForward(Adapter):
             "cards": [{"title": "端口转发", "value": f"socat {label}", "copy": False, "qr": False}],
         }
 
-    def uninstall(self, ctx: Ctx, purge: bool = False) -> dict[str, Any]:
+    def uninstall(self, ctx: Ctx, purge: bool = False, purge_packages: bool = False) -> dict[str, Any]:
         units = set(self.list_managed_units(ctx))
         for forward in self._applied_forwards(ctx):
             units.add(unit_name(forward["name"]))
@@ -813,11 +813,19 @@ class PortForward(Adapter):
                 removed.append(name)
         if removed or units:
             ctx.daemon_reload(check=False)
-        ctx.log(f"port-forward 已卸载（清理 {len(units)} 个转发 unit，purge={bool(purge)}）")
+        removed_packages: list[str] = []
+        if purge_packages and ctx.paths.is_system:
+            pkg_result = remove_packages(ctx, ["socat"])
+            removed_packages = [pkg for pkg, st in pkg_result.items() if st != "absent"]
+        ctx.log(
+            f"port-forward 已卸载（清理 {len(units)} 个转发 unit，purge={bool(purge)}，"
+            f"removedPackages={removed_packages or 'none'}）"
+        )
         return {
             "units": sorted(units),
             "removed": removed,
             "purged": bool(purge),
+            "removedPackages": removed_packages,
             "cards": [],
         }
 

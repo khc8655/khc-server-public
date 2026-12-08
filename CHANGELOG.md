@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.62.1] - 2026-12-08
+### Fixed
+- 修复面板卸载 WireGuard 后状态不更新与残留配置问题：Agent 卸载一律清 `runtime.json`/`rotation.json` 并用 `ip link del` 兜底，支持卸载 `wireguard-tools` 与 `socat` 包（Agent `0.21.4`）。
+- 修复「设置 → 组件」卸载任务不自动轮询、错显安装状态及不清理面板 D1 配置的问题，补齐「端口转发（socat）」组件卸载入口与完成 Toast 反馈。
+- 修复 Worker 转发 `uninstall` 时误带含私钥旧配置导致明文入口节点触发 `insecure_channel_secret` 被拒的问题。
+
 ## [0.62.0] - 2026-12-08
 ### Changed
 - 升级全站主按钮与选中态主色为亮科技蓝（浅色 `#2F6BFF` / 深色 `#3370FF`，统一白字），替代纯黑/纯白高对比样式。

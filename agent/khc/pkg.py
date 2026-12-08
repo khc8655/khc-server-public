@@ -30,6 +30,9 @@ if TYPE_CHECKING:  # pragma: no cover - 只用于类型
 #: 白名单固定，不接受调用方扩展。
 ALLOWED_PACKAGES = ("caddy", "wireguard-tools", "socat", "nftables", "iptables")
 
+#: 允许面板卸载的系统包白名单（不包含 caddy/iptables/nftables，避免误断控制面或防火墙）。
+REMOVABLE_PACKAGES = ("wireguard-tools", "socat")
+
 #: 包 -> 用于确认安装成功的二进制（任一存在即视为装好）。
 PACKAGE_BINARIES: dict[str, tuple[str, ...]] = {
     "caddy": ("caddy",),
@@ -161,9 +164,13 @@ def _install_argv(manager: str, package: str) -> list[str]:
     raise ValidationFailed(f"不支持的包管理器: {manager}", details={"manager": manager})
 
 
-def _remove_argv(manager: str, package: str) -> list[str]:
+def _remove_argv(manager: str, package: str, *, purge: bool = True) -> list[str]:
     if manager == "apt-get":
-        return ["apt-get", "remove", "--purge", "-y", package]
+        return (
+            ["apt-get", "remove", "--purge", "-y", package]
+            if purge
+            else ["apt-get", "remove", "-y", package]
+        )
     if manager == "dnf":
         return ["dnf", "remove", "-y", package]
     if manager == "yum":
@@ -273,10 +280,86 @@ def ensure_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str
     return {package: manager for package in requested}
 
 
+def remove_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """卸载白名单内可移除的系统包（如 wireguard-tools / socat）；返回 {package: status}。
+
+    apt-get 使用 ``remove -y`` 而非 ``--purge``，避免 dpkg 删掉 ``/etc/wireguard`` 等外部目录
+    导致 Agent 沙箱 ``ReadWritePaths`` 挂载点丢失。
+    """
+
+    if not ctx.paths.is_system:
+        raise CommandFailed(
+            "系统包卸载仅支持 root（system profile）",
+            code="pkg_root_required",
+            details={"profile": ctx.paths.profile},
+        )
+    if ctx.paths.root == "/" and os.geteuid() != 0:
+        raise CommandFailed(
+            "系统包卸载需要 root 权限",
+            code="pkg_root_required",
+            details={"uid": os.geteuid()},
+        )
+
+    requested = [str(item) for item in packages]
+    for package in requested:
+        if package not in REMOVABLE_PACKAGES:
+            raise ValidationFailed(
+                f"不允许卸载的系统包: {package}（白名单 {list(REMOVABLE_PACKAGES)}）",
+                details={"package": package, "allowed": list(REMOVABLE_PACKAGES)},
+            )
+
+    if all(not binary_present(ctx, package) for package in requested):
+        ctx.log("系统包未安装，跳过卸载：" + "、".join(requested))
+        return {package: "absent" for package in requested}
+
+    manager = detect_manager(ctx)
+    if manager is None:
+        raise CommandFailed(
+            "未找到受支持的包管理器（apt-get/dnf/yum/apk），请手动卸载："
+            + "、".join(requested),
+            code="pkg_manager_missing",
+            details={"packages": requested},
+        )
+
+    env = APT_ENV if manager == "apt-get" else None
+    results: dict[str, str] = {}
+    for package in requested:
+        if not binary_present(ctx, package):
+            ctx.log(f"{package} 未安装，跳过卸载")
+            results[package] = "absent"
+            continue
+        ctx.log(f"卸载系统包 {package}（{manager}）")
+        result = _run_systemd(
+            ctx,
+            _remove_argv(manager, package, purge=False),
+            timeout=INSTALL_TIMEOUT,
+            env=env,
+        )
+        _log_output(ctx, f"卸载 {package}", result)
+        if result.rc != 0 or binary_present(ctx, package):
+            raise CommandFailed(
+                f"卸载 {package} 失败（{manager}）",
+                code="pkg_remove_failed",
+                details={
+                    "package": package,
+                    "manager": manager,
+                    "rc": result.rc,
+                    "stdout": tail(result.stdout),
+                    "stderr": tail(result.stderr),
+                },
+            )
+        results[package] = manager
+
+    ctx.log("系统包已卸载：" + "、".join(k for k, v in results.items() if v != "absent") or "无")
+    return results
+
+
 __all__ = [
     "ALLOWED_PACKAGES",
     "PACKAGE_BINARIES",
+    "REMOVABLE_PACKAGES",
     "binary_present",
     "detect_manager",
     "ensure_packages",
+    "remove_packages",
 ]

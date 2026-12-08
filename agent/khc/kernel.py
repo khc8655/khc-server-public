@@ -893,10 +893,17 @@ class Kernel:
             ctx.set_progress(100)
             return self._normalize_task_result(result)
         if action == "uninstall":
+            import inspect
+
             params = body.get("params")
             params = params if isinstance(params, Mapping) else {}
             purge = bool(body.get("purge", params.get("purge", False)))
-            result = adapter.uninstall(ctx, purge=purge)
+            purge_packages = bool(body.get("purgePackages", params.get("purgePackages", False)))
+            sig = inspect.signature(adapter.uninstall)
+            if "purge_packages" in sig.parameters:
+                result = adapter.uninstall(ctx, purge=purge, purge_packages=purge_packages)
+            else:
+                result = adapter.uninstall(ctx, purge=purge)
             self._cleanup_app(adapter.name, ctx, purge=purge)
             ctx.set_progress(100)
             return self._normalize_task_result(result)

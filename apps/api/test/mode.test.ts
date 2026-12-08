@@ -727,4 +727,38 @@ describe('应用卸载与配置清理（uninstall / DELETE app config）', () =>
     expect(delAgain.status).toBe(200);
     expect(await delAgain.json()).toEqual({ ok: true, deleted: false });
   });
+
+  it('uninstall 不下发含私钥的旧配置，生产模式下明文 http 节点也可正常卸载', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const { id } = await createNode(ctx, cookie);
+    await ctx.nodes.update(id, { endpoint: 'http://198.51.100.20:8880', allowInsecure: true });
+    await ctx.apps.put(id, 'wireguard', {
+      schemaVersion: 1,
+      config: {
+        enabled: true,
+        interface: { name: 'khc0', address: '10.99.0.1/24', listenPort: 51820, privateKey: 'secret-priv-key' },
+        peers: [{ name: 'p1', privateKey: 'peer-priv-key', allowedIps: ['10.99.0.2/32'] }],
+      },
+      actor: 'admin',
+    });
+    ctx.env.ENVIRONMENT = 'production';
+
+    let forwardedBody: Record<string, unknown> | null = null;
+    ctx.agent.handler = async (_method, _path, body) => {
+      forwardedBody = (body ?? null) as Record<string, unknown> | null;
+      return { status: 200, body: { ok: true, taskId: 'task-uninst-plain' } };
+    };
+    const res = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard/uninstall`,
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({ params: { purge: true, purgePackages: true }, idempotencyKey: 'u-plain-1' }),
+      },
+      ctx.env,
+    );
+    expect(res.status).toBe(200);
+    expect(forwardedBody).toMatchObject({ config: {}, params: { purge: true, purgePackages: true } });
+  });
 });

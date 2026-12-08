@@ -1,12 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import type { TaskResponse } from '@khc/contracts';
 import { fetchTask } from '../../data/apps';
 import { toErrorText } from '../../i18n/errors';
 import { CADDY_SITE_APP, envelopeErrorText, parseCaddyStatus, runCaddyAction } from '../../data/sites';
-import { WIREGUARD_APP, parseWireGuardStatus, runWireGuardAction } from '../../data/wireguard';
-import { PORT_FORWARD_APP, normalizeForwardStatus, runForwardAction } from '../../data/forwards';
+import {
+  WIREGUARD_APP,
+  deleteWireGuardConfig,
+  parseWireGuardStatus,
+  runWireGuardAction,
+} from '../../data/wireguard';
+import {
+  PORT_FORWARD_APP,
+  deleteForwardConfig,
+  normalizeForwardStatus,
+  runForwardAction,
+} from '../../data/forwards';
 import { hubAppsQueryOptions, refreshHubRuntime } from '../../data/queries';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import { action, type ActionRef } from '../../registry/actions';
@@ -77,6 +87,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
     );
 
   const hasWgConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === WIREGUARD_APP);
+  const hasPfConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === PORT_FORWARD_APP);
 
   const rows: BuiltinRow[] = [
     {
@@ -97,7 +108,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       installed: wgStatus ? wgStatus.installed : null,
       running: wgStatus ? wgStatus.running : null,
       canInstall: hasPkgInstall(WIREGUARD_APP),
-      canUninstall: hasWgConfig && Boolean(wgStatus?.interface),
+      canUninstall: hasWgConfig || Boolean(wgStatus?.interface) || wgStatus?.installed === true,
       to: paths.hubSection(hubId, 'wireguard'),
       toLabel: zh.nodeSettings.componentOpenNetwork,
     },
@@ -112,7 +123,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         : null,
       running: pfStatus ? pfStatus.running : null,
       canInstall: hasPkgInstall(PORT_FORWARD_APP),
-      canUninstall: false,
+      canUninstall:
+        hasPfConfig || Boolean(pfStatus?.rules?.length) || pfStatus?.socatAvailable === true,
       to: paths.hubSection(hubId, 'wireguard'),
       toLabel: zh.nodeSettings.componentOpenNetwork,
     },
@@ -122,19 +134,99 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const [uninstallTarget, setUninstallTarget] = useState<BuiltinRow | null>(null);
   const [componentBusy, setComponentBusy] = useState(false);
   const [componentTask, setComponentTask] = useState<{
+    key: ComponentKey;
     name: string;
     kind: 'install' | 'uninstall';
     task: TaskResponse;
   } | null>(null);
+  const handledTaskIdsRef = useRef<Set<string>>(new Set());
 
   const refreshComponentState = async () => {
     await Promise.all([
       refreshHubRuntime(queryClient, hubId),
+      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
       queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
       queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
       queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', WIREGUARD_APP] }),
+      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', PORT_FORWARD_APP] }),
     ]);
   };
+
+  const cleanupPanelConfig = async (key: ComponentKey) => {
+    try {
+      if (key === WIREGUARD_APP) await deleteWireGuardConfig(hubId);
+      else if (key === PORT_FORWARD_APP) await deleteForwardConfig(hubId);
+    } catch {
+      // D1 配置原本为空或已被清理时不阻断状态刷新
+    }
+  };
+
+  const activeTaskId = componentTask?.task.task.id ?? null;
+  const activeTaskState = componentTask?.task.task.state ?? null;
+  const activeTaskKind = componentTask?.kind ?? null;
+  const activeTaskKey = componentTask?.key ?? null;
+  const activeTaskName = componentTask?.name ?? '';
+
+  // 自动轮询后台安装/卸载任务，避免横幅停留在「排队中/执行中」。
+  useEffect(() => {
+    if (!activeTaskId || (activeTaskState !== 'pending' && activeTaskState !== 'running')) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const next = await fetchTask(hubId, activeTaskId);
+          if (cancelled) return;
+          setComponentTask((prev) =>
+            prev && prev.task.task.id === activeTaskId ? { ...prev, task: next } : prev,
+          );
+        } catch {
+          // 轮询遇到短暂抖动时等下个周期重试
+        }
+      })();
+    }, 1_500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hubId, activeTaskId, activeTaskState]);
+
+  // 任务完成后自动清理面板配置、刷新全部状态并给出明确成功提示。
+  useEffect(() => {
+    if (!activeTaskId || !activeTaskKind || !activeTaskKey) return;
+    if (activeTaskState !== 'done') return;
+    if (handledTaskIdsRef.current.has(activeTaskId)) return;
+    handledTaskIdsRef.current.add(activeTaskId);
+
+    void (async () => {
+      try {
+        if (activeTaskKind === 'uninstall') {
+          await cleanupPanelConfig(activeTaskKey);
+        }
+        setComponentTask(null);
+        await refreshComponentState();
+        toast.show({
+          message: fmt(
+            activeTaskKind === 'uninstall'
+              ? zh.nodeSettings.componentUninstallDone
+              : zh.nodeSettings.componentInstallDone,
+            { name: activeTaskName },
+          ),
+        });
+      } catch (error) {
+        setActionError(
+          toErrorText(
+            error,
+            activeTaskKind === 'uninstall'
+              ? fmt(zh.nodeSettings.componentUninstallFailed, { name: activeTaskName })
+              : zh.sites.installFailed,
+          ),
+        );
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubId, activeTaskId, activeTaskState, activeTaskKind, activeTaskKey, activeTaskName]);
 
   const refreshTask = async () => {
     if (!componentTask) return;
@@ -142,14 +234,13 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
     try {
       const next = await fetchTask(hubId, componentTask.task.task.id);
       setComponentTask({ ...componentTask, task: next });
-      if (next.task.state === 'done') {
-        await refreshComponentState();
-      }
     } catch (error) {
       setActionError(
         toErrorText(
           error,
-          componentTask.kind === 'uninstall' ? zh.nodeSettings.componentUninstallFailed : zh.sites.installFailed,
+          componentTask.kind === 'uninstall'
+            ? fmt(zh.nodeSettings.componentUninstallFailed, { name: componentTask.name })
+            : zh.sites.installFailed,
         ),
       );
     } finally {
@@ -173,11 +264,12 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setComponentTask({ name: row.name, kind: 'install', task });
+        setComponentTask({ key: row.key, name: row.name, kind: 'install', task });
+        toast.show({ message: zh.sites.installSubmitted });
       } else {
         await refreshComponentState();
+        toast.show({ message: fmt(zh.nodeSettings.componentInstallDone, { name: row.name }) });
       }
-      toast.show({ message: zh.sites.installSubmitted });
     } catch (error) {
       setActionError(toErrorText(error, zh.sites.installFailed));
     } finally {
@@ -185,24 +277,30 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
     }
   };
 
-  const runWgUninstall = async (row: BuiltinRow) => {
+  const runComponentUninstall = async (row: BuiltinRow) => {
     setUninstallTarget(null);
     setActionError(null);
     setComponentBusy(true);
+    const uninstallFailed = fmt(zh.nodeSettings.componentUninstallFailed, { name: row.name });
     try {
-      const envelope = await runWireGuardAction(hubId, 'uninstall', { purge: true });
+      const envelope =
+        row.key === WIREGUARD_APP
+          ? await runWireGuardAction(hubId, 'uninstall', { purge: true, purgePackages: true })
+          : await runForwardAction(hubId, 'uninstall', { purge: true, purgePackages: true });
       if ('ok' in envelope && !envelope.ok) {
-        throw new Error(envelopeErrorText(envelope) ?? zh.nodeSettings.componentUninstallFailed);
+        throw new Error(envelopeErrorText(envelope) ?? uninstallFailed);
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setComponentTask({ name: row.name, kind: 'uninstall', task });
+        setComponentTask({ key: row.key, name: row.name, kind: 'uninstall', task });
+        toast.show({ message: zh.nodeSettings.componentUninstallSubmitted });
       } else {
+        await cleanupPanelConfig(row.key);
         await refreshComponentState();
+        toast.show({ message: fmt(zh.nodeSettings.componentUninstallDone, { name: row.name }) });
       }
-      toast.show({ message: zh.nodeSettings.componentUninstallSubmitted });
     } catch (error) {
-      setActionError(toErrorText(error, zh.nodeSettings.componentUninstallFailed));
+      setActionError(toErrorText(error, uninstallFailed));
     } finally {
       setComponentBusy(false);
     }
@@ -276,20 +374,44 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
     <>
       <Stack gap={4}>
         {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
-        {componentTask ? (
-          <Banner
-            tone="info"
-            title={`${componentTask.name} · ${installTaskText(componentTask.task, zh.sites.installTaskState)}`}
-            action={
-              <Button
-                label={zh.sites.installRefresh}
-                size="sm"
-                loading={componentBusy}
-                onClick={() => void refreshTask()}
-              />
-            }
-          />
-        ) : null}
+        {componentTask ? (() => {
+          const t = componentTask.task.task;
+          const isErr = t.state === 'error';
+          const isUninstall = componentTask.kind === 'uninstall';
+          const lastLog = t.logs?.at(-1);
+          return (
+            <Banner
+              tone={isErr ? 'danger' : 'info'}
+              title={
+                isErr
+                  ? isUninstall
+                    ? fmt(zh.nodeSettings.componentUninstallFailed, { name: componentTask.name })
+                    : zh.sites.installFailed
+                  : `${componentTask.name} · ${installTaskText(
+                      componentTask.task,
+                      isUninstall ? zh.wireguard.uninstallTaskState : zh.sites.installTaskState,
+                    )}`
+              }
+              description={isErr ? (t.error?.message ?? lastLog) : lastLog}
+              action={
+                isErr ? (
+                  <Button
+                    label={zh.common.close}
+                    size="sm"
+                    onClick={() => setComponentTask(null)}
+                  />
+                ) : (
+                  <Button
+                    label={zh.sites.installRefresh}
+                    size="sm"
+                    loading={componentBusy}
+                    onClick={() => void refreshTask()}
+                  />
+                )
+              }
+            />
+          );
+        })() : null}
 
         <Card title={zh.nodeSettings.builtinComponentsTitle} padded={false}>
           <Table
@@ -344,12 +466,24 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         <ConfirmAction
           open
           action={action('app.uninstall')}
-          title={zh.nodeSettings.componentWgUninstallTitle}
-          body={zh.nodeSettings.componentWgUninstallBody}
-          confirmLabel={zh.nodeSettings.componentWgUninstallConfirm}
-          targetName={WIREGUARD_APP}
+          title={
+            uninstallTarget.key === WIREGUARD_APP
+              ? zh.nodeSettings.componentWgUninstallTitle
+              : zh.nodeSettings.componentPfUninstallTitle
+          }
+          body={
+            uninstallTarget.key === WIREGUARD_APP
+              ? zh.nodeSettings.componentWgUninstallBody
+              : zh.nodeSettings.componentPfUninstallBody
+          }
+          confirmLabel={
+            uninstallTarget.key === WIREGUARD_APP
+              ? zh.nodeSettings.componentWgUninstallConfirm
+              : zh.nodeSettings.componentPfUninstallConfirm
+          }
+          targetName={uninstallTarget.key}
           onCancel={() => setUninstallTarget(null)}
-          onConfirm={() => runWgUninstall(uninstallTarget)}
+          onConfirm={() => runComponentUninstall(uninstallTarget)}
         />
       ) : null}
     </>

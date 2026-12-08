@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from khc import Adapter, Ctx, File, Unit, action_params
 from khc.adapters import unit_journal_tail, validate_config
-from khc.pkg import ensure_packages
+from khc.pkg import ensure_packages, remove_packages
 from khc.util import (
     CommandFailed,
     KhcError,
@@ -2231,7 +2231,7 @@ class WireGuard(Adapter):
         """给核心诊断的通用问题列表（#49）：只报确实需要处理的异常。"""
 
         problems: list[dict[str, Any]] = []
-        if status.get("confDirPresent") is False:
+        if status.get("installed") is True and status.get("confDirPresent") is False:
             problems.append(
                 {
                     "code": "wireguard_dir_missing",
@@ -2695,9 +2695,33 @@ class WireGuard(Adapter):
                     break
         return names
 
-    def uninstall(self, ctx: Ctx, purge: bool = False) -> dict[str, Any]:
+    def _kernel_wg_interfaces(self, ctx: Ctx) -> list[str]:
+        """列出内核里现存的 WireGuard 网卡名（防止脱离 systemd 的接口残留）。"""
+
+        result = ctx.run(
+            ["ip", "-o", "link", "show", "type", "wireguard"],
+            check=False,
+            timeout=STATUS_PROBE_TIMEOUT,
+        )
+        if result.rc != 0:
+            return []
+        names: list[str] = []
+        for line in (result.stdout or "").splitlines():
+            parts = line.split(":", 2)
+            if len(parts) < 2:
+                continue
+            iface = parts[1].strip().split("@", 1)[0].strip()
+            if iface and IFACE_RE.match(iface) and iface not in names:
+                names.append(iface)
+        return names
+
+    def uninstall(self, ctx: Ctx, purge: bool = False, purge_packages: bool = False) -> dict[str, Any]:
         interfaces: list[str] = []
-        for name in [*self._known_interfaces(ctx), *self._systemd_wg_interfaces(ctx)]:
+        for name in [
+            *self._known_interfaces(ctx),
+            *self._systemd_wg_interfaces(ctx),
+            *self._kernel_wg_interfaces(ctx),
+        ]:
             if name and name not in interfaces:
                 interfaces.append(name)
         removed: list[str] = []
@@ -2706,6 +2730,9 @@ class WireGuard(Adapter):
             ctx.unit_stop(unit, check=False)
             ctx.unit_disable(unit, check=False)
             ctx.systemctl("reset-failed", unit, check=False)
+            # 若接口非 systemd 拉起或 stop 残留，用 ip link del 兜底清理。
+            if ctx.run(["ip", "link", "show", name], check=False, timeout=STATUS_PROBE_TIMEOUT).rc == 0:
+                ctx.run(["ip", "link", "del", name], check=False, timeout=STATUS_PROBE_TIMEOUT)
             conf_path = self.conf_path(ctx, name)
             if ctx.remove(conf_path):
                 removed.append(conf_path)
@@ -2722,14 +2749,30 @@ class WireGuard(Adapter):
                 ["iptables", "-X", WG_POLICY_CHAIN],
             ):
                 ctx.run(rule, check=False)
+        # runtime 与 rotation 属运行时状态，无论 purge 真假都必须清理，
+        # 避免卸载后 status() 仍从 runtime.json 读出旧接口/Peer/监听端口。
+        for path in (self.runtime_path(ctx), self.rotation_path(ctx)):
+            ctx.remove(path)
         purged = False
         if purge:
-            for path in (self.keystore_path(ctx), self.runtime_path(ctx), self.rotation_path(ctx)):
-                ctx.remove(path)
+            ctx.remove(self.keystore_path(ctx))
             purged = True
             ctx.log("已清理 WireGuard 密钥缓存 / 运行时快照 / 轮换状态（purge=true）")
-        ctx.log(f"wireguard 已卸载（interfaces={interfaces or 'none'}）")
-        return {"interfaces": interfaces, "removed": removed, "purged": purged, "cards": []}
+        removed_packages: list[str] = []
+        if purge_packages and ctx.paths.is_system:
+            pkg_result = remove_packages(ctx, ["wireguard-tools"])
+            removed_packages = [pkg for pkg, st in pkg_result.items() if st != "absent"]
+        ctx.log(
+            f"wireguard 已卸载（interfaces={interfaces or 'none'}, "
+            f"removedPackages={removed_packages or 'none'}）"
+        )
+        return {
+            "interfaces": interfaces,
+            "removed": removed,
+            "purged": purged,
+            "removedPackages": removed_packages,
+            "cards": [],
+        }
 
     # ------------------------------------------------------------------
     # 自定义动作：客户端配置

@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from khc.adapters import Ctx, RunResult
-from khc.pkg import ALLOWED_PACKAGES, PACKAGE_BINARIES, ensure_packages
+from khc.pkg import ALLOWED_PACKAGES, PACKAGE_BINARIES, ensure_packages, remove_packages
 from khc.util import CommandFailed, ValidationFailed
 
 from .support import make_paths
@@ -89,6 +89,10 @@ class PkgRunner:
                 stderr=self.install_stderr,
             )
         if sub in ("remove", "del"):
+            package = inner[-1]
+            if not self.fail_remove:
+                for binary in PACKAGE_BINARIES.get(package, (package,)):
+                    self.present.discard(binary)
             return RunResult(cmd=argv, rc=1 if self.fail_remove else 0)
         return RunResult(cmd=argv, rc=127, stderr="not found")
 
@@ -336,6 +340,45 @@ class PkgTests(unittest.TestCase):
         ]
         self.assertEqual(systemd_timeouts, [190.0, 310.0])
         self.assertIsNotNone(ctx.deadline)
+
+    def test_remove_packages_rejects_non_removable_whitelist(self):
+        runner = PkgRunner(present={"caddy", "nft", "iptables"})
+        ctx = ctx_with(runner)
+        for pkg in ("caddy", "nftables", "iptables", "nginx"):
+            with self.assertRaises(ValidationFailed):
+                remove_packages(ctx, [pkg])
+        self.assertEqual(runner.calls, [])
+
+    def test_remove_packages_uses_apt_remove_without_purge_and_verifies_removal(self):
+        runner = PkgRunner(present={"wg", "wg-quick", "socat"})
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            result = remove_packages(ctx, ["wireguard-tools", "socat"])
+        self.assertEqual(result, {"wireguard-tools": "apt-get", "socat": "apt-get"})
+        removes = [unwrap(call) for call in runner.systemd_calls() if unwrap(call)[:2] == ["apt-get", "remove"]]
+        self.assertEqual(
+            removes,
+            [
+                ["apt-get", "remove", "-y", "wireguard-tools"],
+                ["apt-get", "remove", "-y", "socat"],
+            ],
+        )
+
+    def test_remove_packages_absent_is_idempotent_noop(self):
+        runner = PkgRunner(present=set())
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            result = remove_packages(ctx, ["wireguard-tools", "socat"])
+        self.assertEqual(result, {"wireguard-tools": "absent", "socat": "absent"})
+        self.assertEqual(runner.systemd_calls(), [])
+
+    def test_remove_packages_failure_raises_pkg_remove_failed(self):
+        runner = PkgRunner(present={"socat"}, fail_remove=True)
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            with self.assertRaises(CommandFailed) as raised:
+                remove_packages(ctx, ["socat"])
+        self.assertEqual(raised.exception.code, "pkg_remove_failed")
 
 
 if __name__ == "__main__":

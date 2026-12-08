@@ -232,11 +232,13 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
 
     const body = await parseJsonBody(c, appActionRequestSchema);
     const idempotencyKey = body.idempotencyKey ?? newIdempotencyKey();
+    // uninstall 仅清理节点状态，不需要下发已保存配置（避免含私钥的旧 config 误触发明文通道拦截）。
+    const forwardConfig = action === 'uninstall' ? {} : (record?.config ?? {});
     // 含 $cert/$dnsCred/口令/私钥字段或私钥类动作且存在明文候选通道时拒绝（HMAC 不提供保密性），不调用 Agent。
     if (isSecretBearingAction(action)) {
       assertSecureChannelForRawSecrets(c.env, node);
     } else {
-      assertSecureChannelForSecrets(c.env, node, record?.config, body.params);
+      assertSecureChannelForSecrets(c.env, node, forwardConfig, body.params);
     }
     // 转发前解析 $cert / $dnsCred 占位符（只发生在内存；缺失即 400，不调用 Agent）
     // V2：app-catalog + manifestId 走声明式编排（预检 / 控制面步骤 / 版本协商）；v1 recipe 保持原样。
@@ -264,7 +266,7 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
       actionParams = await resolveManifestParams(deps, resolvedParams);
     }
     const payload = {
-      config: (await resolveSecretRefs(deps, record?.config ?? {})) as Record<string, unknown>,
+      config: (await resolveSecretRefs(deps, forwardConfig)) as Record<string, unknown>,
       expectRev: record?.rev ?? 0,
       // D-2/T2.2：携带节点当前纪元；Agent 发现与已存纪元不一致即判定旧纪元，
       // 清除 appliedRev 基线，让节点重建/恢复后的低 rev 重新下发不再 409。

@@ -2,10 +2,12 @@
 import { queryOptions } from '@tanstack/react-query';
 import {
   agentEnvelopeSchema,
+  deleteAppConfigResponseSchema,
   type AgentEnvelope,
   type AppConfig,
+  type DeleteAppConfigResponse,
 } from '@khc/contracts';
-import { ApiError } from './client';
+import { ApiError, apiRequest } from './client';
 import { fetchAppConfig, runAppAction, saveAppConfig } from './apps';
 import { fetchHubState } from './hubs';
 
@@ -263,14 +265,23 @@ export async function saveForwardConfig(
   return saveAppConfig(hubId, PORT_FORWARD_APP, { forwards } as unknown as Record<string, unknown>);
 }
 
-export type ForwardActionName = 'plan' | 'apply' | 'install';
+export type ForwardActionName = 'plan' | 'apply' | 'install' | 'uninstall';
 
 export async function runForwardAction(
   hubId: string,
   action: ForwardActionName,
+  params: Record<string, unknown> = {},
 ): Promise<AgentEnvelope> {
-  const body = await runAppAction(hubId, PORT_FORWARD_APP, action);
+  const body = await runAppAction(hubId, PORT_FORWARD_APP, action, params);
   return agentEnvelopeSchema.parse(body) as AgentEnvelope;
+}
+
+export async function deleteForwardConfig(hubId: string): Promise<DeleteAppConfigResponse> {
+  const body = await apiRequest(
+    `/api/v1/nodes/${encodeURIComponent(hubId)}/apps/${PORT_FORWARD_APP}`,
+    { method: 'DELETE' },
+  );
+  return deleteAppConfigResponseSchema.parse(body);
 }
 
 export function forwardEnvelopeError(

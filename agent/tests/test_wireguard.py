@@ -2410,6 +2410,39 @@ class InstallUninstallTests(WireGuardTestBase):
         self.assertFalse(result["purged"])
         self.assertEqual(result["interfaces"], [])
 
+    def test_uninstall_without_purge_removes_runtime_and_kernel_link(self) -> None:
+        self.apply()
+        self.runner.overrides.append(
+            lambda cmd: RunResult(cmd=cmd, rc=0, stdout="4: wg0: <POINTOPOINT,NOARP,UP>\n")
+            if cmd == ["ip", "link", "show", "wg0"]
+            else None
+        )
+        started = self.kernel.handle_action(
+            "wireguard",
+            "uninstall",
+            {"params": {"purge": False}, "idempotencyKey": self.key()},
+        )
+        self.assertTrue(self.kernel.tasks.wait(started["taskId"], timeout=5))
+        task = self.kernel.tasks.get(started["taskId"])
+        assert task is not None
+        self.assertEqual(task.state, "done")
+        self.assertFalse(task.result["purged"])
+        self.assertFalse(os.path.exists(self.adapter.runtime_path(self.ctx())))
+        self.assertTrue(os.path.exists(self.adapter.keystore_path(self.ctx())))
+        self.assertTrue(self.runner.called("ip", "link", "del", "wg0"))
+        # 卸载后 status 不再读到旧 runtime.json 或 state.json
+        st = self.adapter.status(self.ctx())
+        self.assertFalse(st["enabled"])
+        self.assertIsNone(st["interface"])
+
+    def test_uninstall_purge_packages_calls_remove_packages(self) -> None:
+        self.apply()
+        with mock.patch("adapters.wireguard.remove_packages", return_value={"wireguard-tools": "apt-get"}) as rm_mock:
+            result = self.adapter.uninstall(self.ctx(), purge=True, purge_packages=True)
+        rm_mock.assert_called_once()
+        self.assertEqual(rm_mock.call_args.args[1], ["wireguard-tools"])
+        self.assertEqual(result["removedPackages"], ["wireguard-tools"])
+
 
 class PeerInstallScriptTests(WireGuardTestBase):
     """peer 一键安装脚本（装 wireguard-tools → 写 conf → 启用 → 回连验证）。"""

@@ -107,7 +107,7 @@ class AdapterTestBase(unittest.TestCase):
 class SchemaTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "port-forward")
-        self.assertEqual(self.adapter.version, "1.2.1")
+        self.assertEqual(self.adapter.version, "1.2.2")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -1190,6 +1190,17 @@ class InstallUninstallTests(AdapterTestBase):
         status = self.task("uninstall", {"idempotencyKey": "u3"})
         self.assertEqual(status["state"], "done")
         self.assertEqual(status["result"]["units"], [])
+
+    def test_uninstall_purge_packages_removes_socat(self) -> None:
+        with mock.patch("adapters.port_forward.remove_packages", return_value={"socat": "apt-get"}) as rm_mock:
+            status = self.task(
+                "uninstall",
+                {"params": {"purge": True, "purgePackages": True}, "idempotencyKey": "u4"},
+            )
+        self.assertEqual(status["state"], "done")
+        rm_mock.assert_called_once()
+        self.assertEqual(rm_mock.call_args.args[1], ["socat"])
+        self.assertEqual(status["result"]["removedPackages"], ["socat"])
         self.assertEqual(status["result"]["removed"], [])
 
 
@@ -1205,7 +1216,7 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("port-forward", names)
         adapter = names["port-forward"]
         self.assertEqual(type(adapter).__name__, "PortForward")
-        self.assertEqual(adapter.version, "1.2.1")
+        self.assertEqual(adapter.version, "1.2.2")
         self.assertTrue(adapter.requires_root)
         self.assertIn("forwards", adapter.schema.get("properties", {}))
 
