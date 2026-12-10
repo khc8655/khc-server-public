@@ -524,7 +524,7 @@ class ScriptProcessesTests(ScriptTestBase):
             ), mock.patch.object(
                 HOST_SCRIPT, "_read_cmdline", return_value="demo --flag"
             ):
-                rows = HOST_SCRIPT.collect_processes("cpu", 5)
+                rows = HOST_SCRIPT._collect_processes_ps("cpu", 5)
             sampler.assert_called_once_with([pid])
             self.assertEqual([row["pid"] for row in rows], [pid])
             self.assertEqual(rows[0]["cpu"], 99.9)
@@ -558,7 +558,7 @@ class ScriptProcessesTests(ScriptTestBase):
             ), mock.patch.object(
                 HOST_SCRIPT, "_read_cmdline", side_effect=read_cmdline
             ):
-                rows = HOST_SCRIPT.collect_processes("cpu", 5)
+                rows = HOST_SCRIPT._collect_processes_ps("cpu", 5)
             # 已退出的 ghost 行被丢弃，只留下能读到名字/命令行的进程。
             self.assertEqual([row["pid"] for row in rows], [live])
             self.assertEqual(rows[0]["name"], "demo")
@@ -625,7 +625,7 @@ class ScriptProcessesTests(ScriptTestBase):
             ), mock.patch.object(
                 HOST_SCRIPT, "_read_cmdline", return_value="demo --flag"
             ):
-                rows = HOST_SCRIPT.collect_processes("cpu", 5)
+                rows = HOST_SCRIPT._collect_processes_ps("cpu", 5)
         finally:
             HOST_SCRIPT.PROC_ROOT = saved
         self.assertEqual([row["pid"] for row in rows], [pid])
@@ -655,7 +655,7 @@ class ScriptProcessesTests(ScriptTestBase):
             ), mock.patch.object(
                 HOST_SCRIPT, "_read_cmdline", return_value="worker --job"
             ):
-                rows = HOST_SCRIPT.collect_processes("cpu", 1)
+                rows = HOST_SCRIPT._collect_processes_ps("cpu", 1)
         finally:
             HOST_SCRIPT.PROC_ROOT = saved
         ps_argv = runner.call_args[0][0]

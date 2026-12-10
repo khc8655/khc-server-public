@@ -959,8 +959,8 @@ def _collect_processes_ps(sort: str, limit: int) -> list[dict[str, Any]]:
 
 def collect_processes(sort: str = "cpu", limit: int = DEFAULT_PROCESS_LIMIT) -> list[dict[str, Any]]:
     # Linux 生产环境与 /proc fixture 统一走纯 /proc 采集（零 ps 子进程，#228）；
-    # 仅在没有 /proc 目录的非 Linux 环境下回退 ps。
-    if os.path.isdir(PROC_ROOT):
+    # 仅在 PROC_ROOT == "/proc" 且宿主机没有 /proc 目录（非 Linux）时回退 ps。
+    if PROC_ROOT != "/proc" or os.path.isdir(PROC_ROOT):
         return _collect_processes_proc(sort, limit)
     return _collect_processes_ps(sort, limit)
 
