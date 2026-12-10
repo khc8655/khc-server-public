@@ -79,7 +79,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const theme = useTheme();
   const me = useQuery(meQueryOptions());
-  const hubsQuery = useQuery({ ...hubsQueryOptions(), enabled: Boolean(me.data) });
+  // 冷启动与 /auth/me 并行拉取 /nodes，减少一次串行边缘往返（401 由全局处理器统一接管，#227）
+  const hubsQuery = useQuery({ ...hubsQueryOptions(), enabled: !me.isError });
 
   const match = matchHubPath(pathname);
   const hubId = match?.hubId ?? '';
@@ -376,7 +377,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         />
         <div className="ui-main">
           {match ? (
-            <HubChannelsProvider hubId={hubId}>
+            <HubChannelsProvider hubId={hubId} pathname={pathname}>
               {topbar(<TaskCenter />)}
               <HubBarWithConnection
                 activeHub={activeHub}

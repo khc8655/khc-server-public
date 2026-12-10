@@ -355,13 +355,16 @@ export default function WireGuardPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { drawer?: string };
 
-  const hubQuery = useQuery(hubQueryOptions(hubId));
+  const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
   const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
   const probedPublicIp = overviewQuery.data?.overview.publicIp ?? null;
-  const modeQuery = useQuery(nodeModeQueryOptions(hubId));
-  const caddyMode = modeQuery.data?.mode === 'caddy';
+  const modeQuery = useQuery({
+    ...nodeModeQueryOptions(hubId),
+    enabled: Boolean(hubId) && !overviewQuery.isPending && !overviewQuery.data?.mode,
+  });
+  const caddyMode = (overviewQuery.data?.mode?.mode ?? modeQuery.data?.mode) === 'caddy';
 
   const configState = configQuery.data;
   const config = configState?.config ?? EMPTY_CONFIG;
@@ -471,7 +474,7 @@ export default function WireGuardPage() {
   };
 
   const invalidateState = async () => {
-    await refreshHubRuntime(queryClient, hubId);
+    await refreshHubRuntime(queryClient, hubId, { force: true, apps: [WIREGUARD_APP] });
   };
 
   const applyNow = async () => {
@@ -481,9 +484,11 @@ export default function WireGuardPage() {
     hostFwMessages(envelope).forEach((message) => toast.show({ message }));
     markAppConfigApplied(queryClient, hubId, WIREGUARD_APP);
     void invalidateState();
-    // apply 结果写回 D1 可能短暂滞后；后台再补两次拉取，避免页面停在「有未应用的改动」。
-    // 不阻塞当前动作（删除/保存的成功提示要立即出现）。
-    void runPostApplyRefreshes(() => Promise.all([invalidateConfig(), invalidateState()]));
+    // 后台补刷只强刷 /overview（不重复失效 apps/mode/snapshot/nodes，#227）
+    void runPostApplyRefreshes(
+      () => refreshHubRuntime(queryClient, hubId, { force: true, apps: [], invalidateHubsList: false }),
+      { repeats: 1 },
+    );
   };
 
   const submitInstall = async () => {

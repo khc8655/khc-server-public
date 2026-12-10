@@ -85,7 +85,7 @@ describe('节点固定到期日期 expiresAt（U4）', () => {
     expect(clearBody.node.expiresAt).toBeNull();
   });
 
-  it('POST /nodes/probe 与 GET /nodes/:id/overview 在线与离线时均同源返回 expiresAt 与 expiresDaysLeft', async () => {
+  it('POST /nodes/:id/probe 与 GET /nodes/:id/overview 在线与离线时均同源返回 expiresAt 与 expiresDaysLeft', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
     const headers = authHeaders(cookie);
@@ -99,36 +99,36 @@ describe('节点固定到期日期 expiresAt（U4）', () => {
     });
 
     const probeOnline = await ctx.app.request(
-      '/api/v1/nodes/probe',
+      `/api/v1/nodes/${id}/probe`,
       { method: 'POST', headers },
       ctx.env,
     );
     expect(probeOnline.status).toBe(200);
     const probeOnlineBody = (await probeOnline.json()) as {
-      nodes: Array<{ projection?: { expiresAt?: string | null; expiresDaysLeft?: number | null } }>;
+      node: { projection?: { expiresAt?: string | null; expiresDaysLeft?: number | null } };
     };
-    expect(probeOnlineBody.nodes[0]?.projection?.expiresAt).toBe(targetDate);
-    expect(probeOnlineBody.nodes[0]?.projection?.expiresDaysLeft).toBe(5);
+    expect(probeOnlineBody.node.projection?.expiresAt).toBe(targetDate);
+    expect(probeOnlineBody.node.projection?.expiresDaysLeft).toBe(5);
 
     ctx.agent.handler = async () => {
       throw new HubUnreachableError('Hub 不可达', { direct: 'ECONNREFUSED' });
     };
 
     const probeOffline = await ctx.app.request(
-      '/api/v1/nodes/probe',
+      `/api/v1/nodes/${id}/probe`,
       { method: 'POST', headers },
       ctx.env,
     );
     expect(probeOffline.status).toBe(200);
     const probeOfflineBody = (await probeOffline.json()) as {
-      nodes: Array<{
+      node: {
         reachable: boolean;
         projection?: { expiresAt?: string | null; expiresDaysLeft?: number | null };
-      }>;
+      };
     };
-    expect(probeOfflineBody.nodes[0]?.reachable).toBe(false);
-    expect(probeOfflineBody.nodes[0]?.projection?.expiresAt).toBe(targetDate);
-    expect(probeOfflineBody.nodes[0]?.projection?.expiresDaysLeft).toBe(5);
+    expect(probeOfflineBody.node.reachable).toBe(false);
+    expect(probeOfflineBody.node.projection?.expiresAt).toBe(targetDate);
+    expect(probeOfflineBody.node.projection?.expiresDaysLeft).toBe(5);
 
     const overviewOffline = await ctx.app.request(
       `/api/v1/nodes/${id}/overview`,

@@ -9,6 +9,7 @@ import {
   verifySession,
 } from '../lib/session';
 import { timed } from '../lib/timing';
+import { runWithPrimaryD1 } from '../lib/d1-session';
 
 /** 校验管理员口令：生产用 pbkdf2 哈希；仅 development 允许明文 ADMIN_PASSWORD */
 export async function verifyAdminPassword(env: Env, password: string): Promise<boolean> {
@@ -34,7 +35,7 @@ export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
     const token = parseCookie(c.req.header('cookie'), SESSION_COOKIE);
     if (!token) throw unauthorized();
     const settings = c.get('settings');
-    const epoch = settings ? await readSessionEpoch(settings) : 0;
+    const epoch = settings ? await runWithPrimaryD1(() => readSessionEpoch(settings)) : 0;
     const session = await verifySession(secret, token, epoch);
     if (!session) throw unauthorized('会话已过期，请重新登录');
     c.set('user', { name: session.sub });

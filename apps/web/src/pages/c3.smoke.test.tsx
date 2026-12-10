@@ -381,13 +381,11 @@ describe('C3 页面', () => {
     // 健康状态并入名称左侧圆点；表格保留同步状态列与访问地址下的 TLS 简标。
     expect((await screen.findAllByText('已同步')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('全局证书').length).toBeGreaterThan(0);
-    // 即使节点带 liveEndpoint，也统一经 Worker /snapshot，不再发 /live-ticket 或 /_live/。
-    await waitFor(() => {
-      expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/snapshot')).toBe(true);
-    });
+    // 站点子页不再发 /live-ticket 或 /_live/，也不再在无运行中任务时触发多余的 10s /snapshot 轮询（#227）
     expect(
       requests.some((item) => item.url.includes('/live-ticket') || item.url.includes('/_live/')),
     ).toBe(false);
+    expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/snapshot')).toBe(false);
   });
 
   it('自签签发流程：Agent ISO 到期时间转 epoch 后入库', async () => {

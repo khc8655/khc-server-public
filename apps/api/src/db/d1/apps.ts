@@ -246,6 +246,13 @@ export class D1AppConfigRepo implements AppConfigRepo {
       .run();
   }
 
+  async markApplied(nodeId: string, app: string, rev: number): Promise<void> {
+    await this.db
+      .prepare('UPDATE app_configs SET applied_rev = ?, last_apply_error = NULL WHERE node_id = ? AND app = ?')
+      .bind(rev, nodeId, app)
+      .run();
+  }
+
   async delete(nodeId: string, app: string): Promise<boolean> {
     const [res] = await this.db.batch([
       this.db.prepare('DELETE FROM app_configs WHERE node_id = ? AND app = ?').bind(nodeId, app),

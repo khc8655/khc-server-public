@@ -309,7 +309,11 @@ async function fetchNodeState(
   env: Env,
   deps: AppDeps,
   node: StoredNode,
-  opts: { force?: boolean; bypassCooldown?: boolean } = {},
+  opts: {
+    force?: boolean;
+    bypassCooldown?: boolean;
+    onBackgroundTask?: (promise: Promise<unknown>) => void;
+  } = {},
 ): Promise<FetchedNodeState> {
   const token = await nodeToken(env, node);
   // 本次实际会用的接入地址：tunnel 优先隧道地址，否则直连 endpoint。
@@ -375,8 +379,16 @@ async function fetchNodeState(
     const shouldUpdateSeen =
       node.lastSeenAt === null || seenAt - node.lastSeenAt >= LAST_SEEN_THROTTLE_SEC;
     if (shouldUpdateSeen) {
-      await deps.nodes.update(node.id, { lastSeenAt: seenAt });
+      const writeSeen = deps.nodes.touchLastSeenBatch
+        ? deps.nodes.touchLastSeenBatch([node.id], seenAt)
+        : deps.nodes.update(node.id, { lastSeenAt: seenAt });
       node.lastSeenAt = seenAt;
+      touchNodeLastSeen(deps, node.id, seenAt);
+      if (opts.onBackgroundTask) {
+        opts.onBackgroundTask(writeSeen);
+      } else {
+        await writeSeen;
+      }
     }
     const effectiveLastSeenAt = shouldUpdateSeen ? seenAt : node.lastSeenAt;
     // D-2/T2.2：Agent 回传的 epoch 与节点当前 rev_epoch 不一致 = "旧纪元"
@@ -712,90 +724,6 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
   });
 
   /**
-   * POST /nodes/probe —— 一次请求探测全部节点（首页打开只发这一次）。
-   *
-   * 自 0.8.1 起改用 Agent 的 GET /state：一次拿回可达性 + 各适配器实装/运行状态，
-   * 让首页卡片能表达「实装未纳管」与「D1 有、实装无」。仍是一次 Worker 请求、
-   * 每节点一次 Agent 调用；/state 解析失败或超时只让该节点的 apps 缺失，
-   * 不影响 reachable 结论，也不让整卡报错。
-   * 自 0.20.0 起同源附加每节点 projection 与顶层 expiringCerts，供首页去掉独立 /certs 请求。
-   * 单个节点失败只影响自己这一项；整体始终 200。
-   * 成功才写 lastSeenAt（探活租约），失败不写 D1、不产生负向持久状态。
-   */
-  router.post('/nodes/probe', async (c) => {
-    c.header('Cache-Control', 'no-store');
-    const [nodes, allConfigs, certs] = await Promise.all([
-      deps.nodes.list(),
-      deps.apps.listForSummary(),
-      deps.certs.list(),
-    ]);
-    const configsByNode = new Map<string, AppConfigSummaryRow[]>();
-    for (const row of allConfigs) {
-      const list = configsByNode.get(row.nodeId);
-      if (list) list.push(row);
-      else configsByNode.set(row.nodeId, [row]);
-    }
-
-    const probedAt = nowSec();
-    // Cloudflare Workers 单次调用「等待响应头」阶段并发子请求上限为 6（2026-04 口径，
-    // cloudflare:sockets 同样计入）；用补位并发池替代固定分批，避免单台慢节点卡住整批。
-    const concurrency = Math.min(6, nodes.length);
-    const results = new Array<NodeProbeItem>(nodes.length);
-    const touchedNodeIds: string[] = [];
-    const probedPublicIpByNode = new Map<string, string>();
-    let nextIndex = 0;
-    const worker = async (): Promise<void> => {
-      while (nextIndex < nodes.length) {
-        const index = nextIndex;
-        nextIndex += 1;
-        const node = nodes[index];
-        if (!node) continue;
-        results[index] = await probeSingleNode(c.env, deps, node, {
-          configs: configsByNode.get(node.id) ?? [],
-          certs,
-          probedAt,
-          touchedNodeIds,
-          probedPublicIpByNode,
-        });
-      }
-    };
-    await Promise.all(Array.from({ length: concurrency }, worker));
-
-    // 存量与 Tunnel 节点首次自动回填位置与云厂商（缺 location 或缺 provider 时最多查 2 台，永不覆盖手填值）
-    if (deps.geoFetch && probedPublicIpByNode.size > 0) {
-      let geoLookups = 0;
-      for (const node of nodes) {
-        if (geoLookups >= 2) break;
-        if (node.location && node.provider) continue;
-        const ip = probedPublicIpByNode.get(node.id);
-        if (!ip) continue;
-        geoLookups += 1;
-        const detected = await lookupIpGeo(ip, deps.geoFetch);
-        const patch: { location?: string; provider?: string } = {};
-        if (!node.location && detected.location) patch.location = detected.location;
-        if (!node.provider && detected.provider) patch.provider = detected.provider;
-        if (patch.location || patch.provider) {
-          await deps.nodes.update(node.id, patch);
-          forgetNode(deps, node.id);
-        }
-      }
-    }
-
-    if (touchedNodeIds.length > 0) {
-      if (deps.nodes.touchLastSeenBatch) {
-        await deps.nodes.touchLastSeenBatch(touchedNodeIds, probedAt);
-      } else {
-        await Promise.all(
-          touchedNodeIds.map((id) => deps.nodes.update(id, { lastSeenAt: probedAt })),
-        );
-      }
-    }
-
-    const expiringCerts = collectExpiringCerts(certs, probedAt, 15);
-    return c.json(nodeProbeResponseSchema.parse({ probedAt, nodes: results, expiringCerts }));
-  });
-
-  /**
    * POST /nodes/:id/probe —— 单节点轻量探活（首页按节点并发调用，快的先渲染）。
    * 仅探目标节点并并发读取本节点 D1 配置与证书；成功才写 lastSeenAt，缺位置时后台 waitUntil 回填。
    */
@@ -816,11 +744,10 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     });
 
     if (touchedNodeIds.length > 0) {
-      if (deps.nodes.touchLastSeenBatch) {
-        await deps.nodes.touchLastSeenBatch(touchedNodeIds, probedAt);
-      } else {
-        await deps.nodes.update(node.id, { lastSeenAt: probedAt });
-      }
+      const writeSeen = deps.nodes.touchLastSeenBatch
+        ? deps.nodes.touchLastSeenBatch(touchedNodeIds, probedAt)
+        : deps.nodes.update(node.id, { lastSeenAt: probedAt });
+      await runBackgroundOrAwait(c, writeSeen);
     }
 
     if ((!node.location || !node.provider) && deps.geoFetch) {
@@ -842,9 +769,12 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     c.header('Cache-Control', 'no-store');
     const node = await getNodeCached(deps, c.req.param('id'));
     const force = c.req.query('force');
+    const pendingBg: Promise<unknown>[] = [];
     const result = await fetchNodeState(c.env, deps, node, {
       force: force === '1' || force === 'true',
+      onBackgroundTask: (p) => pendingBg.push(p),
     });
+    for (const task of pendingBg) await runBackgroundOrAwait(c, task);
     return c.json(
       nodeStateResponseSchema.parse({
         reachable: result.reachable,
@@ -866,14 +796,17 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     c.header('Cache-Control', 'no-store');
     const node = await getNodeCached(deps, c.req.param('id'));
     const force = c.req.query('force');
+    const pendingBg: Promise<unknown>[] = [];
     const [configs, certs, stateResult] = await Promise.all([
       deps.apps.listByNode(node.id),
       deps.certs.list(),
       fetchNodeState(c.env, deps, node, {
         force: force === '1' || force === 'true',
         bypassCooldown: true,
+        onBackgroundTask: (p) => pendingBg.push(p),
       }),
     ]);
+    for (const task of pendingBg) await runBackgroundOrAwait(c, task);
     const nodeForPublic =
       stateResult.lastSeenAt !== undefined
         ? { ...node, lastSeenAt: stateResult.lastSeenAt }
@@ -933,7 +866,20 @@ function scheduleBackground(
   }
 }
 
-/** 后台反查公网 IP 并一次性回填缺失的节点位置或云厂商（永不覆盖手填值）。 */
+/** 线上经 waitUntil 后台执行不阻塞响应；无 ExecutionContext 的单测中直接 await 保持断言确定性。 */
+async function runBackgroundOrAwait(
+  c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  task: Promise<unknown>,
+): Promise<void> {
+  const safeTask = task.catch(() => undefined);
+  try {
+    c.executionCtx.waitUntil(safeTask);
+  } catch {
+    await safeTask;
+  }
+}
+
+/** 后台反查公网 IP 并一次性条件回填缺失的节点位置或云厂商（COALESCE 永不覆盖手填值，#227/P2-14）。 */
 async function backfillNodeLocation(
   deps: AppDeps,
   nodeId: string,
@@ -941,6 +887,14 @@ async function backfillNodeLocation(
 ): Promise<void> {
   const detected = await lookupIpGeo(publicIp, deps.geoFetch);
   if (!detected.location && !detected.provider) return;
+  if (deps.nodes.backfillGeoIfEmpty) {
+    await deps.nodes.backfillGeoIfEmpty(nodeId, {
+      ...(detected.location ? { location: detected.location } : {}),
+      ...(detected.provider ? { provider: detected.provider } : {}),
+    });
+    forgetNode(deps, nodeId);
+    return;
+  }
   const latest = await deps.nodes.get(nodeId);
   if (!latest || (latest.location && latest.provider)) return;
   const patch: { location?: string; provider?: string } = {};
@@ -949,6 +903,18 @@ async function backfillNodeLocation(
   if (!patch.location && !patch.provider) return;
   await deps.nodes.update(nodeId, patch);
   forgetNode(deps, nodeId);
+}
+
+async function resolveProbeReads(
+  configsPromise: Promise<AppConfigSummaryRow[]>,
+  certsPromise: Promise<Certificate[]>,
+): Promise<[AppConfigSummaryRow[], Certificate[]]> {
+  // P2-10：D1 读失败时降级为空数组，单节点探测绝不返回 500
+  const [configsRes, certsRes] = await Promise.allSettled([configsPromise, certsPromise]);
+  return [
+    configsRes.status === 'fulfilled' ? configsRes.value : [],
+    certsRes.status === 'fulfilled' ? certsRes.value : [],
+  ];
 }
 
 /** 单节点轻量探活（供 /nodes/probe 并发池与 /nodes/:id/probe 单节点端点数共用）。 */
@@ -992,7 +958,7 @@ async function probeSingleNode(
         error,
         now: probedAt,
       });
-      const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
+      const [nodeConfigs, certs] = await resolveProbeReads(configsPromise, certsPromise);
       return {
         id: node.id,
         reachable: false,
@@ -1020,7 +986,7 @@ async function probeSingleNode(
     const parsed = agentStateSchema.safeParse(response.body);
     const parsedState = parsed.success ? parsed.data : null;
     const probedIp = deriveNodePublicIp(node, parsedState);
-    if (probedIp && !node.location) {
+    if (probedIp && (!node.location || !node.provider)) {
       probedPublicIpByNode?.set(node.id, probedIp);
     }
     const tls = classifyTlsProbe({
@@ -1028,7 +994,7 @@ async function probeSingleNode(
       reachable: true,
       now: probedAt,
     });
-    const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
+    const [nodeConfigs, certs] = await resolveProbeReads(configsPromise, certsPromise);
     return {
       id: node.id,
       reachable: true,
@@ -1059,7 +1025,7 @@ async function probeSingleNode(
       error: message,
       now: probedAt,
     });
-    const [nodeConfigs, certs] = await Promise.all([configsPromise, certsPromise]);
+    const [nodeConfigs, certs] = await resolveProbeReads(configsPromise, certsPromise);
     return {
       id: node.id,
       reachable: false,

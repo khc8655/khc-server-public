@@ -8,25 +8,25 @@ export class D1AuditRepo implements AuditRepo {
   constructor(private readonly db: D1Database) {}
 
   async log(entry: AuditEntry): Promise<void> {
-    await this.db
-      .prepare(
-        'INSERT INTO audit (at, actor, node_id, app, action, detail_json) VALUES (?, ?, ?, ?, ?, ?)',
-      )
-      .bind(
-        nowSec(),
-        entry.actor,
-        entry.nodeId ?? null,
-        entry.app ?? null,
-        entry.action,
-        entry.detail ? JSON.stringify(entry.detail) : null,
-      )
-      .run();
-    await this.db
-      .prepare(
-        'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
-      )
-      .bind(MAX_AUDIT_ROWS)
-      .run();
+    await this.db.batch([
+      this.db
+        .prepare(
+          'INSERT INTO audit (at, actor, node_id, app, action, detail_json) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          nowSec(),
+          entry.actor,
+          entry.nodeId ?? null,
+          entry.app ?? null,
+          entry.action,
+          entry.detail ? JSON.stringify(entry.detail) : null,
+        ),
+      this.db
+        .prepare(
+          'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
+        )
+        .bind(MAX_AUDIT_ROWS),
+    ]);
   }
 
   async list(input: { nodeId?: string | null; limit?: number } = {}): Promise<AuditRecord[]> {

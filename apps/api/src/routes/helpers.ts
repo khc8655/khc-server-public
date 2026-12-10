@@ -6,13 +6,40 @@ import { misconfigured, notFound } from '../lib/errors';
 import { nowSec } from '../lib/ids';
 
 const NODE_CACHE_TTL_MS = 15_000;
+const ADAPTERS_CACHE_TTL_MS = 10 * 60_000;
 
 interface NodeCacheEntry {
   node: StoredNode;
   at: number;
 }
 
+interface AdaptersCacheEntry {
+  adapters: unknown[];
+  at: number;
+}
+
 const nodeReadCache = new WeakMap<NodeRepo, Map<string, NodeCacheEntry>>();
+const adaptersReadCache = new WeakMap<NodeRepo, Map<string, AdaptersCacheEntry>>();
+
+/** 获取 isolate 内 10 分钟 /adapters 缓存（Agent 版本未变时适配器清单静态不变，#227）。 */
+export function getCachedAdapters(deps: AppDeps, nodeId: string): unknown[] | null {
+  const entry = adaptersReadCache.get(deps.nodes)?.get(nodeId);
+  if (!entry) return null;
+  if (Date.now() - entry.at >= ADAPTERS_CACHE_TTL_MS) {
+    adaptersReadCache.get(deps.nodes)?.delete(nodeId);
+    return null;
+  }
+  return entry.adapters;
+}
+
+export function setCachedAdapters(deps: AppDeps, nodeId: string, adapters: unknown[]): void {
+  let map = adaptersReadCache.get(deps.nodes);
+  if (!map) {
+    map = new Map();
+    adaptersReadCache.set(deps.nodes, map);
+  }
+  map.set(nodeId, { adapters, at: Date.now() });
+}
 
 /** 校验节点存在，返回内部记录（含 token 密文） */
 export async function requireNode(deps: AppDeps, nodeId: string): Promise<StoredNode> {
@@ -44,6 +71,7 @@ export async function getNodeCached(deps: AppDeps, nodeId: string): Promise<Stor
 /** 节点字段/地址变更后清掉本 isolate 缓存，保证同 isolate 紧邻只读立即见新值。 */
 export function forgetNode(deps: AppDeps, nodeId: string): void {
   nodeReadCache.get(deps.nodes)?.delete(nodeId);
+  adaptersReadCache.get(deps.nodes)?.delete(nodeId);
 }
 
 /** 批量探活写回 lastSeenAt 后同步更新缓存对象，确保 60s 节流判断读取一致字段。 */

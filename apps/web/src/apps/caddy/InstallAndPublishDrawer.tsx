@@ -468,18 +468,22 @@ export function InstallAndPublishDrawer({
       const upstream = `127.0.0.1:${st.localPort}`;
       const siteName = totalChecked === 1 ? app.id : `${app.id}-${ep.id}`;
 
-      await publishProxySite(hubId, {
-        name: siteName,
-        domain: normalizedDomain,
-        listenPort: st.listenPort,
-        upstream,
-        tls:
-          tlsMode === 'off'
-            ? { mode: 'off', cert: null }
-            : tlsMode === 'manual'
-              ? { mode: 'manual', cert: { $cert: certId } }
-              : { mode: 'auto', cert: null },
-      });
+      await publishProxySite(
+        hubId,
+        {
+          name: siteName,
+          domain: normalizedDomain,
+          listenPort: st.listenPort,
+          upstream,
+          tls:
+            tlsMode === 'off'
+              ? { mode: 'off', cert: null }
+              : tlsMode === 'manual'
+                ? { mode: 'manual', cert: { $cert: certId } }
+                : { mode: 'auto', cert: null },
+        },
+        { queryClient },
+      );
       if (cancelledRef.current) return;
 
       const baseUrl = buildPublishUrl(normalizedDomain, st.listenPort, tlsMode);

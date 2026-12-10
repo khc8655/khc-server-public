@@ -361,9 +361,19 @@ function mockApi(options: {
       }
       if (url === '/api/v1/nodes/tyo-1/overview') {
         const statePayload = (options.state ? options.state() : wireGuardState(options.peers.length > 0)) as Record<string, unknown>;
+        const mode = options.mode ?? 'wg';
         return json({
           node: tyoNode,
           ...statePayload,
+          mode: {
+            nodeId: 'tyo-1',
+            mode,
+            target: mode === 'wg' ? 'caddy' : 'wg',
+            reachable: true,
+            blockers: [],
+            warnings: [],
+            checkedAt: NOW,
+          },
           overview: {
             apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
             peers: { enabled: false, online: 0, total: 0, offline: [], interfaceName: null, listenPort: null, items: [] },

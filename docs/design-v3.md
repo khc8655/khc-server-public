@@ -90,9 +90,9 @@
 | 路由 | 说明 |
 |---|---|
 | `GET/POST /nodes`，`GET/PATCH/DELETE /nodes/:id` | 节点（名称、endpoint、绑定域名 `domain`、`accessMode`（domain/tunnel/ip）、`tunnelId`、`tlsCertId`（控制通道面板证书，0016）、`allowInsecure`、固定到期日期 `expiresAt`（YYYY-MM-DD）、主机位置 `location`（0017）、token 轮换）；tunnel 模式的 endpoint 由隧道域名推导，IP 直连必须显式 `allowInsecure`。`GET /nodes/geoip?ip=` 提供公网 IP 中文位置查询（跳过 Cloudflare 边缘段）。`GET /nodes` 与 `GET /nodes/:id` 额外携带 `summary`（D1 期望配置派生的模式/Peer/站点/转发计数，零节点连接；有配置行但条数为 0 时返回 0，未配置为 null；派生逻辑在 `lib/node-summary.ts`，读取走 `AppConfigRepo.listSummaries` 的明文 `summary_json`，旧行 NULL 才回退 `listForSummary` 解密） |
-| `POST /nodes/:id/probe`（及兼容 `POST /nodes/probe`） | 单节点轻量探活（并发读取节点 D1 配置/证书 + Agent `GET /state`，浏览器侧并发 pool ≤6 渐进渲染；成功才写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200；缺位置经 `waitUntil` 后台回填）。批量 `POST /nodes/probe`（单片 6 并发、10s 超时）保留作兼容过渡 |
-| `GET /nodes/:id/state` | 转发 Agent `/state`（3s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/probe` 口径一致） |
-| `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本） |
+| `POST /nodes/:id/probe` | 单节点轻量探活（并发读取节点 D1 配置/证书 + Agent `GET /state`，D1 读失败降级空数组不返 500；浏览器侧并发 pool ≤6 渐进渲染；成功才经 `waitUntil` 写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200；缺位置/云厂商经 `waitUntil` 条件 `COALESCE` 后台回填） |
+| `GET /nodes/:id/state` | 转发 Agent `/state`（10s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/:id/probe` 口径一致） |
+| `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本；Worker 按节点 10 分钟缓存 `/adapters`） |
 | `GET/PUT/DELETE /nodes/:id/apps/:app` | 读/存/删除应用配置（只写 D1 + revisions，不碰 Hub；`DELETE` 用于卸载后清理挂起配置与历史版本） |
 | `POST /nodes/:id/apps/:app/:action` | 转发 Agent；`action ∈ {plan, apply, install, uninstall, 以及适配器自定义动作}` |
 | `GET /nodes/:id/tasks/:tid` | 转发任务状态/日志 |

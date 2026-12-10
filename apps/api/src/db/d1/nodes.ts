@@ -121,6 +121,20 @@ export class D1NodeRepo implements NodeRepo {
     return this.get(id);
   }
 
+  async backfillGeoIfEmpty(
+    id: string,
+    patch: { location?: string; provider?: string },
+  ): Promise<void> {
+    if (!patch.location && !patch.provider) return;
+    await this.db
+      .prepare(
+        'UPDATE nodes SET location = COALESCE(location, ?), provider = COALESCE(provider, ?), updated_at = ? ' +
+          'WHERE id = ? AND (location IS NULL OR provider IS NULL)',
+      )
+      .bind(patch.location ?? null, patch.provider ?? null, nowSec(), id)
+      .run();
+  }
+
   async touchLastSeenBatch(ids: string[], at: number): Promise<void> {
     const unique = [...new Set(ids)].filter(Boolean);
     if (unique.length === 0) return;

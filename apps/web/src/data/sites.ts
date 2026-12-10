@@ -2,11 +2,11 @@
  * 节点站点（caddy-site 应用）完整数据层：
  * 配置规范化（旧 domain/upstream 自动升级）、/state 健康解析、Caddy 服务动作与配置导出。
  */
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { agentEnvelopeSchema, type AgentEnvelope, type AppConfig } from '@khc/contracts';
 import { apiRequest } from './client';
-import { fetchAppConfig, friendlyAgentError, saveAppConfig } from './apps';
-import { fetchHubState } from './hubs';
+import { fetchAppConfig, friendlyAgentError, rollbackApp, saveAppConfig } from './apps';
+import { markAppConfigApplied, writeBackAppConfig } from './queries';
 
 export const CADDY_SITE_APP = 'caddy-site';
 
@@ -1037,8 +1037,16 @@ function resolvePublishedSiteName(
 export async function publishProxySite(
   hubId: string,
   plan: PublishSitePlan,
+  options?: { queryClient?: QueryClient },
 ): Promise<PublishSiteOutcome> {
-  const current = await fetchAppConfig(hubId, CADDY_SITE_APP);
+  // 配置在 60s 内新鲜时直接复用缓存，跳过一次前置 GET（#227）
+  const current = options?.queryClient
+    ? await options.queryClient.ensureQueryData({
+        queryKey: ['hubs', hubId, 'apps', CADDY_SITE_APP] as const,
+        queryFn: () => fetchAppConfig(hubId, CADDY_SITE_APP),
+        staleTime: 60_000,
+      })
+    : await fetchAppConfig(hubId, CADDY_SITE_APP);
   const config = normalizeCaddyConfig(current?.config ?? null);
   const previous = config.sites;
   const { siteName, replaced } = resolvePublishedSiteName(plan, previous);
@@ -1054,16 +1062,43 @@ export async function publishProxySite(
     tls: plan.tls ?? { mode: 'auto', cert: null },
   });
   if (!site) throw new Error('域名不合法，未写入站点');
+  let d1Saved = false;
   try {
-    await saveCaddyConfig(hubId, upsertSite(config, site));
+    const saved = await saveCaddyConfig(
+      hubId,
+      upsertSite(config, site),
+      current?.rev !== undefined ? { baseRev: current.rev } : undefined,
+    );
+    d1Saved = true;
+    if (options?.queryClient) {
+      writeBackAppConfig(options.queryClient, hubId, saved);
+    }
     const applied = await runCaddyAction(hubId, 'apply');
     if (!applied.ok) throw new Error(envelopeErrorText(applied) ?? '站点应用失败');
+    if (options?.queryClient) {
+      markAppConfigApplied(options.queryClient, hubId, CADDY_SITE_APP);
+    }
   } catch (error) {
-    try {
-      await saveCaddyConfig(hubId, { sites: previous });
-      await runCaddyAction(hubId, 'apply');
-    } catch {
-      /* 回滚失败不掩盖原始错误：调用方仍会拿到第一条失败原因 */
+    if (d1Saved) {
+      try {
+        if (current?.rev) {
+          // 优先走单次 POST /rollback/:rev（省去 PUT + apply 两次串行往返，#227）
+          await rollbackApp(hubId, CADDY_SITE_APP, current.rev);
+          if (options?.queryClient) {
+            void options.queryClient.invalidateQueries({
+              queryKey: ['hubs', hubId, 'apps', CADDY_SITE_APP],
+            });
+          }
+        } else {
+          const restored = await saveCaddyConfig(hubId, { sites: previous });
+          if (options?.queryClient) {
+            writeBackAppConfig(options.queryClient, hubId, restored);
+          }
+          await runCaddyAction(hubId, 'apply');
+        }
+      } catch {
+        /* 回滚失败不掩盖原始错误：调用方仍会拿到第一条失败原因 */
+      }
     }
     throw error;
   }

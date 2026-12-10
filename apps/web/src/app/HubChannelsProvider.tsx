@@ -44,9 +44,11 @@ const HubChannelsContext = createContext<HubChannelsContextValue | null>(null);
 
 export function HubChannelsProvider({
   hubId,
+  pathname: pathnameProp,
   children,
 }: {
   hubId: string;
+  pathname?: string;
   children: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -79,7 +81,23 @@ export function HubChannelsProvider({
     enabled: false,
   });
 
-  const live = useHubSnapshot(hubId);
+  const pathname =
+    pathnameProp ?? (typeof window !== 'undefined' ? window.location.pathname : '');
+  // 10s 快照轮询仅在节点概况页、主机运维页或存在运行中任务时开启（#227）
+  const isMetricsRoute = (() => {
+    const parts = pathname.split('/').filter(Boolean);
+    if (parts[0] !== 'hubs' || !parts[1]) return true;
+    return parts.length === 2 || parts[2] === 'ops';
+  })();
+  const overviewHasRunningTasks = Boolean(
+    overviewQuery.data?.state?.tasks?.items?.some(
+      (task) => task.state === 'pending' || task.state === 'running',
+    ),
+  );
+  const live = useHubSnapshot(hubId, {
+    pollActive: isMetricsRoute || overviewHasRunningTasks,
+    seedState: overviewLive ? overviewQuery.data?.state : undefined,
+  });
   useMarkHubReachable(hubId, overviewLive ? overviewQuery.data?.reachable : undefined);
 
   const listHubStatus =

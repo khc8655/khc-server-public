@@ -53,7 +53,14 @@ export function snapshotRoutes(deps: AppDeps): Hono<AppBindings> {
     const entry: DedupeEntry = {
       startedAt: now,
       settledAt: null,
-      promise: callSnapshot(deps, node, token, force).finally(() => {
+      promise: callSnapshot(deps, node, token, force, (bgTask) => {
+        const safe = bgTask.catch(() => undefined);
+        try {
+          c.executionCtx.waitUntil(safe);
+        } catch {
+          // 单测中无 ExecutionContext 时由 callSnapshot 自行 await
+        }
+      }).finally(() => {
         entry.settledAt = Date.now();
       }),
     };
@@ -70,6 +77,7 @@ async function callSnapshot(
   node: StoredNode,
   token: string,
   force: boolean,
+  onBackgroundTask?: (promise: Promise<unknown>) => void,
 ): Promise<NodeSnapshotResponse> {
   try {
     const response = await deps.agent.call(node, token, 'GET', '/snapshot', undefined, {
@@ -96,11 +104,18 @@ async function callSnapshot(
         error,
       };
     }
-    // 租约最多每分钟落一次库：10s 轮询不放大 D1 写（打开工作区时的 /state 已刷新过）。
+    // 租约最多每分钟落一次库：10s 轮询不放大 D1 写，且通过 waitUntil 移出响应关键路径（#227）。
     const seenAt = nowSec();
     if (node.lastSeenAt === null || seenAt - node.lastSeenAt >= 60) {
-      await deps.nodes.update(node.id, { lastSeenAt: seenAt });
       node.lastSeenAt = seenAt;
+      const writeSeen = deps.nodes.touchLastSeenBatch
+        ? deps.nodes.touchLastSeenBatch([node.id], seenAt)
+        : deps.nodes.update(node.id, { lastSeenAt: seenAt });
+      if (onBackgroundTask) {
+        onBackgroundTask(writeSeen);
+      } else {
+        await writeSeen;
+      }
     }
     return {
       reachable: true,

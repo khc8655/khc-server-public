@@ -48,7 +48,14 @@ export const hubOverviewQueryOptions = (hubId: string) =>
 export const hubAppsQueryOptions = (hubId: string) =>
   queryOptions({
     queryKey: ['hubs', hubId, 'apps'],
-    queryFn: () => fetchHubApps(hubId),
+    queryFn: async ({ client }) => {
+      const list = await fetchHubApps(hubId);
+      // 列表已含全部 app_configs，同步回填单应用缓存消除 /apps -> /apps/<app> 串行瀑布（#227）
+      for (const app of list.apps) {
+        client.setQueryData(['hubs', hubId, 'apps', app.app], app);
+      }
+      return list;
+    },
     staleTime: 30_000,
     enabled: Boolean(hubId),
   });
@@ -207,33 +214,41 @@ function isHubStateSubKey(query: { queryKey: readonly unknown[] }): boolean {
 }
 
 /**
- * 写操作后统一刷新工作区运行态：
- * - 节点概况走 `/overview`（force 时直拉并回填 `['hubs', id]` 与 `['hubs', id, 'state']`）；
- * - 失效 `['hubs', hubId]` 前缀（应用配置、修订、模式等），但不重拉刚回填或会被 `/overview`
- *   回填的 `state`，避免多打一次 Agent `/state`；
- * - 失效首页依赖的 `['hubs']`（`/nodes` 计数）并清掉 `['hub-probe']`，回首页时强制重探，
- *   不再复用最长 30 秒的旧计数与旧「应用异常」（ui-audit A-01）。
+ * 写操作后统一刷新工作区运行态（#227 范围收敛）：
+ * - 首页探测缓存只移除当前节点 `itemsById[hubId]`，不再清掉全部 N 个节点；
+ * - 绝不失效 `state`、`snapshot`、`mode`（由 `/overview` 回填）与 `['hubs', hubId]`；
+ * - 支持通过 `scope.apps` 精确收窄应用配置失效范围，`invalidateHubsList: false` 跳过整表 `/nodes` 重拉。
  */
 export async function refreshHubRuntime(
   queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData' | 'removeQueries'>,
   hubId: string,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; apps?: string[]; invalidateHubsList?: boolean },
 ): Promise<void> {
-  queryClient.removeQueries({ queryKey: HUB_PROBE_CACHE_KEY, exact: true });
-  const global = queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
+  // 首页探测缓存只删当前变更节点，避免回到首页时 N 台未改动节点全部重探
+  queryClient.setQueryData<
+    (Record<string, unknown> & { itemsById?: Record<string, unknown> }) | undefined
+  >(HUB_PROBE_CACHE_KEY, (old) => {
+    if (!old?.itemsById || !(hubId in old.itemsById)) return old;
+    const nextItems = { ...old.itemsById };
+    delete nextItems[hubId];
+    return { ...old, itemsById: nextItems };
+  });
+  const global =
+    opts?.invalidateHubsList === false
+      ? Promise.resolve()
+      : queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
   let filled = false;
-  let filledMode = false;
   if (opts?.force) {
     try {
       const fresh = await fetchHubOverview(hubId, { force: true });
       queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
       fillHubOverviewCaches(queryClient, hubId, fresh);
       filled = true;
-      filledMode = Boolean(fresh.mode);
     } catch {
       // force 直拉失败时退回失效，由挂载中的 Provider 重试。
     }
   }
+  const appScope = opts?.apps ? new Set(opts.apps) : null;
   await Promise.all([
     global,
     queryClient.invalidateQueries({
@@ -241,8 +256,13 @@ export async function refreshHubRuntime(
       predicate: (query) => {
         if (isHubStateSubKey(query)) return false; // 由 /overview 回填，不单独打 /state
         const sub = query.queryKey[2];
-        if (filled && (sub === undefined || sub === 'overview')) return false;
-        if (filledMode && sub === 'mode') return false;
+        // snapshot / mode / 单节点详情均由 10s 快照或 /overview 回填，写操作后不再重复失效
+        if (sub === 'snapshot' || sub === 'mode' || sub === undefined) return false;
+        if (filled && sub === 'overview') return false;
+        if (appScope && sub === 'apps') {
+          const appName = query.queryKey[3];
+          return typeof appName === 'string' && appScope.has(appName);
+        }
         return true;
       },
     }),

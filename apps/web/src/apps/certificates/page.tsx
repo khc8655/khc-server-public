@@ -180,7 +180,7 @@ export default function CertificatesPage({
   });
 
   const cfAccountsQuery = useQuery({
-    queryKey: ['cf-dns', 'accounts'],
+    queryKey: ['cfDns', 'accounts'],
     queryFn: fetchCfDnsAccounts,
     enabled: Boolean(form),
   });

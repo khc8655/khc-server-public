@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.0] - 2026-12-10
+### Changed
+- 收敛全链路请求与冷启动开销（#227）：写后刷新按范围精准失效（只清变更节点探活、不重拉 `snapshot`/`mode`/节点详情）；10s 快照仅在概况页、运维页或有运行中任务时开启并首帧复用 `/overview`。
+- 静态资源 `/assets/*` 增加 `immutable` 长缓存，持久化缓存有效期延至 7 天，`/nodes` 与 `/auth/me` 并行拉取，悬停 30s 新鲜探活不重拉 `/overview`，3 个重型 data 模块改为动态导入移出首屏。
+- Worker 读写优化：`/apps` 缓存 `/adapters` 10 分钟并回填单应用；`resolveSecretRefs` 去重并发，`audit`/`markApplied` 合并写，`lastSeenAt`/GeoIP 异步化，会话校验直连主库；下线旧 `POST /nodes/probe`。
+
 ## [0.63.5] - 2026-12-10
 ### Fixed
 - 修复深色主题搭配经典灰/极光青/靛蓝主色时页面背景变浅的 CSS 优先级问题，并移除 AppShell 重复渲染的 `TotpDrawer` 实例（#226）。

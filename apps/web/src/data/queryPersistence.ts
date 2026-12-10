@@ -4,7 +4,7 @@ import { fillHubOverviewCaches } from './queries';
 
 export const PERSISTED_QUERY_CACHE_KEY = 'khc:rq-cache:v1';
 export const PERSISTED_SCHEMA_VERSION = 1;
-export const DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_STORAGE_BYTES = 512 * 1024;
 export const MAX_PERSISTED_HUB_OVERVIEWS = 8;
 

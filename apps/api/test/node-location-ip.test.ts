@@ -235,7 +235,8 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
     };
     expect(ovBody.overview.publicIp).toBe('198.51.100.88');
     expect(ovBody.node.location).toBeNull();
-    expect(pending).toHaveLength(1);
+    // lastSeenAt 与 GeoIP 均经 waitUntil 异步执行，不阻塞响应（#227）
+    expect(pending.length).toBeGreaterThanOrEqual(1);
     // 纯 Tunnel 节点未装 Caddy 时不虚报 caddy 服务
     expect(ovBody.overview.installedServices).toEqual([
       {
@@ -277,16 +278,13 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
     expect(geoFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('POST /nodes/probe 每次最多自动回填 2 台缺位置节点，旧 Agent 仅 IP 直连模式兜底字面 IP', async () => {
+  it('POST /nodes/:id/probe 旧 Agent 仅 IP 直连模式兜底字面 IP 异步回填位置', async () => {
     const geoFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('203.0.113.1')) {
         return new Response(JSON.stringify({ success: true, country: '美国', city: '圣何塞' }));
       }
-      if (url.includes('203.0.113.2')) {
-        return new Response(JSON.stringify({ success: true, country: '韩国', city: '首尔' }));
-      }
-      return new Response(JSON.stringify({ success: true, country: '德国', city: '法兰克福' }));
+      return new Response(JSON.stringify({ success: true, country: '韩国', city: '首尔' }));
     });
     const ctx = makeTestContext(undefined, undefined, geoFetch as unknown as typeof fetch);
     const cookie = await loginAsAdmin(ctx);
@@ -310,8 +308,6 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
       return ((await r.json()) as { node: { id: string } }).node;
     };
     const n1 = await mkIpNode('ip-1', '203.0.113.1');
-    const n2 = await mkIpNode('ip-2', '203.0.113.2');
-    const n3 = await mkIpNode('ip-3', '203.0.113.3');
     const { id: domainId } = await createNode(ctx, cookie);
 
     ctx.agent.handler = async () => ({
@@ -320,17 +316,32 @@ describe('节点主机位置、公网 IP 探测与服务派生（B1）', () => {
       body: { host: { hostname: 'legacy' }, adapters: [], ports: [] },
     });
 
+    const pending: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+      passThroughOnException: () => {},
+      props: {},
+    } as unknown as ExecutionContext;
+
     const probeRes = await ctx.app.request(
-      '/api/v1/nodes/probe',
+      `/api/v1/nodes/${n1.id}/probe`,
       { method: 'POST', headers: authHeaders(cookie) },
       ctx.env,
+      execCtx,
     );
     expect(probeRes.status).toBe(200);
+    await Promise.all(pending);
     expect((await ctx.nodes.get(n1.id))?.location).toBe('美国 · 圣何塞');
-    expect((await ctx.nodes.get(n2.id))?.location).toBe('韩国 · 首尔');
-    expect((await ctx.nodes.get(n3.id))?.location).toBeNull();
+
+    const domainProbe = await ctx.app.request(
+      `/api/v1/nodes/${domainId}/probe`,
+      { method: 'POST', headers: authHeaders(cookie) },
+      ctx.env,
+      execCtx,
+    );
+    expect(domainProbe.status).toBe(200);
     expect((await ctx.nodes.get(domainId))?.location).toBeNull();
-    expect(geoFetch).toHaveBeenCalledTimes(2);
+    expect(geoFetch).toHaveBeenCalledTimes(1);
   });
 
   it('ipwho.is 限流或失败时自动回退 get.geojs.io 与 api.ip.sb，并输出中文地点与命中缓存', async () => {

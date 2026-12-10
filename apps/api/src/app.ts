@@ -234,6 +234,8 @@ export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
     if (contentType.includes('text/html')) {
       headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
       headers.set('Pragma', 'no-cache');
+    } else if (c.req.path.startsWith('/assets/') && response.status === 200) {
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     }
     return new Response(response.body, { status: response.status, headers });
   });

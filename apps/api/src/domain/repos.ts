@@ -85,6 +85,7 @@ export interface NodeRepo {
   create(input: NewNode): Promise<StoredNode>;
   update(id: string, patch: NodePatch): Promise<StoredNode | null>;
   touchLastSeenBatch?(ids: string[], at: number): Promise<void>;
+  backfillGeoIfEmpty?(id: string, patch: { location?: string; provider?: string }): Promise<void>;
   remove(id: string): Promise<boolean>;
 }
 
@@ -136,6 +137,7 @@ export interface AppConfigRepo {
   /** 写入新配置：rev = 当前最大 rev + 1，同时落一条 revisions */
   put(nodeId: string, app: string, input: PutAppConfigInput): Promise<AppConfigRecord>;
   setAppliedRev(nodeId: string, app: string, rev: number | null): Promise<void>;
+  markApplied?(nodeId: string, app: string, rev: number): Promise<void>;
   /** 清空某个节点某应用的配置与修订历史（仅面板库，用于彻底重置）。 */
   delete(nodeId: string, app: string): Promise<boolean>;
   /** D6：写入/清除最近一次 apply 失败摘要 */

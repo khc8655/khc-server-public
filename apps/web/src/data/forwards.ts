@@ -9,7 +9,6 @@ import {
 } from '@khc/contracts';
 import { ApiError, apiRequest } from './client';
 import { fetchAppConfig, runAppAction, saveAppConfig } from './apps';
-import { fetchHubState } from './hubs';
 
 export const PORT_FORWARD_APP = 'port-forward';
 export const FORWARD_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;

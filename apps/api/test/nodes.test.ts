@@ -323,14 +323,14 @@ describe('nodes CRUD（v3）', () => {
       body: { ok: true, host: { hostname: 'hub-a' }, adapters: [], ports: [] },
     });
 
-    const spyUpdate = vi.spyOn(ctx.nodes, 'update');
+    const spyTouch = vi.spyOn(ctx.nodes, 'touchLastSeenBatch');
     const res1 = await ctx.app.request(`/api/v1/nodes/${id}/state`, { headers: authHeaders(cookie) }, ctx.env);
     expect(res1.status).toBe(200);
-    expect(spyUpdate).toHaveBeenCalledTimes(1);
+    expect(spyTouch).toHaveBeenCalledTimes(1);
 
     const res2 = await ctx.app.request(`/api/v1/nodes/${id}/state`, { headers: authHeaders(cookie) }, ctx.env);
     expect(res2.status).toBe(200);
-    expect(spyUpdate).toHaveBeenCalledTimes(1);
+    expect(spyTouch).toHaveBeenCalledTimes(1);
   });
 
   it('GET /state 附带控制面实测的 TLS 结论（https 探测成功 = verified）', async () => {

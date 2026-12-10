@@ -2,8 +2,8 @@
  *
  * 控制面（浏览器 -> Worker -> Hub）只在打开工作区时经 `/overview` 探测一次
  * （判断可写 + 更新可达租约），不做周期轮询。
- * 10 秒快照轮询统一经 Worker `/nodes/:id/snapshot` 转发（同源多标签经
- * BroadcastChannel 共享一个计时器，只有 leader 发请求）。
+ * 10 秒快照轮询统一经 Worker `/nodes/:id/snapshot` 转发（仅概况页、运维页或
+ * 存在运行中任务时开启，首帧复用 `/overview` 运行态，后台页签自动暂停）。
  */
 import type { SnapshotObservation, SnapshotStatus } from './snapshot';
 

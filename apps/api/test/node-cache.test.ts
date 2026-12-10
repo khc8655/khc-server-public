@@ -115,7 +115,7 @@ describe('B3-② 只读节点缓存（/snapshot、/state、/overview）与写后
     const headers = authHeaders(cookie);
     const node = await createNode(ctx, cookie);
 
-    const updateSpy = vi.spyOn(ctx.nodes, 'update');
+    const touchSpy = vi.spyOn(ctx.nodes, 'touchLastSeenBatch');
     ctx.agent.handler = async (_method, path) => {
       if (path === '/snapshot') return { status: 200, body: snapshotBody };
       return { status: 200, body: stateBody };
@@ -123,18 +123,18 @@ describe('B3-② 只读节点缓存（/snapshot、/state、/overview）与写后
 
     // 首次 /state 写入 lastSeenAt
     await ctx.app.request(`/api/v1/nodes/${node.id}/state`, { headers }, ctx.env);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(touchSpy).toHaveBeenCalledTimes(1);
 
     // 紧接着命中缓存多次，不应再写 D1
     await ctx.app.request(`/api/v1/nodes/${node.id}/state`, { headers }, ctx.env);
     await ctx.app.request(`/api/v1/nodes/${node.id}/overview`, { headers }, ctx.env);
     await ctx.app.request(`/api/v1/nodes/${node.id}/snapshot`, { headers }, ctx.env);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(touchSpy).toHaveBeenCalledTimes(1);
 
     // 超过 60s 后再调用允许再次刷新 lastSeenAt
     vi.advanceTimersByTime(61_000);
     await ctx.app.request(`/api/v1/nodes/${node.id}/state`, { headers }, ctx.env);
-    expect(updateSpy).toHaveBeenCalledTimes(2);
+    expect(touchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('更新全局隧道域名后节点只读缓存同步失效，立即 /state 用新域名', async () => {

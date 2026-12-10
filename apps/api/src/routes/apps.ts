@@ -35,7 +35,13 @@ import {
   throwAgentUpgradeRequired,
   type PreparedManifestAction,
 } from '../lib/manifest-lifecycle';
-import { getNodeCached, nodeToken, requireNode } from './helpers';
+import {
+  getCachedAdapters,
+  getNodeCached,
+  nodeToken,
+  requireNode,
+  setCachedAdapters,
+} from './helpers';
 import { throwAgentError } from './nodes';
 
 /** 内置动作 + 适配器自定义动作（如 client_config / rotate_peer） */
@@ -146,24 +152,34 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
 
   // 已安装的应用配置 + Agent 上的适配器清单
   router.get('/nodes/:id/apps', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
-    const records = await deps.apps.listByNode(node.id);
-    const token = await nodeToken(c.env, node);
-    let adapters: unknown[] = [];
+    const node = await getNodeCached(deps, c.req.param('id'));
+    const force = c.req.query('force') === '1' || c.req.query('force') === 'true';
+    const recordsPromise = deps.apps.listByNode(node.id);
+    const cachedAdapters = force ? null : getCachedAdapters(deps, node.id);
+    let adapters: unknown[] = cachedAdapters ?? [];
     let adaptersError: string | null = null;
-    try {
-      const response = await deps.agent.call(node, token, 'GET', '/adapters', undefined, {
-        timeoutMs: 3_000,
-      });
-      const body = response.body as { adapters?: unknown[] } | null;
-      if (Array.isArray(body?.adapters)) {
-        adapters = body.adapters.filter((item) => adapterInfoSchema.safeParse(item).success);
-      } else {
-        adaptersError = 'Agent /adapters 返回格式不合法';
-      }
-    } catch (error) {
-      adaptersError = unreachableMessage(error);
-    }
+    const adaptersPromise = cachedAdapters
+      ? Promise.resolve()
+      : (async () => {
+          try {
+            const token = await nodeToken(c.env, node);
+            const response = await deps.agent.call(node, token, 'GET', '/adapters', undefined, {
+              timeoutMs: 3_000,
+            });
+            const body = response.body as { adapters?: unknown[] } | null;
+            if (Array.isArray(body?.adapters)) {
+              adapters = body.adapters.filter((item) => adapterInfoSchema.safeParse(item).success);
+              if (adapters.length > 0) {
+                setCachedAdapters(deps, node.id, adapters);
+              }
+            } else {
+              adaptersError = 'Agent /adapters 返回格式不合法';
+            }
+          } catch (error) {
+            adaptersError = unreachableMessage(error);
+          }
+        })();
+    const [records] = await Promise.all([recordsPromise, adaptersPromise]);
     return c.json(
       appConfigListResponseSchema.parse({
         apps: records.map(toPublicApp),
@@ -371,11 +387,15 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
         });
       } else {
         const appliedRev = envelope.appliedRev ?? envelope.rev ?? payload.expectRev;
-        await deps.apps.setAppliedRev(node.id, app, appliedRev);
-        try {
-          await deps.apps.setLastApplyError(node.id, app, null);
-        } catch (writeError) {
-          console.warn('[apps] failed to clear last_apply_error', writeError);
+        if (deps.apps.markApplied) {
+          await deps.apps.markApplied(node.id, app, appliedRev);
+        } else {
+          await deps.apps.setAppliedRev(node.id, app, appliedRev);
+          try {
+            await deps.apps.setLastApplyError(node.id, app, null);
+          } catch (writeError) {
+            console.warn('[apps] failed to clear last_apply_error', writeError);
+          }
         }
         await deps.audit.log({
           actor: c.get('user').name,

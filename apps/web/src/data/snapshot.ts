@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { focusManager, useQuery } from '@tanstack/react-query';
-import { type AgentSnapshot, type NodeSnapshotResponse } from '@khc/contracts';
+import { type AgentSnapshot, type AgentState, type NodeSnapshotResponse } from '@khc/contracts';
 import { apiRequest } from './client';
 
 export const SNAPSHOT_POLL_MS = 10_000;
@@ -54,6 +54,10 @@ export interface SnapshotHookOptions {
   intervalMs?: number;
   maxPolls?: number;
   ringSize?: number;
+  /** 是否开启 10s 周期轮询（仅概况页、运维页或有运行中任务时开启，#227）。 */
+  pollActive?: boolean;
+  /** 来自 /overview 的首帧运行态，用于合成首帧并跳过重复的 t=0 /snapshot 请求（#227）。 */
+  seedState?: AgentState | null;
 }
 
 const INITIAL_STATE: SnapshotState = {
@@ -89,6 +93,16 @@ async function forwardSnapshot(hubId: string): Promise<AgentSnapshot> {
   return body.snapshot;
 }
 
+function synthesizeSnapshotFromState(state: AgentState | null | undefined): AgentSnapshot | null {
+  if (!state?.ops) return null;
+  return {
+    ts: Math.floor(Date.now() / 1000),
+    host: state.host,
+    ops: state.ops,
+    ...(state.tasks ? { tasks: state.tasks } : {}),
+  };
+}
+
 export function useHubSnapshot(
   hubId: string,
   options: SnapshotHookOptions = {},
@@ -96,6 +110,8 @@ export function useHubSnapshot(
   const intervalMs = options.intervalMs ?? SNAPSHOT_POLL_MS;
   const maxPolls = options.maxPolls ?? SNAPSHOT_MAX_POLLS;
   const ringSize = options.ringSize ?? SNAPSHOT_RING_SIZE;
+  const pollActive = options.pollActive ?? true;
+  const seededSnapshot = synthesizeSnapshotFromState(options.seedState);
 
   const [state, setState] = useState<SnapshotState>(() =>
     hubId ? { ...INITIAL_STATE, mode: 'forward' } : INITIAL_STATE,
@@ -108,6 +124,7 @@ export function useHubSnapshot(
   const hiddenRef = useRef(typeof document !== 'undefined' ? document.hidden : false);
   const manualRef = useRef(false);
   const lastAtRef = useRef<number | null>(null);
+  const seededHubRef = useRef<string | null>(null);
 
   useEffect(() => {
     pollCountRef.current = 0;
@@ -115,20 +132,44 @@ export function useHubSnapshot(
     hiddenRef.current = typeof document !== 'undefined' ? document.hidden : false;
     manualRef.current = false;
     lastAtRef.current = null;
+    seededHubRef.current = null;
     setHidden(hiddenRef.current);
     setState(hubId ? { ...INITIAL_STATE, mode: 'forward' } : INITIAL_STATE);
   }, [hubId]);
 
+  // 首帧复用 /overview 返回的 ops/tasks，省去进入工作区时的并发重复 /snapshot（#227）
+  useEffect(() => {
+    if (!hubId || !seededSnapshot || seededHubRef.current === hubId) return;
+    seededHubRef.current = hubId;
+    const at = Date.now();
+    lastAtRef.current = at;
+    setState((prev) => {
+      if (prev.snapshot !== null) return prev;
+      return {
+        ...prev,
+        mode: 'forward',
+        snapshot: seededSnapshot,
+        receivedAt: at,
+        lastAt: at,
+        error: null,
+        status: pollActive ? 'live' : 'stopped',
+        history: [pointFrom(seededSnapshot, at)].slice(-ringSize),
+      };
+    });
+  }, [hubId, pollActive, ringSize, seededSnapshot]);
+
   const { refetch } = useQuery({
     queryKey: ['hubs', hubId, 'snapshot'],
-    enabled: Boolean(hubId),
+    enabled: Boolean(hubId) && pollActive,
     retry: false,
-    staleTime: 0,
+    staleTime: seededSnapshot ? intervalMs : 0,
     gcTime: 0,
+    initialData: seededSnapshot ?? undefined,
+    initialDataUpdatedAt: seededSnapshot ? Date.now() : undefined,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchIntervalInBackground: false,
-    refetchInterval: hidden || state.capped ? false : intervalMs,
+    refetchInterval: !pollActive || hidden || state.capped ? false : intervalMs,
     queryFn: async () => {
       const manual = manualRef.current;
       manualRef.current = false;
@@ -180,6 +221,7 @@ export function useHubSnapshot(
       setHidden(nextHidden);
       focusManager.setFocused(!nextHidden);
       if (
+        pollActive &&
         !nextHidden &&
         !cappedRef.current &&
         (lastAtRef.current === null || Date.now() - lastAtRef.current >= intervalMs)
@@ -192,7 +234,7 @@ export function useHubSnapshot(
       document.removeEventListener('visibilitychange', onVisibility);
       focusManager.setFocused(true);
     };
-  }, [hubId, intervalMs, refetch]);
+  }, [hubId, intervalMs, pollActive, refetch]);
 
   const refresh = useCallback(() => {
     if (!hubId) return;

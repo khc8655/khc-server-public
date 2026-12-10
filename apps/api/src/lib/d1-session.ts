@@ -6,11 +6,16 @@ export const D1_BOOKMARK_MAX_AGE_SEC = SESSION_TTL_SEC;
 
 const D1_BOOKMARK_RE = /^[A-Za-z0-9._~:+/=-]{1,256}$/;
 
-const sessionStorage = new AsyncLocalStorage<D1DatabaseSession>();
+const sessionStorage = new AsyncLocalStorage<D1DatabaseSession | undefined>();
 
 /** 在单个请求的异步上下文内绑定 D1 会话，避免污染 isolate 单例。 */
 export function runWithD1Session<T>(session: D1DatabaseSession, fn: () => T): T {
   return sessionStorage.run(session, fn);
+}
+
+/** 强制在当前异步子树内绕过读副本会话、直连主库（用于 session_epoch 等强一致安全校验，#225/P2-15）。 */
+export function runWithPrimaryD1<T>(fn: () => T): T {
+  return sessionStorage.run(undefined, fn);
 }
 
 /** 读取当前请求绑定的 D1 会话；无请求上下文或直连主库路径时返回 undefined。 */

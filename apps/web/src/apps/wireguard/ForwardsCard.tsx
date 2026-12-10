@@ -125,7 +125,7 @@ export function ForwardsCard({
   const toast = useToast();
 
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
-  const hubQuery = useQuery(hubQueryOptions(hubId));
+  const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   // 未配置 port-forward 时不预取配置（避免每次打开内网穿透页产生 404 噪音）；
   // 已配置或应用清单读取失败时才按需拉取。
   const forwardConfigured = appsQuery.data?.apps.some((item) => item.app === PORT_FORWARD_APP);

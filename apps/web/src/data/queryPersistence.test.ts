@@ -261,7 +261,7 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
         entries: [{ queryKey: ['hubs'], dataUpdatedAt: 1_000, data: [] }],
       }),
     );
-    expect(hydratePersistedQueries(new QueryClient(), { now: () => 1_000 + 25 * 3600_000 })).toBe(0);
+    expect(hydratePersistedQueries(new QueryClient(), { now: () => 1_000 + 8 * 24 * 3600_000 })).toBe(0);
     expect(window.localStorage.getItem(PERSISTED_QUERY_CACHE_KEY)).toBeNull();
 
     // 坏存储不崩溃

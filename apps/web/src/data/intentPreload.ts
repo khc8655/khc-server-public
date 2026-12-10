@@ -9,18 +9,16 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { Node, NodeProbeItem } from '@khc/contracts';
 import { appManifestsQueryOptions } from './appManifests';
 import { certificatesQueryOptions } from './certs';
-import { forwardConfigQueryOptions } from './forwards';
 import {
   HUB_PROBE_CACHE_KEY,
   appConfigQueryOptions,
   hubOverviewQueryOptions,
 } from './queries';
-import { caddyConfigQueryOptions } from './sites';
 import { sshKeysQueryOptions } from './sshKeys';
 import { tunnelsQueryOptions } from './tunnels';
-import { wireGuardConfigQueryOptions } from './wireguard';
 
 export const INTENT_PRELOAD_DELAY_MS = 65;
+const PROBE_FRESH_SKIP_OVERVIEW_MS = 30_000;
 
 export interface IntentPreloadOptions {
   preloadRoute?: (opts: { href: string }) => Promise<unknown>;
@@ -37,9 +35,17 @@ function shouldPrefetchLiveHub(
   if (allowLiveHubPrefetch === false) return false;
   const probeCache = queryClient.getQueryData<{
     itemsById?: Record<string, NodeProbeItem>;
+    at?: number;
   }>(HUB_PROBE_CACHE_KEY);
   const probed = probeCache?.itemsById?.[hubId];
-  if (probed) return probed.reachable;
+  if (probed) {
+    if (!probed.reachable) return false;
+    // 首页探活 30s 内新鲜时悬停只预载路由代码，不再重复发 /overview 打一次 Agent /state（#227）
+    if (typeof probeCache?.at === 'number' && Date.now() - probeCache.at < PROBE_FRESH_SKIP_OVERVIEW_MS) {
+      return false;
+    }
+    return true;
+  }
 
   const hubs = queryClient.getQueryData<Node[]>(['hubs']);
   const node = hubs?.find((item) => item.id === hubId);
@@ -93,15 +99,25 @@ export function preloadHrefIntent(
     }
     const sub = parts[2];
     if (sub === 'sites' || sub === 'services' || sub === 'certs') {
-      void queryClient.prefetchQuery(caddyConfigQueryOptions(hubId)).catch(() => undefined);
+      void import('./sites')
+        .then(({ caddyConfigQueryOptions }) => queryClient.prefetchQuery(caddyConfigQueryOptions(hubId)))
+        .catch(() => undefined);
       return;
     }
     if (sub === 'wireguard' || sub === 'peers') {
-      void queryClient.prefetchQuery(wireGuardConfigQueryOptions(hubId)).catch(() => undefined);
+      void import('./wireguard')
+        .then(({ wireGuardConfigQueryOptions }) =>
+          queryClient.prefetchQuery(wireGuardConfigQueryOptions(hubId)),
+        )
+        .catch(() => undefined);
       return;
     }
     if (sub === 'forwards') {
-      void queryClient.prefetchQuery(forwardConfigQueryOptions(hubId)).catch(() => undefined);
+      void import('./forwards')
+        .then(({ forwardConfigQueryOptions }) =>
+          queryClient.prefetchQuery(forwardConfigQueryOptions(hubId)),
+        )
+        .catch(() => undefined);
       return;
     }
     if (sub === 'apps' && parts[3]) {

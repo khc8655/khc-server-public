@@ -72,7 +72,7 @@ describe('intentPreload 悬停/聚焦意图预热', () => {
     expect(trigger).toHaveBeenCalledTimes(1);
   });
 
-  it('preloadHrefIntent 预加载路由 chunk 与只读数据，并跳过离线/待接入节点 /overview 预取', () => {
+  it('preloadHrefIntent 预加载路由 chunk 与只读数据，并跳过离线/待接入及 30s 新鲜探活节点的 /overview 预取', async () => {
     const qc = new QueryClient();
     const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockResolvedValue(undefined);
     qc.setQueryData(
@@ -136,16 +136,25 @@ describe('intentPreload 悬停/聚焦意图预热', () => {
     expect(prefetchSpy).toHaveBeenCalledTimes(1);
     expect(prefetchSpy.mock.calls[0]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'overview']);
 
+    // #227：首页探活 30s 内新鲜时，悬停只预载路由 chunk，不再重复预取 /overview
+    qc.setQueryData(['hub-probe'], {
+      itemsById: { 'nd-online': { id: 'nd-online', reachable: true } },
+      at: Date.now(),
+    });
+    preloadHrefIntent('/hubs/nd-online', { preloadRoute, queryClient: qc });
+    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+
     preloadHrefIntent('/hubs/nd-offline', { preloadRoute, queryClient: qc });
     preloadHrefIntent('/hubs/nd-pending', { preloadRoute, queryClient: qc });
-    expect(preloadRoute).toHaveBeenCalledTimes(3);
+    expect(preloadRoute).toHaveBeenCalledTimes(4);
     expect(prefetchSpy).toHaveBeenCalledTimes(1);
 
     preloadHrefIntent('/hubs/nd-online/sites', { preloadRoute, queryClient: qc });
-    expect(prefetchSpy).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(2));
     expect(prefetchSpy.mock.calls[1]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'caddy-site']);
 
     preloadHrefIntent('/hubs/nd-online/wireguard', { preloadRoute, queryClient: qc });
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(3));
     expect(prefetchSpy.mock.calls[2]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'wireguard']);
 
     preloadHrefIntent('/settings?tab=certs', { preloadRoute, queryClient: qc });

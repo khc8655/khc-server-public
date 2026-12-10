@@ -2,461 +2,54 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { D1NodeRepo } from '../src/db/d1/nodes';
 import { resetRateLimitForTests } from '../src/lib/rate-limit';
 import { HubUnreachableError } from '../src/lib/node-client';
+import { resolveSecretRefs } from '../src/lib/secret-refs';
 import { authHeaders, createNode, loginAsAdmin, makeTestContext } from './helpers/context';
 
 beforeEach(() => resetRateLimitForTests());
 
-describe('POST /nodes/probe（一次请求批量探测）', () => {
-  const stateBody = {
-    host: { hostname: 'hub' },
-    adapters: [
-      {
-        name: 'wireguard',
-        version: '1.0.0',
-        status: { installed: false, running: false },
-      },
-      {
-        name: 'caddy-site',
-        version: '1.0.0',
-        status: {
-          installed: true,
-          running: true,
-          siteHealth: [
-            {
-              name: 'app-1',
-              domain: 'app.example.com',
-              state: 'ok',
-              status: 200,
-              upstreams: ['127.0.0.1:8080'],
-            },
-          ],
-        },
-      },
-      { name: 'host-ops', version: '1.0.0' },
-    ],
-    ports: [],
-  };
-
-  it('逐节点返回可达结果与应用状态；只有成功的节点更新 lastSeenAt', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const headers = authHeaders(cookie);
-    const first = await createNode(ctx, cookie);
-    const second = await createNode(ctx, cookie);
-
-    ctx.agent.handler = async (_method, path, _body, node) => {
-      if (path !== '/state') return { status: 404, body: {} };
-      if (node?.id === second.id) {
-        throw new HubUnreachableError('Hub 不可达', { direct: 'ECONNREFUSED' });
-      }
-      return { status: 200, body: stateBody };
-    };
-
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers },
-      ctx.env,
-    );
-    expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    const body = (await res.json()) as {
-      probedAt: number;
-      nodes: Array<{
-        id: string;
-        reachable: boolean;
-        error: string | null;
-        lastSeenAt: number | null;
-        apps?: Array<{ name: string; installed: boolean | null; running: boolean | null }>;
-      }>;
-    };
-    expect(body.nodes).toHaveLength(2);
-    const ok = body.nodes.find((n) => n.id === first.id);
-    const bad = body.nodes.find((n) => n.id === second.id);
-    expect(ok?.reachable).toBe(true);
-    expect(ok?.error).toBeNull();
-    expect(ok?.lastSeenAt).toBe(body.probedAt);
-    // 只透出 name/installed/running，未上报的字段为 null（不伪造）
-    expect(ok?.apps).toEqual([
-      { name: 'wireguard', installed: false, running: false },
-      { name: 'caddy-site', installed: true, running: true },
-      { name: 'host-ops', installed: null, running: null },
-    ]);
-    expect(bad?.reachable).toBe(false);
-    expect(bad?.error).toContain('Hub 不可达');
-    expect(bad?.apps).toBeUndefined();
-
-    const storedFirst = await ctx.nodes.get(first.id);
-    const storedSecond = await ctx.nodes.get(second.id);
-    expect(storedFirst?.lastSeenAt).toBe(body.probedAt);
-    expect(storedSecond?.lastSeenAt).toBeNull();
-  });
-
-  it('只访问 Agent /state（一次调用同时拿可达性与应用状态）', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    await createNode(ctx, cookie);
-    ctx.agent.handler = async () => ({ status: 200, body: stateBody });
-    await ctx.app.request('/api/v1/nodes/probe', { method: 'POST', headers: authHeaders(cookie) }, ctx.env);
-    expect(ctx.agent.requests.map((request) => request.path)).toEqual(['/state']);
-    // /state 比 /health 重（systemctl/ps/df），沿用状态页的 10s 预算。
-    expect(ctx.agent.requests[0]?.timeoutMs).toBe(10_000);
-  });
-
-  it('/state 返回非 2xx：标离线且不带 apps，不影响 lastSeenAt', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const node = await createNode(ctx, cookie);
-    ctx.agent.handler = async () => ({ status: 500, body: { error: 'boom' } });
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      nodes: Array<{ reachable: boolean; error: string | null; apps?: unknown }>;
-    };
-    expect(body.nodes[0]?.reachable).toBe(false);
-    expect(body.nodes[0]?.error).toContain('HTTP 500');
-    expect(body.nodes[0]?.apps).toBeUndefined();
-    expect((await ctx.nodes.get(node.id))?.lastSeenAt).toBeNull();
-  });
-
-  it('/state 结构不合法：可达仍为 true，apps 为空数组（不伪造状态）', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    await createNode(ctx, cookie);
-    ctx.agent.handler = async () => ({ status: 200, body: { ok: true } });
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    const body = (await res.json()) as {
-      nodes: Array<{ reachable: boolean; apps?: unknown[] }>;
-    };
-    expect(body.nodes[0]?.reachable).toBe(true);
-    expect(body.nodes[0]?.apps).toEqual([]);
-  });
-
-  it('未登录返回 401', async () => {
-    const ctx = makeTestContext();
-    const res = await ctx.app.request('/api/v1/nodes/probe', { method: 'POST' }, ctx.env);
-    expect(res.status).toBe(401);
-  });
-
-  it('没有节点时返回空列表而不是 5xx', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { nodes: unknown[]; expiringCerts?: unknown[] };
-    expect(body.nodes).toEqual([]);
-    expect(body.expiringCerts).toEqual([]);
-  });
-
-  it('返回每节点同源 projection（502 异常/Peer/转发/证书）与顶层 expiringCerts（含已过期和未归属证书）', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    const headers = authHeaders(cookie);
-    const onlineNode = await createNode(ctx, cookie);
-    const offlineNode = await createNode(ctx, cookie);
-    await ctx.nodes.update(onlineNode.id, { domain: 'on.example.com' });
-
-    const now = Math.floor(Date.now() / 1000);
-    await ctx.apps.put(onlineNode.id, 'caddy-site', {
-      schemaVersion: 1,
-      actor: 'admin',
-      config: {
-        sites: [
-          { name: 'ok-site', kind: 'proxy', domains: ['ok.example.com'], upstreams: ['127.0.0.1:8080'] },
-          { name: 'down-502', kind: 'proxy', domains: ['bad.example.com'], upstreams: ['127.0.0.1:8081'] },
+const stateBody = {
+  host: { hostname: 'hub', publicIp: '198.51.100.10' },
+  adapters: [
+    {
+      name: 'wireguard',
+      version: '1.0.0',
+      status: { installed: false, running: false },
+    },
+    {
+      name: 'caddy-site',
+      version: '1.0.0',
+      status: {
+        installed: true,
+        running: true,
+        siteHealth: [
+          {
+            name: 'app-1',
+            domain: 'app.example.com',
+            state: 'ok',
+            status: 200,
+            upstreams: ['127.0.0.1:8080'],
+          },
         ],
       },
-    });
-    await ctx.apps.put(onlineNode.id, 'wireguard', {
-      schemaVersion: 1,
-      actor: 'admin',
-      config: {
-        enabled: true,
-        interface: { name: 'wg0', listenPort: 51820 },
-        peers: [
-          { name: 'p1', enabled: true },
-          { name: 'p2', enabled: true },
-        ],
-      },
-    });
-    await ctx.apps.put(offlineNode.id, 'caddy-site', {
-      schemaVersion: 1,
-      actor: 'admin',
-      config: {
-        sites: [{ name: 'off-site', kind: 'proxy', domains: ['off.example.com'], upstreams: ['127.0.0.1:9000'] }],
-      },
-    });
-    await ctx.certs.create({
-      name: 'node-cert',
-      domains: ['on.example.com'],
-      issuer: 'acme',
-      notAfter: now + 7 * 86_400,
-      certPem: 'CERT',
-      keyPem: 'KEY',
-      sourceNodeId: onlineNode.id,
-    });
-    await ctx.certs.create({
-      name: 'unattached-expired',
-      domains: ['orphan.example.com'],
-      issuer: 'manual',
-      notAfter: now - 2 * 86_400,
-      certPem: 'CERT',
-      keyPem: 'KEY',
-      sourceNodeId: null,
-    });
-    await ctx.certs.create({
-      name: 'healthy-cert',
-      domains: ['far.example.com'],
-      issuer: 'acme',
-      notAfter: now + 60 * 86_400,
-      certPem: 'CERT',
-      keyPem: 'KEY',
-      sourceNodeId: null,
-    });
+    },
+    { name: 'host-ops', version: '1.0.0' },
+  ],
+  ports: [],
+};
 
-    ctx.agent.handler = async (_method, _path, _body, node) => {
-      if (node?.id === offlineNode.id) {
-        throw new HubUnreachableError('Hub 不可达', { direct: 'ECONNREFUSED' });
-      }
-      return {
-        status: 200,
-        body: {
-          host: { hostname: 'on' },
-          adapters: [
-            {
-              name: 'caddy-site',
-              version: '1.2.0',
-              status: {
-                siteHealth: [
-                  { name: 'ok-site', domain: 'ok.example.com', state: 'ok', status: 200, upstreams: ['127.0.0.1:8080'] },
-                  { name: 'down-502', domain: 'bad.example.com', state: 'warn', status: 502, upstreams: ['127.0.0.1:8081'] },
-                ],
-              },
-            },
-            {
-              name: 'wireguard',
-              version: '1.0.0',
-              status: {
-                peers: [
-                  { name: 'p1', online: true },
-                  { name: 'p2', online: false },
-                ],
-              },
-            },
-          ],
-          ports: [],
-        },
-      };
-    };
-
-    const res = await ctx.app.request('/api/v1/nodes/probe', { method: 'POST', headers }, ctx.env);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      nodes: Array<{
-        id: string;
-        reachable: boolean;
-        projection?: {
-          apps: { online: number | null; total: number; issues: Array<{ name: string; status: number | null }> };
-          peers: { online: number | null; total: number; offline: string[] };
-          certs: { count: number; soonestDaysLeft: number | null };
-          accessCert: { daysLeft: number | null; tlsState: string };
-        };
-      }>;
-      expiringCerts?: Array<{ name: string; daysLeft: number; nodeId: string | null }>;
-    };
-
-    const on = body.nodes.find((n) => n.id === onlineNode.id);
-    const off = body.nodes.find((n) => n.id === offlineNode.id);
-    expect(on?.projection?.apps).toEqual({
-      online: 1,
-      total: 2,
-      issues: [{ name: 'down-502', domain: 'bad.example.com', state: 'warn', status: 502 }],
-      staticCount: 0,
-      redirectCount: 0,
-    });
-    expect(on?.projection?.peers).toMatchObject({ online: 1, total: 2, offline: ['p2'] });
-    expect(on?.projection?.certs).toMatchObject({ count: 1, soonestDaysLeft: 7 });
-    expect(on?.projection?.accessCert).toEqual({ daysLeft: 7, tlsState: 'verified' });
-
-    // 离线节点也保留 D1 配置投影，online 为 null
-    expect(off?.reachable).toBe(false);
-    expect(off?.projection?.apps).toEqual({
-      online: null,
-      total: 1,
-      issues: [],
-      staticCount: 0,
-      redirectCount: 0,
-    });
-
-    // 顶层临期/已过期证书包含无归属证书且不含 >14 天的证书
-    expect(body.expiringCerts?.map((c) => c.name)).toEqual(['unattached-expired', 'node-cert']);
-    expect(body.expiringCerts?.[0]).toMatchObject({ name: 'unattached-expired', nodeId: null });
-    expect(body.expiringCerts?.[0]?.daysLeft).toBeLessThan(0);
-  });
-
-  it('B3-① 滑动并发池（上限 6）：不触发固定分批队头阻塞且保持输入顺序', async () => {
+describe('POST /nodes/:id/probe & GET /certs/expiring（单节点探活与 #227 优化）', () => {
+  it('已下线旧批量接口 POST /nodes/probe（返回 404）', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const created = [];
-    for (let i = 0; i < 8; i += 1) {
-      created.push(await createNode(ctx, cookie));
-    }
-    const listOrder = (await ctx.nodes.list()).map((n) => n.id);
-    const slowIds = new Set([listOrder[0], listOrder[4]]);
-
-    let inflight = 0;
-    let maxInflight = 0;
-    ctx.agent.handler = async (_method, _path, _body, node) => {
-      inflight += 1;
-      if (inflight > maxInflight) maxInflight = inflight;
-      try {
-        const delayMs = node && slowIds.has(node.id) ? 240 : 25;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        return { status: 200, body: stateBody };
-      } finally {
-        inflight -= 1;
-      }
-    };
-
-    const t0 = Date.now();
     const res = await ctx.app.request(
       '/api/v1/nodes/probe',
       { method: 'POST', headers: authHeaders(cookie) },
       ctx.env,
     );
-    const elapsedMs = Date.now() - t0;
-    expect(res.status).toBe(200);
-    // 并行池同时跑 index 0 和 index 4，耗时约 240ms；固定 4 并发两批需要 ~480ms。
-    expect(elapsedMs).toBeLessThan(410);
-    expect(maxInflight).toBe(6);
-
-    const body = (await res.json()) as { nodes: Array<{ id: string; reachable: boolean }> };
-    expect(body.nodes.map((n) => n.id)).toEqual(listOrder);
-    expect(body.nodes.every((n) => n.reachable)).toBe(true);
+    expect(res.status).toBe(404);
   });
 
-  it('B3-① 并发池中单节点抛错/非 2xx 只影响该节点，其余照常成功', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    for (let i = 0; i < 8; i += 1) {
-      await createNode(ctx, cookie);
-    }
-    const listOrder = (await ctx.nodes.list()).map((n) => n.id);
-    const throwId = listOrder[1];
-    const httpErrId = listOrder[6];
-
-    ctx.agent.handler = async (_method, _path, _body, node) => {
-      if (node?.id === throwId) {
-        throw new HubUnreachableError('Hub 不可达', { direct: 'ETIMEDOUT' });
-      }
-      if (node?.id === httpErrId) {
-        return { status: 502, body: { error: 'bad gateway' } };
-      }
-      return { status: 200, body: stateBody };
-    };
-
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      nodes: Array<{ id: string; reachable: boolean; error: string | null }>;
-    };
-    expect(body.nodes.map((n) => n.id)).toEqual(listOrder);
-    for (const item of body.nodes) {
-      if (item.id === throwId || item.id === httpErrId) {
-        expect(item.reachable).toBe(false);
-        expect(item.error).toBeTruthy();
-      } else {
-        expect(item.reachable).toBe(true);
-        expect(item.error).toBeNull();
-      }
-    }
-  });
-
-  it('多个在线节点仅调用 1 次 touchLastSeenBatch 批量写回；D1 走单条 IN 更新', async () => {
-    const ctx = makeTestContext();
-    const cookie = await loginAsAdmin(ctx);
-    for (let i = 0; i < 4; i += 1) {
-      await createNode(ctx, cookie);
-    }
-    const batchSpy = vi.spyOn(ctx.nodes, 'touchLastSeenBatch');
-    const updateSpy = vi.spyOn(ctx.nodes, 'update');
-    ctx.agent.handler = async () => ({ status: 200, body: stateBody });
-
-    const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
-      { method: 'POST', headers: authHeaders(cookie) },
-      ctx.env,
-    );
-    expect(res.status).toBe(200);
-    expect(batchSpy).toHaveBeenCalledTimes(1);
-    expect(batchSpy.mock.calls[0]?.[0]).toHaveLength(4);
-    expect(updateSpy).not.toHaveBeenCalled();
-
-    const executedSql: Array<{ sql: string; params: unknown[] }> = [];
-    const fakeD1 = {
-      prepare(sql: string) {
-        return {
-          bind: (...params: unknown[]) => ({
-            run: async () => {
-              executedSql.push({ sql, params });
-              return { success: true };
-            },
-          }),
-        };
-      },
-    } as unknown as D1Database;
-    const d1Repo = new D1NodeRepo(fakeD1);
-    await d1Repo.touchLastSeenBatch(['nd-1', 'nd-2', 'nd-1'], 1700000100);
-    expect(executedSql).toHaveLength(1);
-    expect(executedSql[0]?.sql).toBe(
-      'UPDATE nodes SET last_seen_at = ?, updated_at = ? WHERE id IN (?, ?)',
-    );
-    expect(executedSql[0]?.params[0]).toBe(1700000100);
-    expect(executedSql[0]?.params.slice(2)).toEqual(['nd-1', 'nd-2']);
-  });
-});
-
-describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并发探测）', () => {
-  const stateBody = {
-    host: { hostname: 'hub-single', publicIp: '198.51.100.77' },
-    adapters: [
-      {
-        name: 'caddy-site',
-        version: '1.0.0',
-        status: {
-          installed: true,
-          running: true,
-          siteHealth: [
-            {
-              name: 'app-1',
-              domain: 'app.example.com',
-              state: 'ok',
-              status: 200,
-              upstreams: ['127.0.0.1:8080'],
-            },
-          ],
-        },
-      },
-    ],
-    ports: [],
-  };
-
-  it('单节点在线探测只更新当前节点 lastSeenAt 且遵守 60s 节流；离线不写 D1', async () => {
+  it('POST /nodes/:id/probe 返回可达结果、应用状态与同源 projection，60s 节流写 lastSeenAt', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
     const headers = authHeaders(cookie);
@@ -464,28 +57,27 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
     const other = await createNode(ctx, cookie);
     await ctx.apps.put(fast.id, 'caddy-site', {
       schemaVersion: 1,
-      actor: 'admin',
       config: {
-        sites: [{ name: 'app-1', kind: 'proxy', domains: ['app.example.com'], upstreams: ['127.0.0.1:8080'] }],
+        sites: [
+          { name: 'app-1', domains: ['app.example.com'], listenPort: 443, enabled: true },
+        ],
       },
+      actor: 'admin',
     });
 
+    const batchSpy = vi.spyOn(ctx.nodes, 'touchLastSeenBatch');
     ctx.agent.handler = async (_method, path, _body, node) => {
-      if (path !== '/state') return { status: 404, body: {} };
-      if (node?.id === other.id) {
-        throw new HubUnreachableError('Hub 不可达', { direct: 'ECONNREFUSED' });
-      }
-      return { status: 200, body: stateBody };
+      expect(path).toBe('/state');
+      if (node?.id === fast.id) return { status: 200, body: stateBody };
+      throw new HubUnreachableError('Hub 不可达', { direct: 'ECONNREFUSED' });
     };
 
-    const batchSpy = vi.spyOn(ctx.nodes, 'touchLastSeenBatch');
     const okRes = await ctx.app.request(
       `/api/v1/nodes/${fast.id}/probe`,
       { method: 'POST', headers },
       ctx.env,
     );
     expect(okRes.status).toBe(200);
-    expect(okRes.headers.get('cache-control')).toBe('no-store');
     const okBody = (await okRes.json()) as {
       probedAt: number;
       node: {
@@ -498,7 +90,11 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
     };
     expect(okBody.node.id).toBe(fast.id);
     expect(okBody.node.reachable).toBe(true);
-    expect(okBody.node.apps?.map((a) => a.name)).toEqual(['caddy-site']);
+    expect(okBody.node.apps?.map((a) => a.name)).toEqual(['wireguard', 'caddy-site', 'host-ops']);
+    expect(okBody.node.apps?.find((a) => a.name === 'caddy-site')).toMatchObject({
+      installed: true,
+      running: true,
+    });
     expect(okBody.node.projection?.apps).toMatchObject({ total: 1, online: 1 });
     expect((await ctx.nodes.get(fast.id))?.lastSeenAt).toBe(okBody.probedAt);
     expect((await ctx.nodes.get(other.id))?.lastSeenAt).toBeNull();
@@ -529,7 +125,34 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
     expect((await ctx.nodes.get(other.id))?.lastSeenAt).toBeNull();
   });
 
-  it('POST /nodes/:id/probe 未鉴权 401、不存在 404，并通过 waitUntil 异步回填位置不阻塞响应', async () => {
+  it('Agent /state 返回非 2xx 或 D1 读异常时，单节点探测降级返回 200 绝不 500（P2-10）', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const headers = authHeaders(cookie);
+    const { id } = await createNode(ctx, cookie);
+
+    // 1) Agent 返回 401 -> reachable=false，不更新 lastSeenAt
+    ctx.agent.handler = async () => ({ status: 401, body: { error: { code: 'unauthorized' } } });
+    const res401 = await ctx.app.request(`/api/v1/nodes/${id}/probe`, { method: 'POST', headers }, ctx.env);
+    expect(res401.status).toBe(200);
+    const body401 = (await res401.json()) as { node: { reachable: boolean; apps?: unknown } };
+    expect(body401.node.reachable).toBe(false);
+    expect(body401.node.apps).toBeUndefined();
+
+    // 2) Agent 正常但 D1 certs.list 抛错 -> 降级空数组返回 200，不抛 500
+    ctx.agent.handler = async () => ({ status: 200, body: stateBody });
+    vi.spyOn(ctx.certs, 'list').mockRejectedValueOnce(new Error('D1 read error'));
+    const resDegraded = await ctx.app.request(
+      `/api/v1/nodes/${id}/probe`,
+      { method: 'POST', headers },
+      ctx.env,
+    );
+    expect(resDegraded.status).toBe(200);
+    const bodyDegraded = (await resDegraded.json()) as { node: { reachable: boolean } };
+    expect(bodyDegraded.node.reachable).toBe(true);
+  });
+
+  it('POST /nodes/:id/probe 未鉴权 401、不存在 404，并通过 waitUntil 异步回填位置与 lastSeenAt 不阻塞响应', async () => {
     let releaseGeo!: () => void;
     const geoGate = new Promise<void>((resolve) => {
       releaseGeo = resolve;
@@ -574,7 +197,6 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
       props: {},
     } as unknown as ExecutionContext;
 
-    // 即使 GeoIP 请求仍在挂起，POST /nodes/:id/probe 也立刻返回 200
     const res = await ctx.app.request(
       `/api/v1/nodes/${node.id}/probe`,
       { method: 'POST', headers },
@@ -582,7 +204,8 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
       execCtx,
     );
     expect(res.status).toBe(200);
-    expect(pending).toHaveLength(1);
+    // lastSeenAt 与 GeoIP 回填均走 waitUntil，不阻塞响应
+    expect(pending.length).toBeGreaterThanOrEqual(2);
     expect((await ctx.nodes.get(node.id))?.location).toBeNull();
 
     releaseGeo();
@@ -590,7 +213,98 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（Issue #216 单节点并�
     expect((await ctx.nodes.get(node.id))?.location).toBe('日本 · 东京');
   });
 
-  it('GET /certs/expiring 返回 ≤14 天临期及已过期证书摘要，未鉴权 401', async () => {
+  it('D1NodeRepo.touchLastSeenBatch 与 backfillGeoIfEmpty 使用单条 SQL（COALESCE 永不覆盖手填值）', async () => {
+    const bound: unknown[][] = [];
+    const sqls: string[] = [];
+    const fakeDb = {
+      prepare(sql: string) {
+        sqls.push(sql);
+        return {
+          bind(...args: unknown[]) {
+            bound.push(args);
+            return { run: async () => ({ success: true }) };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    const repo = new D1NodeRepo(fakeDb);
+    await repo.touchLastSeenBatch(['n1', 'n2', 'n1'], 1_700_000_000);
+    expect(sqls[0]).toContain('WHERE id IN (?, ?)');
+    expect(bound[0]).toEqual([1_700_000_000, expect.any(Number), 'n1', 'n2']);
+
+    await repo.backfillGeoIfEmpty('n1', { location: '东京', provider: 'Oracle Cloud' });
+    expect(sqls[1]).toContain('COALESCE(location, ?)');
+    expect(sqls[1]).toContain('COALESCE(provider, ?)');
+  });
+
+  it('#227：静态 /assets/* 返回 immutable 长缓存；GET /apps 缓存 /adapters；resolveSecretRefs 去重并发', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const headers = authHeaders(cookie);
+    const { id } = await createNode(ctx, cookie);
+
+    // 1) /assets/* 返回 immutable 长缓存，HTML 保持 no-store
+    ctx.env.ASSETS = {
+      fetch: async (req: Request) => {
+        const pathname = new URL(req.url).pathname;
+        if (pathname.startsWith('/assets/')) {
+          return new Response('console.log(1)', {
+            status: 200,
+            headers: { 'content-type': 'application/javascript' },
+          });
+        }
+        return new Response('<!doctype html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      },
+    } as unknown as Fetcher;
+    const assetRes = await ctx.app.request('/assets/index-abc123.js', {}, ctx.env);
+    expect(assetRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    const htmlRes = await ctx.app.request('/', {}, ctx.env);
+    expect(htmlRes.headers.get('cache-control')).toContain('no-store');
+
+    // 2) GET /nodes/:id/apps 10 分钟内复用 Agent /adapters 缓存
+    let adapterCalls = 0;
+    ctx.agent.handler = async (_method, path) => {
+      if (path === '/adapters') {
+        adapterCalls += 1;
+        return {
+          status: 200,
+          body: { adapters: [{ name: 'caddy-site', version: '1.0.0', api: 1, actions: {}, schema: {} }] },
+        };
+      }
+      return { status: 200, body: {} };
+    };
+    expect((await ctx.app.request(`/api/v1/nodes/${id}/apps`, { headers }, ctx.env)).status).toBe(200);
+    expect((await ctx.app.request(`/api/v1/nodes/${id}/apps`, { headers }, ctx.env)).status).toBe(200);
+    expect(adapterCalls).toBe(1);
+
+    // 3) resolveSecretRefs 对多处引用同一 $cert 只查 1 次 D1/解密
+    const cert = await ctx.certs.create({
+      name: 'wild',
+      domains: ['*.example.com'],
+      issuer: 'acme',
+      notAfter: Math.floor(Date.now() / 1000) + 90 * 86_400,
+      certPem: 'CERT-PEM',
+      keyPem: 'KEY-PEM',
+      sourceNodeId: null,
+    });
+    const materialSpy = vi.spyOn(ctx.certs, 'material');
+    const resolved = (await resolveSecretRefs(
+      { certs: ctx.certs, settings: ctx.settings } as unknown as Parameters<typeof resolveSecretRefs>[0],
+      {
+      sites: [
+        { name: 'a', tls: { cert: { $cert: cert.id } } },
+        { name: 'b', tls: { cert: { $cert: cert.id } } },
+        { name: 'c', tls: { cert: { $cert: cert.id } } },
+      ],
+    })) as { sites: Array<{ tls: { cert: { certPem: string } } }> };
+    expect(materialSpy).toHaveBeenCalledTimes(1);
+    expect(resolved.sites.map((s) => s.tls.cert.certPem)).toEqual(['CERT-PEM', 'CERT-PEM', 'CERT-PEM']);
+  });
+
+  it('GET /certs/expiring 返回 ≤15 天临期及已过期证书摘要，未鉴权 401', async () => {
     const ctx = makeTestContext();
     expect((await ctx.app.request('/api/v1/certs/expiring', {}, ctx.env)).status).toBe(401);
 

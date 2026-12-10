@@ -938,11 +938,14 @@ export default function SitesPage() {
   const refreshAfterApply = async (backgroundProbe = false) => {
     markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
     if (backgroundProbe) {
-      void invalidateState();
+      void refreshHubRuntime(queryClient, hubId, { force: true, apps: [CADDY_SITE_APP] });
       return;
     }
-    await invalidateState();
-    await runPostApplyRefreshes(invalidateState);
+    await refreshHubRuntime(queryClient, hubId, { force: true, apps: [CADDY_SITE_APP] });
+    await runPostApplyRefreshes(
+      () => refreshHubRuntime(queryClient, hubId, { force: true, apps: [], invalidateHubsList: false }),
+      { repeats: 1 },
+    );
   };
 
   const applyNow = async () => {

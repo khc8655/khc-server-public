@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resetRateLimitForTests } from '../src/lib/rate-limit';
-import { makeTestContext, loginAsAdmin, authHeaders } from './helpers/context';
+import { makeTestContext, loginAsAdmin, authHeaders, createNode } from './helpers/context';
 import { totpAt, TOTP_PERIOD } from '../src/lib/totp';
 import { TOTP_SECRET_KEY, TOTP_PENDING_KEY, SESSION_EPOCH_KEY } from '../src/lib/session';
 
@@ -155,8 +155,9 @@ describe('A-2：写请求 Origin/Sec-Fetch-Site + content-type 校验', () => {
   it('零长度 body 的写请求（浏览器无 body 的 POST）不判 415', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
+    const { id } = await createNode(ctx, cookie);
     const res = await ctx.app.request(
-      '/api/v1/nodes/probe',
+      `/api/v1/nodes/${id}/probe`,
       { method: 'POST', headers: { cookie }, body: new Uint8Array(0) },
       ctx.env,
     );
@@ -166,7 +167,8 @@ describe('A-2：写请求 Origin/Sec-Fetch-Site + content-type 校验', () => {
   it('真无 body 的写请求（raw.body === null）不判 415', async () => {
     const ctx = makeTestContext();
     const cookie = await loginAsAdmin(ctx);
-    const res = await ctx.app.request('/api/v1/nodes/probe', { method: 'POST', headers: { cookie } }, ctx.env);
+    const { id } = await createNode(ctx, cookie);
+    const res = await ctx.app.request(`/api/v1/nodes/${id}/probe`, { method: 'POST', headers: { cookie } }, ctx.env);
     expect(res.status).toBe(200);
   });
 
