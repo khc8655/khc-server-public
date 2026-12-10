@@ -223,6 +223,7 @@ class WireGuardTestBase(unittest.TestCase):
         self.adapter = WireGuard(watchdog_enabled=False)
         self.adapter.clock = lambda: self.now
         self.kernel = make_kernel(self.paths, [self.adapter], runner=self.runner)
+        self.kernel.clock = lambda: self.now
         self._key_counter = 0
 
     def tearDown(self) -> None:

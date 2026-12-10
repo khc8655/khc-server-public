@@ -92,6 +92,7 @@ class StatusDeadlineTests(unittest.TestCase):
             adapters,
             command_runner=FakeRunner(),
             status_deadline=status_deadline,
+            status_ttl=0.0,
             clock=lambda: self.now,
         )
         kernel.public_ip_fetcher = None  # type: ignore[attr-defined]

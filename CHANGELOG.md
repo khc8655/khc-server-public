@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.2] - 2026-12-10
+### Changed
+- 优化 `agent/khc/` 核心路径（#229，Agent `0.23.0` / `khc-host` `1.12.5`）：适配器 `status()` 加 2.5s 短缓存，`/state` 接入统一 `SystemdView`（稳态 ≤ 2 子进程，2s 内 `/snapshot` 0 子进程）。
+- 拆分节点写锁为 `net`（网络/防火墙/端口）与 `host`（主机杂项）两域，避免长耗时 `tune.swap` 阻塞组网与发布；仅端口或清单真实变化时才通知 `on_ports_changed`；本机 `host-ops` 只读动词改在进程内执行。
+- 修复双栈节点 IPv4 探测偶发失败时 `publicIp` 被 IPv6 污染并缓存 1 小时的问题（保留既有 IPv4 并按短退避复探）。
+
 ## [0.64.1] - 2026-12-10
 ### Changed
 - 优化 Agent 子进程与解释器开销（#228，Agent `0.22.0` / `khc-host` `1.12.4`）：`khc-host` 预编译 `.pyc`、按源签名缓存并限流；`on_ports_changed` 按指纹短路；进程采集改纯 `/proc` 并去重防火墙扫描。

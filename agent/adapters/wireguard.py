@@ -2211,8 +2211,15 @@ class WireGuard(Adapter):
         return owner if owner and owner != APP_NAME else None
 
     def _active_units(self, ctx: Ctx) -> list[str]:
-        """列出正在运行的 ``wg-quick@*`` 接口名（读不到时返回空）。"""
+        """列出正在运行的 ``wg-quick@*`` 接口名（优先复用内核 SystemdView，读不到时返回空）。"""
 
+        if ctx.systemd_view is not None and getattr(ctx, "_runner", None) is default_command_runner:
+            try:
+                from_view = ctx.systemd_view.active_by_prefix("wg-quick@", ".service")
+                if from_view is not None:
+                    return from_view
+            except Exception:  # noqa: BLE001
+                pass
         result = ctx.run(
             [
                 "systemctl",

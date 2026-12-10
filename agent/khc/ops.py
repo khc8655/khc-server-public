@@ -430,6 +430,31 @@ def _memory_pressure(proc_root: str) -> Optional[float]:
     return None
 
 
+def _systemd_from_view(systemd_view: Any, *, force: bool = False) -> Optional[dict[str, Any]]:
+    if systemd_view is None:
+        return None
+    snapshot_fn = getattr(systemd_view, "snapshot", None)
+    if not callable(snapshot_fn):
+        return None
+    try:
+        units = snapshot_fn(force=force)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(units, dict):
+        return None
+    services = []
+    for name in ("khc-agent", "caddy"):
+        unit_key = name if "." in name else f"{name}.service"
+        row = units.get(unit_key)
+        services.append({"name": name, "state": row[1] if isinstance(row, tuple) and len(row) >= 2 else "inactive"})
+    failed = sorted(
+        unit_name
+        for unit_name, row in units.items()
+        if isinstance(row, tuple) and len(row) >= 2 and row[1] == "failed"
+    )[:FAILED_UNITS_LIMIT]
+    return {"services": services, "failedUnits": failed}
+
+
 def collect_ops(
     paths: Any,
     *,
@@ -437,6 +462,7 @@ def collect_ops(
     force: bool = False,
     now: Optional[float] = None,
     ttl: float = CACHE_TTL,
+    systemd_view: Any = None,
 ) -> dict[str, Any]:
     """采集 VM 运维状态；短缓存避免 live 1s 推送反复读 /proc。"""
 
@@ -448,6 +474,10 @@ def collect_ops(
     try:
         oom = _oom(paths, proc_root, moment)
         memory_pressure = _memory_pressure(proc_root)
+        # 优先复用内核统一 SystemdView（0 额外 systemctl 子进程，#229）；不可用时回退 _systemd()
+        services_section = _systemd_from_view(systemd_view, force=False)
+        if services_section is None:
+            services_section = _systemd()
         payload = {
             "cpu": cpu(proc_root, now=moment),
             **memory(proc_root),
@@ -457,7 +487,7 @@ def collect_ops(
                 "dns": _resolvers(),
                 "listening": _listening(proc_root),
             },
-            "services": _systemd(),
+            "services": services_section,
             "rebootRequired": os.path.exists("/var/run/reboot-required"),
             "rootReadonly": _root_readonly(proc_root),
             "collectedAt": int(moment),
@@ -554,6 +584,7 @@ def collect_snapshot(
     *,
     proc_root: str = "/proc",
     now: Optional[float] = None,
+    systemd_view: Any = None,
 ) -> dict[str, Any]:
     """轻量指标：CPU/内存/磁盘/负载 + 失败单元 + 采集时间。
 
@@ -581,8 +612,16 @@ def collect_snapshot(
             "uptime": _read_uptime(proc_root),
             "collectedAt": int(moment),
         }
-        # 失败单元单独兜底：这一项失败就当「不知道」，不返回空列表冒充「没有失败」。
-        failed = _failed_units()
+        # 失败单元单独兜底：优先复用 SystemdView 缓存（/state 后 2s 内零子进程，#229）；
+        # 这一项失败就当「不知道」，不返回空列表冒充「没有失败」。
+        failed: Optional[list[str]] = None
+        if systemd_view is not None and callable(getattr(systemd_view, "failed_units", None)):
+            try:
+                failed = systemd_view.failed_units(limit=FAILED_UNITS_LIMIT)
+            except Exception:  # noqa: BLE001
+                failed = None
+        if failed is None and systemd_view is None:
+            failed = _failed_units()
         if failed is not None:
             payload["failedUnits"] = failed
         return payload

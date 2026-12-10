@@ -5863,9 +5863,15 @@ class KernelFirewallAutoSyncTests(unittest.TestCase):
             self.assertTrue(res_pending["ok"], res_pending)
             self.assertEqual(len(sync_invocations), 1)
 
-            # 4) 恢复 pending=None，task 类动作（manifest_install）同样触发 __fw_sync_apps
+            # 4) 恢复 pending=None，task 类动作（manifest_install）写入清单记录后触发 __fw_sync_apps
             _write(fw_state_file, json.dumps({"rev": "r1", "mode": "allowlist", "pending": None}), mode=0o600)
-            with mock.patch.object(catalog, "action_manifest_install", return_value={"cards": []}):
+
+            def fake_manifest_install(_ctx, _body):
+                rec_path = os.path.join(paths.data_dir, "app-manifests", "sing-box.json")
+                _write(rec_path, json.dumps({"manifestId": "sing-box", "endpoints": []}), mode=0o600)
+                return {"cards": []}
+
+            with mock.patch.object(catalog, "action_manifest_install", side_effect=fake_manifest_install):
                 task_res = kernel.handle_action(
                     "app-catalog",
                     "manifest_install",

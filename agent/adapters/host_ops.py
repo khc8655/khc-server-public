@@ -52,7 +52,7 @@ import time
 from typing import Any, Mapping, Optional
 
 from khc import Adapter, Ctx, File, action_params
-from khc.adapters import RunResult, validate_config
+from khc.adapters import RunResult, default_command_runner, validate_config
 from khc.util import (
     CommandFailed,
     ValidationFailed,
@@ -1475,6 +1475,19 @@ class HostOps(Adapter):
         except Exception:  # noqa: BLE001 - 参数畸形时保守按写处理
             return True
 
+    def lock_domain(self, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
+        """区分写锁域（#229）：防火墙与 nft 安装归 ``net`` 域，其余主机运维写动作（tune.swap/keys/svc/cron）归 ``host`` 域。"""
+
+        if action == "install_nftables":
+            return "net"
+        if action in ("call", "call_task"):
+            params = action_params(body)
+            verb = _text(params.get("verb"))
+            if verb.startswith("fw.") or verb == "__fw_sync_apps":
+                return "net"
+            return "host"
+        return "host"
+
     def action_call(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
         """同步调用：读动作 + 短写动作（version/keys.* 等）。
 
@@ -1625,6 +1638,23 @@ class HostOps(Adapter):
         started = _monotonic()
 
         if target == "self":
+            # #229：本机只读动词在 Agent 进程内执行（免 Python 解释器启动 ~80ms / 23MB）；
+            # 写动词保持预编译 .pyc 子进程隔离；注入了假 runner 的单测仍走子进程通道。
+            if not write and getattr(ctx, "_runner", None) is default_command_runner:
+                with self._self_sem:
+                    envelope = module.run_inproc_read(
+                        verb,
+                        verb_params,
+                        state_dir=self.self_state_dir(ctx),
+                        data_dir=ctx.data,
+                    )
+                inproc_result = RunResult(
+                    cmd=["khc-host-inproc", verb],
+                    rc=0,
+                    stdout=json.dumps(envelope, ensure_ascii=False),
+                    stderr="",
+                )
+                return self._interpret_call(inproc_result, target, verb, write, audit, started)
             try:
                 self._ensure_local_script(ctx)
             except CommandFailed as exc:

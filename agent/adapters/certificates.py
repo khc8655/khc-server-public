@@ -334,6 +334,10 @@ class Certificates(Adapter):
     def render(self, ctx: Ctx, config: Mapping[str, Any]) -> list[Any]:
         return []
 
+    def lock_domain(self, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
+        # 证书安装/签发不碰网络/防火墙端口登记，落 host 域避免阻塞组网与发布（#229）
+        return "host"
+
     # ------------------------------------------------------------------
     # 同步动作
     # ------------------------------------------------------------------

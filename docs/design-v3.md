@@ -152,7 +152,7 @@
 - `GET /adapters` → `[{ name, version, api, schema, actions, requires_root }]`
 - 任务状态机：`pending → running → done | error | canceled`；任务状态落盘（`<data>/tasks/<id>.json`，0600），Agent 重启后 `/tasks/:id` 仍可查历史任务，未完成任务一律改写为 `error(agent_restarted)`；记录按数量上限与保留期（7 天）清理
 - 端口登记：Agent 本地 `ports.json`（`{proto,port} → app`），冲突返回 `409 busy` 并说明占用者；端口变更后在白名单且已确认状态下自动触发 `host-ops` 联动放行（`__fw_sync_apps`）
-- 并发写锁：同一节点同一时间只允许一个写动作；冲突返回 `409 busy`
+- 并发写锁：按「网络/防火墙/端口（`net`）」与「主机杂项（`host`）」分两域串行，同域冲突返回 `409 busy`（长耗时 `tune.swap` 不阻塞组网与站点发布）
 - 幂等键：写动作必须带 `Idempotency-Key`，Agent 保留 10 分钟内的结果，重复请求直接回放
 - **rev epoch（纪元，D-2/R-2）**：节点记录带 `rev_epoch`（创建时生成；节点重建/恢复 =
   新节点行 = 新纪元；迁移 0007 为存量节点回填）。Worker 在 apply 载荷携带当前纪元；

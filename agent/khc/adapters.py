@@ -366,6 +366,7 @@ class Ctx:
         downloader: Optional[Callable[..., None]] = None,
         sleep: Callable[[float], None] = time.sleep,
         deadline: Optional[float] = None,
+        systemd_view: Optional[Any] = None,
     ) -> None:
         self.paths = paths
         self.log = log or (lambda message: None)
@@ -379,6 +380,8 @@ class Ctx:
         self._sleep = sleep
         # 单调时钟截止点；None 表示不限制（task 模式）。
         self.deadline = deadline
+        # 请求级统一 systemd 视图（仅默认 runner 生效；自定义假 runner 走原命令通道，#229）
+        self.systemd_view = systemd_view
 
     # -- 路径便捷属性 -------------------------------------------------------
     @property
@@ -561,6 +564,13 @@ class Ctx:
         return self.systemctl("daemon-reload", check=check)
 
     def unit_active(self, name: str) -> bool:
+        if self.systemd_view is not None and self._runner is default_command_runner:
+            try:
+                view_active = self.systemd_view.unit_active(name)
+                if view_active is not None:
+                    return bool(view_active)
+            except Exception:  # noqa: BLE001 - 视图异常回退单次 is-active
+                pass
         try:
             result = self.systemctl("is-active", name, check=False)
         except Exception:  # noqa: BLE001 - status 不允许炸掉 /state
@@ -707,6 +717,11 @@ class Adapter:
         """可选：按参数区分读写（例如 host-ops 的 call 读动词）；默认看 action meta。"""
         return bool(meta.get("write"))
 
+    def lock_domain(self, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
+        """可选：声明写锁域（``"net"`` 网络/防火墙/端口 或 ``"host"`` 主机杂项，#229）；默认 ``"net"``。"""
+        raw = meta.get("lock")
+        return "host" if raw == "host" else "net"
+
     def state_summary(self, applied_config: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
         """可选：把应用层的小状态暴露给内核 /state（例如 mode）；默认无。
 
@@ -767,11 +782,14 @@ class Adapter:
                 if isinstance(spec, str):
                     spec = {"description": spec}
                 spec = spec or {}
-                builtin[str(name)] = {
+                entry = {
                     "mode": str(spec.get("mode", "sync")),
                     "write": bool(spec.get("write", True)),
                     "description": str(spec.get("description", "")),
                 }
+                if spec.get("lock") in ("net", "host"):
+                    entry["lock"] = str(spec["lock"])
+                builtin[str(name)] = entry
         elif isinstance(custom, (list, tuple, set)):
             for name in custom:
                 if str(name) not in builtin:

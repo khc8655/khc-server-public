@@ -38,7 +38,6 @@ _PUBLIC_IP_V6_ENDPOINTS = (
     "https://api6.ipify.org",
     "https://ipv6.icanhazip.com",
 )
-_PUBLIC_IP_ENDPOINTS = _PUBLIC_IP_V4_ENDPOINTS
 _UNSET = object()
 
 _DISALLOWED_V4_NETS = (
@@ -211,7 +210,7 @@ def probe_public_ips(
                     raw6 = fetcher6_attr()
                     clean6 = is_routable_public_ip(raw6) if isinstance(raw6, str) else None
                     clean6 = clean6 if clean6 and ":" in clean6 else None
-                    return clean6, clean6
+                    return None, clean6
 
                 fn4 = _default_public_ip_fetcher if fetcher_attr is _UNSET else fetcher_attr
                 fn6 = _default_public_ipv6_fetcher if fetcher6_attr is _UNSET else fetcher6_attr
@@ -241,25 +240,36 @@ def probe_public_ips(
                 t6.join()
                 v4 = res["v4"]
                 v6 = res["v6"]
-                primary = v4 or v6
-                if primary and ":" in primary and v6 is None:
-                    v6 = primary
-                return primary, v6
+                if v4 and ":" in v4:
+                    # 兼容显式注入了返回 IPv6 的单值 fetcher
+                    return None, v6 or v4
+                return v4, v6
 
             def _run_probe() -> None:
-                detected_primary: Optional[str] = None
+                detected_v4: Optional[str] = None
                 detected_v6: Optional[str] = None
                 try:
-                    detected_primary, detected_v6 = _fetch_pair()
+                    detected_v4, detected_v6 = _fetch_pair()
                 except Exception:
-                    detected_primary, detected_v6 = None, None
+                    detected_v4, detected_v6 = None, None
                 finally:
                     done_at = clock()
                     with lock:
-                        if detected_primary is not None or detected_v6 is not None:
-                            state["value"] = detected_primary or detected_v6
+                        prev_value = state["value"]
+                        prev_is_v4 = isinstance(prev_value, str) and "." in prev_value and ":" not in prev_value
+                        if detected_v4 is not None:
+                            state["value"] = detected_v4
                             state["ipv6"] = detected_v6
                             state["last_ok"] = True
+                        elif detected_v6 is not None:
+                            # #229：双栈主机 IPv4 探测偶发失败时保留已有 IPv4 主值，
+                            # 避免 publicIp 被 IPv6 污染并缓存 1 小时；同时走短退避重试 IPv4。
+                            state["ipv6"] = detected_v6
+                            if prev_is_v4:
+                                state["last_ok"] = False
+                            else:
+                                state["value"] = detected_v6
+                                state["last_ok"] = True
                         else:
                             state["last_ok"] = False
                         state["probed_at"] = done_at
@@ -417,6 +427,14 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
     表现为「重启成功了，计数还是旧的」。
     """
 
+    systemd_view = getattr(kernel, "systemd_view", None)
+    if systemd_view is not None and callable(getattr(systemd_view, "snapshot", None)):
+        # 并发启动适配器状态线程前预热一次统一 systemd 视图，防止多线程同时 miss 惊群（#229）
+        try:
+            systemd_view.snapshot(force=force)
+        except Exception:  # noqa: BLE001
+            pass
+
     host = host_info(kernel.paths)
     public_ip, public_ipv6 = probe_public_ips(kernel, force=force)
     if public_ip:
@@ -427,9 +445,9 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
     return {
         "ok": True,
         "host": host,
-        "adapters": kernel.adapter_state_entries(),
+        "adapters": kernel.adapter_state_entries(force=force),
         "ports": kernel.ports.entries(),
-        "ops": collect_ops(kernel.paths, force=force),
+        "ops": collect_ops(kernel.paths, force=force, systemd_view=systemd_view),
         "agent": agent_info(kernel),
         "tasks": tasks_summary(kernel),
     }
@@ -442,11 +460,12 @@ def build_snapshot(kernel: Any) -> dict[str, Any]:
     （那些需要子进程或网络探测，走一次性 ``/state``）。
     """
 
+    systemd_view = getattr(kernel, "systemd_view", None)
     return {
         "ok": True,
         "ts": int(time.time()),
         "host": host_info(kernel.paths),
-        "ops": collect_snapshot(kernel.paths),
+        "ops": collect_snapshot(kernel.paths, systemd_view=systemd_view),
         "agent": agent_info(kernel),
         "tasks": tasks_summary(kernel),
     }

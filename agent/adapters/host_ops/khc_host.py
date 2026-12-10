@@ -66,12 +66,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.4"
+SCRIPT_VERSION = "1.12.5"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -451,8 +452,17 @@ def _bool_param(params: Mapping[str, Any], key: str, default: bool = False) -> b
     return value
 
 
+_INPROC_CTX = threading.local()
+
+
 def _state_dir() -> str:
-    return STATE_DIR
+    override = getattr(_INPROC_CTX, "state_dir", None)
+    return override if isinstance(override, str) and override else STATE_DIR
+
+
+def _data_dir() -> str:
+    override = getattr(_INPROC_CTX, "data_dir", None)
+    return override if isinstance(override, str) and override else DATA_DIR
 
 
 def _fw_state_path() -> str:
@@ -620,7 +630,7 @@ class _OpsPaths:
 
 
 def _collect_ops_payload() -> dict[str, Any]:
-    paths = _OpsPaths(DATA_DIR)
+    paths = _OpsPaths(_data_dir())
     if _ops is not None:
         return dict(_ops.collect_ops(paths, force=True))
     collector = globals().get("collect_ops")
@@ -1812,30 +1822,33 @@ def _require_nft() -> None:
         raise HostError("E_UNSUPPORTED", "本机没有 nftables（nft），防火墙功能不可用")
 
 
-_FW_SCAN_MEMO: Optional[dict[str, Any]] = None
+def _get_fw_scan_memo() -> Optional[dict[str, Any]]:
+    memo = getattr(_INPROC_CTX, "fw_scan_memo", None)
+    return memo if isinstance(memo, dict) else None
 
 
 @contextlib.contextmanager
 def _fw_scan_context() -> Iterable[dict[str, Any]]:
-    """单次防火墙操作内复用 /proc 与端口扫描结果，避免 build_ruleset/fw.apply 重复遍历 2–3 遍（#228）。"""
+    """单次防火墙操作内复用 /proc 与端口扫描结果（线程隔离，兼容进程内并发读，#228/#229）。"""
 
-    global _FW_SCAN_MEMO
-    if _FW_SCAN_MEMO is not None:
-        yield _FW_SCAN_MEMO
+    existing = _get_fw_scan_memo()
+    if existing is not None:
+        yield existing
         return
     memo: dict[str, Any] = {}
-    _FW_SCAN_MEMO = memo
+    _INPROC_CTX.fw_scan_memo = memo
     try:
         yield memo
     finally:
-        _FW_SCAN_MEMO = None
+        _INPROC_CTX.fw_scan_memo = None
 
 
 def _listening_ports_by_inode() -> dict[str, int]:
     """从 /proc/net/tcp{,6} 取 LISTEN socket：inode -> 本地端口。"""
 
-    if _FW_SCAN_MEMO is not None and "listening_by_inode" in _FW_SCAN_MEMO:
-        return dict(_FW_SCAN_MEMO["listening_by_inode"])
+    memo = _get_fw_scan_memo()
+    if memo is not None and "listening_by_inode" in memo:
+        return dict(memo["listening_by_inode"])
     result: dict[str, int] = {}
     for name in ("tcp", "tcp6"):
         for line in _read_text(os.path.join(PROC_ROOT, "net", name), 1024 * 1024).splitlines()[1:]:
@@ -1848,8 +1861,8 @@ def _listening_ports_by_inode() -> dict[str, int]:
                 continue
             if 1 <= port <= 65535:
                 result[parts[9]] = port
-    if _FW_SCAN_MEMO is not None:
-        _FW_SCAN_MEMO["listening_by_inode"] = dict(result)
+    if memo is not None:
+        memo["listening_by_inode"] = dict(result)
     return result
 
 
@@ -2016,8 +2029,9 @@ def _systemd_ssh_socket_ports() -> list[int]:
 
 
 def _ssh_ports() -> list[int]:
-    if _FW_SCAN_MEMO is not None and "ssh_ports" in _FW_SCAN_MEMO:
-        return list(_FW_SCAN_MEMO["ssh_ports"])
+    memo = _get_fw_scan_memo()
+    if memo is not None and "ssh_ports" in memo:
+        return list(memo["ssh_ports"])
     configured: set[int] = set()
     main_path = _sshd_config_file()
     base_dir = os.path.dirname(main_path)
@@ -2044,14 +2058,15 @@ def _ssh_ports() -> list[int]:
     configured.update(_systemd_ssh_socket_ports())
     detected = set(_actual_ssh_ports()) | configured
     result = sorted(detected) if detected else [DEFAULT_SSH_PORT]
-    if _FW_SCAN_MEMO is not None:
-        _FW_SCAN_MEMO["ssh_ports"] = list(result)
+    if memo is not None:
+        memo["ssh_ports"] = list(result)
     return result
 
 
 def _wg_ports() -> list[int]:
-    if _FW_SCAN_MEMO is not None and "wg_ports" in _FW_SCAN_MEMO:
-        return list(_FW_SCAN_MEMO["wg_ports"])
+    memo = _get_fw_scan_memo()
+    if memo is not None and "wg_ports" in memo:
+        return list(memo["wg_ports"])
     ports: set[int] = set()
     recorded = _script_config().get("wgPort")
     if isinstance(recorded, int) and not isinstance(recorded, bool) and 1 <= recorded <= 65535:
@@ -2079,8 +2094,8 @@ def _wg_ports() -> list[int]:
         if not found_port:
             ports.add(DEFAULT_WG_PORT)
     result = sorted(ports)
-    if _FW_SCAN_MEMO is not None:
-        _FW_SCAN_MEMO["wg_ports"] = list(result)
+    if memo is not None:
+        memo["wg_ports"] = list(result)
     return result
 
 
@@ -2101,12 +2116,13 @@ def _agent_ports() -> list[int]:
     从运行中的 Agent 进程实测；无 Agent 进程（纯 Peer 形态）则无固定保护端口。
     """
 
-    if _FW_SCAN_MEMO is not None and "agent_ports" in _FW_SCAN_MEMO:
-        return list(_FW_SCAN_MEMO["agent_ports"])
+    memo = _get_fw_scan_memo()
+    if memo is not None and "agent_ports" in memo:
+        return list(memo["agent_ports"])
     by_inode = _listening_ports_by_inode()
     if not by_inode:
-        if _FW_SCAN_MEMO is not None:
-            _FW_SCAN_MEMO["agent_ports"] = []
+        if memo is not None:
+            memo["agent_ports"] = []
         return []
     ports: set[int] = set()
     try:
@@ -2121,8 +2137,8 @@ def _agent_ports() -> list[int]:
             continue
         ports.update(_pid_socket_ports(int(entry), by_inode))
     result = sorted(ports)
-    if _FW_SCAN_MEMO is not None:
-        _FW_SCAN_MEMO["agent_ports"] = list(result)
+    if memo is not None:
+        memo["agent_ports"] = list(result)
     return result
 
 
@@ -2186,7 +2202,8 @@ def _managed_app_ports() -> list[dict[str, Any]]:
     """读取端口登记表（<DATA_DIR>/ports.json）与已装应用清单公网端口，返回白名单自动放行端口。"""
 
     dedup: dict[tuple[str, int], str] = {}
-    path = os.path.join(DATA_DIR, "ports.json")
+    data_dir = _data_dir()
+    path = os.path.join(data_dir, "ports.json")
     payload = _load_json_file(path, default=None)
     if isinstance(payload, Mapping):
         raw_ports = payload.get("ports")
@@ -2211,7 +2228,7 @@ def _managed_app_ports() -> list[dict[str, Any]]:
     # app_manifests.py 实际把安装记录写入 <DATA_DIR>/app-manifests/*.json；
     # 兼容极早期路径 <DATA_DIR>/manifests/*.json（app-manifests 优先）。
     for dirname in ("app-manifests", "manifests"):
-        manifests_dir = os.path.join(DATA_DIR, dirname)
+        manifests_dir = os.path.join(data_dir, dirname)
         if not os.path.isdir(manifests_dir):
             continue
         for record_path in sorted(glob.glob(os.path.join(manifests_dir, "*.json"))):
@@ -5464,6 +5481,29 @@ _VERB_HANDLERS = {
     "__fw_rollback": fw_rollback_verb,
     "__fw_sync_apps": fw_sync_apps_verb,
 }
+
+
+def run_inproc_read(
+    verb: str,
+    params: Optional[Mapping[str, Any]] = None,
+    *,
+    state_dir: str,
+    data_dir: str,
+) -> dict[str, Any]:
+    """线程安全的 Agent 进程内只读动词入口（免子进程解释器启动，#229）。"""
+
+    clean = _as_text(verb)
+    if clean not in PUBLIC_VERBS or clean in WRITE_VERBS:
+        return fail("E_BAD_REQUEST", f"进程内通道仅允许只读动词: {clean}")
+    prev_state = getattr(_INPROC_CTX, "state_dir", None)
+    prev_data = getattr(_INPROC_CTX, "data_dir", None)
+    _INPROC_CTX.state_dir = state_dir
+    _INPROC_CTX.data_dir = data_dir
+    try:
+        return run_verb(clean, params)
+    finally:
+        _INPROC_CTX.state_dir = prev_state
+        _INPROC_CTX.data_dir = prev_data
 
 
 def run_verb(verb: str, params: Optional[Mapping[str, Any]] = None, args: Optional[list[str]] = None) -> dict[str, Any]:

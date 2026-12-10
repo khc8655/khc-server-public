@@ -28,8 +28,18 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
-from .adapters import Adapter, CaddySnippet, Ctx, File, Unit, unit_journal_tail, validate_config
+from .adapters import (
+    Adapter,
+    CaddySnippet,
+    Ctx,
+    File,
+    Unit,
+    default_command_runner,
+    unit_journal_tail,
+    validate_config,
+)
 from . import hostfw
+from .systemd import SystemdView
 from .tasks import Task, TaskManager
 from .util import (
     LOG,
@@ -554,6 +564,7 @@ class Kernel:
         backup_keep: int = 20,
         idempotency_ttl: float = 600.0,
         status_deadline: float = 2.0,
+        status_ttl: float = 2.5,
         ctx_factory: Optional[Callable[..., Ctx]] = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -584,14 +595,25 @@ class Kernel:
         self.health_interval = max(0.0, float(health_interval))
         self.backup_keep = max(1, int(backup_keep))
         self.status_deadline = float(status_deadline)
+        self.status_ttl = max(0.0, float(status_ttl))
 
         self._status_lock = threading.Lock()
         self._status_cache: dict[str, tuple[dict[str, Any], float]] = {}
         self._status_inflight: dict[str, _StatusJob] = {}
 
-        # A-8：写锁 per-node（节点级串行）——同一时刻整节点只允许一个写动作，
-        # 不再按应用分锁；与 docs/design-v3.md §2.2 的口径一致。
-        self._write_lock = threading.Lock()
+        # 请求级统一 systemd 视图：仅默认系统 runner 启用，避免干扰假 runner 单测（#229）
+        use_default_runner = command_runner is None or command_runner is default_command_runner
+        self.systemd_view: Optional[SystemdView] = (
+            SystemdView(user_mode=paths.systemctl_user) if use_default_runner else None
+        )
+
+        # #229：两域写锁——"net"（网络/防火墙/端口）与 "host"（主机杂项如 tune.swap/keys/cron），
+        # 避免长达 900s 的 swap/清理阻塞组网与发布（_write_lock 保留为 net 域别名）。
+        self._write_locks: dict[str, threading.Lock] = {
+            "net": threading.Lock(),
+            "host": threading.Lock(),
+        }
+        self._write_lock = self._write_locks["net"]
 
         # 适配器启动钩子（可选）：例如 WireGuard 恢复换钥看守线程。
         self._start_adapters()
@@ -701,37 +723,77 @@ class Kernel:
         thread.start()
         return job
 
-    def adapter_state_entries(self) -> list[dict[str, Any]]:
+    def invalidate_status_cache(self, app: Optional[str] = None) -> None:
+        """写动作完成后立即失效适配器状态短缓存与 systemd 视图（#229）。"""
+
+        with self._status_lock:
+            if app is None:
+                self._status_cache.clear()
+            else:
+                self._status_cache.pop(app, None)
+        if self.systemd_view is not None:
+            self.systemd_view.invalidate()
+
+    def adapter_state_entries(self, *, force: bool = False) -> list[dict[str, Any]]:
         adapters = self.adapters()
         if not adapters:
             return []
 
-        jobs = [(adapter, self._start_status_job(adapter)) for adapter in adapters]
-        if self.status_deadline <= 0:
-            for _adapter, job in jobs:
-                job.event.wait()
-        else:
-            deadline = time.monotonic() + self.status_deadline
-            for _adapter, job in jobs:
-                job.event.wait(max(0.0, deadline - time.monotonic()))
-
-        entries: list[dict[str, Any]] = []
-        for adapter, job in jobs:
-            name = adapter.name
+        now = float(self.clock())
+        cached_hits: dict[str, dict[str, Any]] = {}
+        to_probe: list[Adapter] = []
+        if not force and self.status_ttl > 0:
             with self._status_lock:
-                if job.event.is_set():
-                    if job.ok:
-                        status = copy.deepcopy(job.status) if job.status is not None else {}
-                    else:
-                        status = {"error": job.error or "status error"}
-                else:
+                for adapter in adapters:
+                    name = adapter.name
+                    if name in self._status_inflight:
+                        to_probe.append(adapter)
+                        continue
                     cached = self._status_cache.get(name)
                     if cached is not None:
                         cached_status, cached_at = cached
-                        status = copy.deepcopy(cached_status)
-                        status["stale"] = {"since": int(cached_at), "reason": "timeout"}
+                        age = now - cached_at
+                        if 0.0 <= age < self.status_ttl:
+                            cached_hits[name] = copy.deepcopy(cached_status)
+                            continue
+                    to_probe.append(adapter)
+        else:
+            to_probe = list(adapters)
+
+        jobs_by_name: dict[str, _StatusJob] = {}
+        if to_probe:
+            jobs = [(adapter, self._start_status_job(adapter)) for adapter in to_probe]
+            for adapter, job in jobs:
+                jobs_by_name[adapter.name] = job
+            if self.status_deadline <= 0:
+                for _adapter, job in jobs:
+                    job.event.wait()
+            else:
+                deadline = time.monotonic() + self.status_deadline
+                for _adapter, job in jobs:
+                    job.event.wait(max(0.0, deadline - time.monotonic()))
+
+        entries: list[dict[str, Any]] = []
+        for adapter in adapters:
+            name = adapter.name
+            if name in cached_hits:
+                status = cached_hits[name]
+            else:
+                job = jobs_by_name[name]
+                with self._status_lock:
+                    if job.event.is_set():
+                        if job.ok:
+                            status = copy.deepcopy(job.status) if job.status is not None else {}
+                        else:
+                            status = {"error": job.error or "status error"}
                     else:
-                        status = {"error": "status timeout", "pending": True}
+                        cached = self._status_cache.get(name)
+                        if cached is not None:
+                            cached_status, cached_at = cached
+                            status = copy.deepcopy(cached_status)
+                            status["stale"] = {"since": int(cached_at), "reason": "timeout"}
+                        else:
+                            status = {"error": "status timeout", "pending": True}
             entries.append(
                 {
                     "name": name,
@@ -783,11 +845,12 @@ class Kernel:
             if action == "plan":
                 return self._plan(adapter, body)
 
+            domain = self._lock_domain(adapter, action, body, meta) if write else "net"
             if str(meta.get("mode")) == "task":
-                return self._submit_task(adapter, action, body, scope, write)
+                return self._submit_task(adapter, action, body, scope, write, lock_domain=domain)
 
             if write:
-                lock = self._acquire_write(adapter.name)
+                lock = self._acquire_write(adapter.name, domain=domain)
                 try:
                     payload = self._run_sync(
                         adapter,
@@ -845,6 +908,8 @@ class Kernel:
                 handler = spec.get("handler")
         if not callable(handler):
             raise BadRequest(f"适配器没有实现动作 {action}", code="invalid_action")
+        is_write_action = self._is_write(adapter, action, body, self._action_meta(adapter, action))
+        ports_before = self._ports_and_manifests_sig() if is_write_action else None
         ctx = self._ctx(deadline=deadline)
         try:
             result = handler(ctx, body)
@@ -858,10 +923,13 @@ class Kernel:
         if not isinstance(result, dict):
             result = {"result": result}
         result.setdefault("ok", True)
-        if self._is_write(adapter, action, body, self._action_meta(adapter, action)):
-            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
-            if sync_msgs:
-                result["warnings"] = [*(result.get("warnings") or []), *sync_msgs]
+        if is_write_action:
+            self.invalidate_status_cache()
+            # 仅在端口登记或应用清单确实变化时才通知 on_ports_changed（#229）
+            if self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                if sync_msgs:
+                    result["warnings"] = [*(result.get("warnings") or []), *sync_msgs]
         return result
 
     def _submit_task(
@@ -871,8 +939,10 @@ class Kernel:
         body: Mapping[str, Any],
         scope: Optional[tuple[str, str, str]],
         write: bool = True,
+        *,
+        lock_domain: str = "net",
     ) -> dict[str, Any]:
-        lock = self._acquire_write(adapter.name) if write else None
+        lock = self._acquire_write(adapter.name, domain=lock_domain) if write else None
         release_guard = threading.Lock()
         released = {"done": False}
 
@@ -927,6 +997,7 @@ class Kernel:
                 adapter.name,
                 {"version": str(config.get("version", "")), "at": iso_utc()},
             )
+            self.invalidate_status_cache()
             ctx.set_progress(100)
             return self._normalize_task_result(result)
         if action == "uninstall":
@@ -954,12 +1025,17 @@ class Kernel:
                 handler = spec.get("handler")
         if not callable(handler):
             raise BadRequest(f"适配器没有实现动作 {action}", code="invalid_action")
+        is_write_action = self._is_write(adapter, action, body, self._action_meta(adapter, action))
+        ports_before = self._ports_and_manifests_sig() if is_write_action else None
         result = handler(ctx, body)
         normalized = self._normalize_task_result(result)
-        if self._is_write(adapter, action, body, self._action_meta(adapter, action)):
-            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
-            if sync_msgs:
-                normalized["warnings"] = [*(normalized.get("warnings") or []), *sync_msgs]
+        if is_write_action:
+            self.invalidate_status_cache()
+            # 仅在端口登记或应用清单确实变化时才通知 on_ports_changed（#229）
+            if self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                if sync_msgs:
+                    normalized["warnings"] = [*(normalized.get("warnings") or []), *sync_msgs]
         ctx.set_progress(100)
         return normalized
 
@@ -1076,14 +1152,17 @@ class Kernel:
                 config=config,
                 previous=previous_config,
             )
+            ports_before = self._ports_and_manifests_sig()
             self.ports.register(adapter.name, rendered.ports)
             self.store.set_applied(adapter.name, new_rev, config)
+            self.invalidate_status_cache()
             fw_report = self._sync_auto_release(ctx, adapter, config, previous_config)
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
-            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
-            if sync_msgs:
-                warnings = [*warnings, *sync_msgs]
+            if self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                if sync_msgs:
+                    warnings = [*warnings, *sync_msgs]
             return {
                 "ok": True,
                 "rev": new_rev,
@@ -1176,15 +1255,18 @@ class Kernel:
                 ) from exc
 
             # 成功提交
+            ports_before = self._ports_and_manifests_sig()
             self.ports.register(adapter.name, rendered.ports)
             self.store.set_applied(adapter.name, new_rev, config)
+            self.invalidate_status_cache()
             self._prune_backups(adapter.name)
             fw_report = self._sync_auto_release(ctx, adapter, config, previous_config)
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
-            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
-            if sync_msgs:
-                warnings = [*warnings, *sync_msgs]
+            if self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                if sync_msgs:
+                    warnings = [*warnings, *sync_msgs]
             return {
                 "ok": True,
                 "rev": new_rev,
@@ -1405,6 +1487,7 @@ class Kernel:
         else:
             self.store.set_applied(adapter.name, int(prev_rev), prev_config if isinstance(prev_config, dict) else None)
 
+        ports_before = self._ports_and_manifests_sig()
         self.ports.release(adapter.name)
         if isinstance(prev_config, dict):
             try:
@@ -1413,6 +1496,7 @@ class Kernel:
                 claims = []
             if claims:
                 self.ports.register(adapter.name, claims)
+        self.invalidate_status_cache()
 
         fw_report = self._sync_auto_release(
             ctx,
@@ -1421,9 +1505,10 @@ class Kernel:
             rolled_from_config,
         )
         fw_messages = fw_report.get("messages", []) if fw_report is not None else []
-        sync_msgs = self._notify_ports_changed(source_app=adapter.name)
-        if sync_msgs:
-            fw_messages = [*fw_messages, *sync_msgs]
+        if self._ports_and_manifests_sig() != ports_before:
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            if sync_msgs:
+                fw_messages = [*fw_messages, *sync_msgs]
 
         if not self._health_check(adapter, ctx):
             raise ApplyFailed(
@@ -1447,6 +1532,14 @@ class Kernel:
     # install / uninstall 的通用清理
     # ------------------------------------------------------------------
     def _cleanup_app(self, app: str, ctx: Ctx, *, purge: bool = False) -> None:
+        ports_before = self._ports_and_manifests_sig()
+        prev_config = self.store.applied_config(app)
+        adapter = self._adapters.get(app)
+        had_release = (
+            bool(self._release_claims(adapter, prev_config))
+            if adapter is not None and prev_config is not None
+            else True
+        )
         snippet_path = self.paths.caddy_file(app)
         removed_snippet = False
         if os.path.isfile(snippet_path):
@@ -1454,14 +1547,17 @@ class Kernel:
             removed_snippet = True
         self.ports.release(app)
         self.store.clear_app(app)
+        self.invalidate_status_cache()
         if purge:
             shutil.rmtree(os.path.join(self.paths.backup_dir, app), ignore_errors=True)
-        # 卸载：收回本系统为该应用插入的全部主机 iptables 自动放行规则（幂等）。
-        try:
-            hostfw.remove_release(ctx, app)
-        except Exception as exc:  # noqa: BLE001 - 清理失败只记录
-            LOG.warning("hostfw remove_release for %s failed: %s", app, exc)
-        self._notify_ports_changed(source_app=app)
+        # 卸载：仅对声明过 release 放行的应用收回主机 iptables 自动放行规则（免无效 iptables -S，#229）
+        if had_release:
+            try:
+                hostfw.remove_release(ctx, app)
+            except Exception as exc:  # noqa: BLE001 - 清理失败只记录
+                LOG.warning("hostfw remove_release for %s failed: %s", app, exc)
+        if self._ports_and_manifests_sig() != ports_before:
+            self._notify_ports_changed(source_app=app)
         if removed_snippet:
             try:
                 self._reload_caddy(ctx, required=False)
@@ -1497,6 +1593,7 @@ class Kernel:
             command_runner=self.command_runner,
             downloader=self.downloader,
             deadline=deadline,
+            systemd_view=self.systemd_view,
         )
 
     def _config(
@@ -1880,6 +1977,30 @@ class Kernel:
                 "messages": ["主机 iptables 自动放行同步失败，不影响本次配置；如外网不可达请检查主机防火墙"],
             }
 
+    def _ports_and_manifests_sig(self) -> tuple[Any, ...]:
+        """端口登记表与应用清单安装记录的轻量指纹，用于判断 on_ports_changed 是否需要触发（#229）。"""
+
+        port_items = tuple(
+            (item["proto"], item["port"], item["app"]) for item in self.ports.entries()
+        )
+        manifest_items: list[tuple[str, int, int]] = []
+        for dirname in ("app-manifests", "manifests"):
+            directory = os.path.join(self.paths.data_dir, dirname)
+            if not os.path.isdir(directory):
+                continue
+            try:
+                names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+            except OSError:
+                continue
+            for name in names:
+                full = os.path.join(directory, name)
+                try:
+                    st = os.stat(full)
+                    manifest_items.append((f"{dirname}/{name}", int(st.st_mtime_ns), int(st.st_size)))
+                except OSError:
+                    continue
+        return (port_items, tuple(manifest_items))
+
     def _notify_ports_changed(self, *, source_app: str = "") -> list[str]:
         """端口登记/清单应用变动后，通知实现了 ``on_ports_changed`` 钩子的适配器（内核不引用具体应用名）。"""
 
@@ -2187,13 +2308,30 @@ class Kernel:
     # ------------------------------------------------------------------
     # 小工具
     # ------------------------------------------------------------------
-    def _lock_for(self, app: str) -> threading.Lock:
-        # A-8：per-node 单锁——参数仅为兼容既有调用签名，返回的都是同一把锁。
-        return self._write_lock
+    def _lock_for(self, app: str, domain: str = "net") -> threading.Lock:
+        # #229：两域写锁（net / host）；默认 net 域与既有调用签名保持兼容。
+        return self._write_locks.get(domain, self._write_locks["net"])
 
-    def lock_for(self, app: str) -> threading.Lock:
-        """测试/外部可检查节点写锁；不要用于业务加锁。"""
-        return self._lock_for(app)
+    def lock_for(self, app: str, domain: str = "net") -> threading.Lock:
+        """测试/外部可检查写锁；不要用于业务加锁。"""
+        return self._lock_for(app, domain=domain)
+
+    def _lock_domain(
+        self,
+        adapter: Adapter,
+        action: str,
+        body: Mapping[str, Any],
+        meta: Mapping[str, Any],
+    ) -> str:
+        hook = getattr(adapter, "lock_domain", None)
+        if callable(hook):
+            try:
+                domain = str(hook(action, body, meta) or "net")
+                if domain in self._write_locks:
+                    return domain
+            except Exception:  # noqa: BLE001 - 分类失败保守落 net 域
+                LOG.warning("adapter %s lock_domain() failed; defaulting to net", adapter.name)
+        return "host" if meta.get("lock") == "host" else "net"
 
     def _is_write(self, adapter: Adapter, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
         hook = getattr(adapter, "is_write", None)
@@ -2204,13 +2342,12 @@ class Kernel:
                 LOG.warning("adapter %s is_write() failed; treating as write", adapter.name)
         return bool(meta.get("write"))
 
-    def _acquire_write(self, app: str) -> threading.Lock:
-        lock = self._lock_for(app)
+    def _acquire_write(self, app: str, domain: str = "net") -> threading.Lock:
+        lock = self._lock_for(app, domain=domain)
         if not lock.acquire(blocking=False):
-            # A-8：锁是节点级的——占用者可能是任何应用的写动作
             raise Busy(
-                f"节点正在执行写动作（应用 {app} 的请求被节点级写锁拒绝），请稍后重试",
-                details={"reason": "write_in_progress", "app": app},
+                f"节点正在执行写动作（应用 {app} 的请求被 {domain} 域写锁拒绝），请稍后重试",
+                details={"reason": "write_in_progress", "app": app, "lockDomain": domain},
             )
         return lock
 

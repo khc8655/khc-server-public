@@ -740,7 +740,17 @@ class PortForward(Adapter):
             if bool(item.get("enabled", True))
         ]
         prefetched: dict[str, str] = {}
-        if len(enabled_units) >= 2:
+        if enabled_units and ctx.systemd_view is not None and getattr(ctx, "_runner", None) is default_command_runner:
+            try:
+                view_units = ctx.systemd_view.snapshot()
+                if view_units is not None:
+                    for unit in enabled_units:
+                        state = ctx.systemd_view.unit_state(unit)
+                        if state is not None:
+                            prefetched[unit] = state
+            except Exception:  # noqa: BLE001
+                prefetched = {}
+        if not prefetched and len(enabled_units) >= 2:
             try:
                 batch_probe = ctx.systemctl("is-active", *enabled_units, check=False)
                 lines = [ln.strip() for ln in (batch_probe.stdout or "").splitlines() if ln.strip()]
