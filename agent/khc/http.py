@@ -13,9 +13,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import socket
 import ssl
 import threading
 import time
@@ -454,10 +456,24 @@ class _Server(ThreadingHTTPServer):
     # docs/security-boundaries.md §4.1。
     tls_handshake_timeout = 10.0
 
-    def __init__(self, *args: Any, ssl_context: Optional[ssl.SSLContext] = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        ssl_context: Optional[ssl.SSLContext] = None,
+        address_family: int = socket.AF_INET,
+        dual_stack: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        self.address_family = address_family
+        self._dual_stack = dual_stack
         self._ssl_context = ssl_context
         super().__init__(*args, **kwargs)
         self._slots = threading.BoundedSemaphore(self.max_workers)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6 and self._dual_stack:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._slots.acquire(blocking=False):
@@ -553,7 +569,50 @@ def create_server(
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=str(tls_cert), keyfile=str(tls_key))
-    httpd = _Server((host, int(port)), _Handler, ssl_context=context)
+    normalized_host = host.strip()
+    if normalized_host.startswith("[") and normalized_host.endswith("]"):
+        normalized_host = normalized_host[1:-1]
+
+    if normalized_host in ("", "0.0.0.0", "::"):
+        httpd: Optional[_Server] = None
+        if socket.has_ipv6:
+            try:
+                httpd = _Server(
+                    ("::", int(port)),
+                    _Handler,
+                    ssl_context=context,
+                    address_family=socket.AF_INET6,
+                    dual_stack=True,
+                )
+            except OSError as exc:
+                # 仅在内核禁用 IPv6 / 不支持双栈时回退 IPv4；端口占用与权限不足必须直接抛出。
+                if normalized_host == "::" or exc.errno in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+                LOG.warning("IPv6 dual-stack bind unavailable (%s); falling back to IPv4 0.0.0.0", exc)
+        if httpd is None:
+            httpd = _Server(
+                ("0.0.0.0", int(port)),
+                _Handler,
+                ssl_context=context,
+                address_family=socket.AF_INET,
+                dual_stack=False,
+            )
+    elif ":" in normalized_host:
+        httpd = _Server(
+            (normalized_host, int(port)),
+            _Handler,
+            ssl_context=context,
+            address_family=socket.AF_INET6,
+            dual_stack=False,
+        )
+    else:
+        httpd = _Server(
+            (normalized_host, int(port)),
+            _Handler,
+            ssl_context=context,
+            address_family=socket.AF_INET,
+            dual_stack=False,
+        )
     if context is not None:
         # 关键（P0）：监听 socket 保持明文。若在这里 wrap_socket，TLS 握手会在
         # accept 所在的 serve_forever 主线程里执行——一条只建 TCP 不发数据的连接
@@ -565,7 +624,13 @@ def create_server(
         httpd.khc_tls_files = (str(tls_cert), str(tls_key))  # type: ignore[attr-defined]
         LOG.info("khc-agent HTTPS enabled (cert=%s)", tls_cert)
     httpd.khc_app = app  # type: ignore[attr-defined]
-    LOG.info("khc-agent HTTP listening on %s:%s", host, httpd.server_address[1])
+    bound_host = str(httpd.server_address[0])
+    bound_port = httpd.server_address[1]
+    display_host = f"[{bound_host}]" if ":" in bound_host else bound_host
+    if getattr(httpd, "_dual_stack", False):
+        LOG.info("khc-agent HTTP listening on %s:%s (dual-stack IPv4+IPv6)", display_host, bound_port)
+    else:
+        LOG.info("khc-agent HTTP listening on %s:%s", display_host, bound_port)
     return httpd
 
 

@@ -638,3 +638,116 @@ class HandlerSocketOptionTests(unittest.TestCase):
             with self.assertRaises(BadRequest) as ctx:
                 handler._read_body()
         self.assertEqual(ctx.exception.code, "request_timeout")
+
+
+class DualStackBindTests(unittest.TestCase):
+    """通配监听 0.0.0.0 优先 IPv6/IPv4 双栈；精确地址保持对应协议族。"""
+
+    def _run_server(self, host: str):
+        paths = make_paths()
+        kernel = make_kernel(paths)
+        server = create_server(kernel, Auth([TEST_TOKEN]), host=host, port=0)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        return server, thread
+
+    def _get_health(self, host: str, port: int) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            conn.request("GET", "/health")
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, json.loads(raw.decode("utf-8"))
+        finally:
+            conn.close()
+
+    def test_wildcard_0000_accepts_both_ipv4_and_ipv6_when_available(self) -> None:
+        import socket
+
+        if not socket.has_ipv6:
+            self.skipTest("host has no IPv6 support")
+        server, thread = self._run_server("0.0.0.0")
+        try:
+            port = server.server_address[1]
+            status4, body4 = self._get_health("127.0.0.1", port)
+            self.assertEqual(status4, 200)
+            self.assertTrue(body4.get("ok"))
+            if server.address_family == socket.AF_INET6:
+                status6, body6 = self._get_health("::1", port)
+                self.assertEqual(status6, 200)
+                self.assertTrue(body6.get("ok"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_explicit_ipv6_loopback_binds_af_inet6(self) -> None:
+        import socket
+
+        if not socket.has_ipv6:
+            self.skipTest("host has no IPv6 support")
+        for host in ("::1", "[::1]"):
+            try:
+                server, thread = self._run_server(host)
+            except OSError as exc:
+                self.skipTest(f"::1 bind unavailable: {exc}")
+            try:
+                self.assertEqual(server.address_family, socket.AF_INET6)
+                status, body = self._get_health("::1", server.server_address[1])
+                self.assertEqual(status, 200)
+                self.assertTrue(body.get("ok"))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+    def test_explicit_ipv4_loopback_stays_af_inet(self) -> None:
+        import socket
+
+        server, thread = self._run_server("127.0.0.1")
+        try:
+            self.assertEqual(server.address_family, socket.AF_INET)
+            status, body = self._get_health("127.0.0.1", server.server_address[1])
+            self.assertEqual(status, 200)
+            self.assertTrue(body.get("ok"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_wildcard_falls_back_to_ipv4_when_ipv6_unavailable(self) -> None:
+        import errno
+        import socket
+        from unittest import mock
+        from khc.http import _Server as RealServer
+
+        def fake_server(*args, **kwargs):
+            if kwargs.get("address_family") == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "Address family not supported")
+            return RealServer(*args, **kwargs)
+
+        paths = make_paths()
+        kernel = make_kernel(paths)
+        with mock.patch("khc.http._Server", side_effect=fake_server):
+            server = create_server(kernel, Auth([TEST_TOKEN]), host="0.0.0.0", port=0)
+        try:
+            self.assertEqual(server.address_family, socket.AF_INET)
+        finally:
+            server.server_close()
+
+    def test_wildcard_does_not_swallow_eaddrinuse(self) -> None:
+        import errno
+        import socket
+        from unittest import mock
+
+        def fake_server(*args, **kwargs):
+            if kwargs.get("address_family") == socket.AF_INET6:
+                raise OSError(errno.EADDRINUSE, "Address already in use")
+            raise AssertionError("should not fall back on EADDRINUSE")
+
+        paths = make_paths()
+        kernel = make_kernel(paths)
+        with mock.patch("khc.http.socket.has_ipv6", True), mock.patch("khc.http._Server", side_effect=fake_server):
+            with self.assertRaises(OSError) as ctx:
+                create_server(kernel, Auth([TEST_TOKEN]), host="0.0.0.0", port=0)
+        self.assertEqual(ctx.exception.errno, errno.EADDRINUSE)

@@ -2,6 +2,10 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.63.3] - 2026-12-10
+### Fixed
+- 修复 Agent 监听 `--host 0.0.0.0` 时仅绑定 IPv4 导致纯 IPv6 / NAT 节点无法经 `AAAA` 域名直连的问题，改为优先启用 IPv6/IPv4 双栈监听（禁用 IPv6 的内核自动回退 IPv4，Agent `0.21.6`）。
+
 ## [0.63.2] - 2026-12-10
 ### Changed
 - 放宽 Agent 安装脚本最低 Python 要求至 3.10（开箱支持 Ubuntu 22.04），默认 `python3` 版本偏低时自动探测 `python3.13/3.12/3.11/3.10`（Agent `0.21.5`）。
