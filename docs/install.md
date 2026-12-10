@@ -1,6 +1,6 @@
 # Agent 安装预检与用户模式
 
-> 状态：现行 ｜ 最后核验：2026-11-03 ｜ 关联：agent/install.sh、docs/agent-lifecycle.md
+> 状态：现行 ｜ 最后核验：2026-12-10 ｜ 关联：agent/install.sh、docs/agent-lifecycle.md
 > 范围：install.sh 预检与 user/system 安装模式
 
 ## 1. `install.sh --check`
@@ -12,28 +12,24 @@
 ./install.sh --check --user
 ```
 
-- 检查 Python ≥3.11、curl、systemctl、wg、caddy、socat、安装目录可写性。
+- 检查 Python ≥3.10、curl、systemctl、wg、caddy、socat、安装目录可写性。
 - 输出 `[PASS]/[WARN]/[FAIL]`；WARN 不阻塞，FAIL 退出码 1。
 - 只给包管理器安装提示，不自动安装。
 
-## 1.1 Python ≥3.11 硬门槛与 Ubuntu 22.04 处置（B-4）
+## 1.1 Python ≥3.10 硬门槛与多发行版自动探测
 
-Agent 只用 Python 标准库，但**要求 ≥3.11**——这是已验证的支持基线（开发与真机验收都在 3.11+，更低版本未验证不承诺）；`--check` 对低版本直接 FAIL（不是 WARN）。发行版现状与处置：
+Agent 只用 Python 标准库，要求 **≥3.10**（CI 同时验证 Python 3.10 与 3.11）；`--check` 对更低版本直接 FAIL（不是 WARN）。未显式传 `PYTHON=` 时，`install.sh` 会先检查 `python3`，版本不足再依次自动探测 `python3.13 / 3.12 / 3.11 / 3.10`。发行版现状与处置：
 
 | 发行版 | 默认 Python | 处置 |
 |---|---|---|
-| Debian 12 / Ubuntu 24.04 | 3.11 / 3.12 | 直接装，无额外步骤 |
-| **Ubuntu 22.04** | **3.10（不达标）** | 二选一：① 加 deadsnakes PPA 装 `python3.11`，再以 `PYTHON=/usr/bin/python3.11 ./install.sh ...` 重跑（安装/升级命令支持 `PYTHON=` 覆盖）；② 换用 Ubuntu 24.04/Debian 12 主机 |
-| CentOS/Rocky/Alma 9 | 3.9（不达标） | 同上加装新版 python3.11+ 并用 `PYTHON=` 指定，或换 Debian 系主机 |
+| Ubuntu 22.04 / 24.04 / Debian 12 | 3.10 / 3.11 / 3.12 | 直接一键安装，无额外步骤 |
+| CentOS / Rocky / Alma 9 / Debian 11 | 3.9（不达标） | 安装 `python3.11`（或 `3.10+`）后重跑（自动探测，或用 `PYTHON=/usr/bin/python3.11` 指定），或换 Ubuntu 22.04+/Debian 12+ 主机 |
 
 ```bash
-# Ubuntu 22.04 方案 ①（示例）
-sudo add-apt-repository ppa:deadsnakes/ppa && sudo apt-get update
-sudo apt-get install -y python3.11
-PYTHON=/usr/bin/python3.11 ./install.sh --check   # 先复核 PASS 再正式安装
+# 老系统（如 Rocky 9 / Debian 11）加装新版 Python 后重跑示例
+sudo dnf install -y python3.11        # 或系统对应源的 python3.10+
+./install.sh --check                  # 会自动发现 python3.11，也可用 PYTHON= 显式指定
 ```
-
-注意：`apt install python3` 在 22.04 上只会重装 3.10，**解决不了 FAIL**——`--check` 的版本过低提示已写明 deadsnakes 路径与 `PYTHON=` 覆盖用法。
 
 ## 2. 验收记录（2026-10-27）
 

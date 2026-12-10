@@ -92,7 +92,7 @@ mkdir -p "$BASE_HOME"
 BASE_PREFIX="$BASE_HOME/prefix"
 run_check "$BASE_HOME" "$BASE_PREFIX"
 assert_rc "依赖齐全时退出码" "0"
-assert_contains "输出 PASS python3" "[PASS] python3 可用且 >= 3.11"
+assert_contains "输出 PASS python3" "[PASS] python3 可用且 >= 3.10"
 assert_contains "输出预检汇总" "预检汇总:"
 assert_not_contains "无 FAIL 项" "[FAIL]"
 if [ -d "$BASE_PREFIX" ]; then
@@ -138,7 +138,37 @@ O_HOME="$TMP/home-old"; mkdir -p "$O_HOME"
 run_check "$O_HOME" "$O_HOME/prefix" PYTHON="$OLD_BIN/python3"
 assert_rc "旧 python3 退出码" "1"
 assert_contains "旧 python3 明确 FAIL" "[FAIL] python3 版本过低"
-assert_contains "旧 python3 提示 >= 3.11" ">= 3.11"
+assert_contains "旧 python3 提示 >= 3.10" ">= 3.10"
+
+# 3b. Python 3.10.12（Ubuntu 22.04 默认版本）应放行
+PY310_BIN="$TMP/bin-310"
+mkdir -p "$PY310_BIN"
+cat > "$PY310_BIN/python3" <<'SH'
+#!/bin/sh
+case "$1" in
+  -V|--version) echo "Python 3.10.12" ;;
+  -c) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$PY310_BIN/python3"
+P310_HOME="$TMP/home-310"; mkdir -p "$P310_HOME"
+run_check "$P310_HOME" "$P310_HOME/prefix" PYTHON="$PY310_BIN/python3"
+assert_rc "Python 3.10 放行退出码" "0"
+assert_contains "Python 3.10 明确 PASS" "[PASS] python3 可用且 >= 3.10: Python 3.10.12"
+
+# 3c. 默认 python3 版本过低但 PATH 中有 python3.11 时自动切换
+AUTO_BIN="$TMP/bin-auto"
+mkdir -p "$AUTO_BIN"
+ln -sf "$(command -v id)" "$AUTO_BIN/id"
+ln -sf "$(command -v dirname)" "$AUTO_BIN/dirname"
+cp "$OLD_BIN/python3" "$AUTO_BIN/python3"
+ln -sf "$(command -v python3)" "$AUTO_BIN/python3.11"
+AUTO_HOME="$TMP/home-auto"; mkdir -p "$AUTO_HOME"
+CHECK_PATH="$AUTO_BIN" run_check "$AUTO_HOME" "$AUTO_HOME/prefix"
+assert_rc "自动探测 python3.11 退出码" "0"
+assert_contains "自动探测命中 python3.11" "python3.11"
+assert_not_contains "自动探测无 FAIL" "[FAIL]"
 
 # ---------------------------------------------------------------------------
 section "4. 缺多个可选依赖（仅保留 id/dirname/python3）"

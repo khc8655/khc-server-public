@@ -111,10 +111,12 @@ else
 fi
 
 if has_change '^(agent/|scripts/install)'; then
+  echo "==> installer preflight"
+  ./scripts/install-preflight-test.sh
   echo "==> installer lifecycle"
   ./scripts/install-lifecycle-test.sh
 else
-  echo "==> [skip] installer lifecycle"
+  echo "==> [skip] installer preflight / lifecycle"
 fi
 
 echo "==> node script syntax"

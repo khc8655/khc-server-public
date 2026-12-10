@@ -1,14 +1,14 @@
 # 节点接入 Runbook（node-onboarding）
 
-> 状态：现行 ｜ 最后核验：2026-11-25 ｜ 关联：`docs/agent-lifecycle.md`、`docs/runbook/troubleshooting.md`、`agent/install.sh`
+> 状态：现行 ｜ 最后核验：2026-12-10 ｜ 关联：`docs/agent-lifecycle.md`、`docs/runbook/troubleshooting.md`、`agent/install.sh`
 > 范围：把一台干净 Linux 机器从零接入面板，直至节点 `/state` 上线的端到端步骤
 
 ## 1. 前置条件
 
 | 项 | 要求 | 实测参照 |
 |---|---|---|
-| 系统 | Debian 12 / Ubuntu 24.04（systemd 必需；fw 回滚定时器依赖 `systemd-run`） | lightsail（Debian 12）/ node-test-2（Ubuntu 24.04） |
-| Python | ≥ 3.11（安装包自带解释器检测，`install.sh --check` 会报） | 两台测试机均满足 |
+| 系统 | Ubuntu 22.04 / 24.04 / Debian 12（systemd 必需；fw 回滚定时器依赖 `systemd-run`） | lightsail（Debian 12）/ node-test-2（Ubuntu 24.04） |
+| Python | ≥ 3.10（安装包自动探测 `python3` / `python3.10+`，`install.sh --check` 会报） | Ubuntu 22.04+ / Debian 12+ 均满足 |
 | 出站网络 | 能访问发布包地址（面板「Agent」卡给出的 packageUrl） | 测试环境为 `https://panel.example.com/` |
 | 入站端口（云防火墙 + 机内 nftables） | 按入口路径放行，见 §4 端口选择 | lightsail 实测放行：80/443/8443 tcp + 51820 udp |
 
@@ -130,7 +130,7 @@ acme.sh 自带续期任务（依赖 cron，容器镜像里常装不上）；`--r
 
 - `unset HISTFILE`（token 不进 shell 历史）→ 子 shell 内 `curl` 下载 → `sha256sum -c` 校验 → 解包；
 - **证书导入与兜底检查**（仅 `https://` 入口）：节点绑定了面板证书（`tlsCertId`）时安装命令带 `--tls-bootstrap-url`（零 `acme.sh`，用刚写入的 token 拉取证书落盘）；仅未绑定面板证书时回退 `--acme <域名>` 节点侧签发；裸 IP + HTTPS 仍会被明确阻断。
-- **环境预检**：`install.sh --check`（root / python3.11 / systemd / 端口占用），不写系统、不消耗 token；
+- **环境预检**：`install.sh --check`（root / Python ≥3.10 / systemd / 端口占用），不写系统、不消耗 token；
 - `IFS= read -rs KHC_TOKEN </dev/tty` **提示粘贴 token（不回显）**——必须从终端读，整段多行粘贴时不会把下一行误当 token；
 - `install -m 0600` 写 `/etc/khc-agent/token`（user 模式 `~/.config/khc-agent/token`）；
 - `sudo ./install.sh --system --host 0.0.0.0 --port <端口>`。

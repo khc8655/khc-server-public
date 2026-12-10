@@ -1,6 +1,6 @@
 """khc-agent 通用工具。
 
-只依赖 Python 3.11 标准库。这里集中放：错误类型、日志、时间、哈希、
+只依赖 Python 3.10+ 标准库。这里集中放：错误类型、日志、时间、哈希、
 原子写、JSON 读写、文件锁、路径模型、token 生成。
 
 设计约束（docs/design-v3.md）：
@@ -31,7 +31,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-VERSION = "0.21.4"
+VERSION = "0.21.5"
 
 # 版本协商（ADR-0013 / docs/engineering/release.md §1.1 兼容矩阵）：
 # 本 Agent 要求控制面面板最低版本。面板在每个 HMAC 请求里带 X-Khc-Panel-Version，

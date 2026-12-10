@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# khc-agent 安装脚本（Python 3.11+，仅标准库）。
+# khc-agent 安装脚本（Python 3.10+，仅标准库）。
 #
 # 系统模式（root）：
 #   程序 /opt/khc-agent，配置 /etc/khc-agent，数据 /var/lib/khc-agent，
@@ -229,6 +229,35 @@ ck_writable() {
   fi
 }
 
+# 检查解释器是否满足最低 Python 3.10 要求。
+python_meets_min() {
+  local bin="$1"
+  [ -n "$bin" ] && [ -x "$bin" ] \
+    && "$bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+}
+
+# 解析可用的 Python >= 3.10 解释器：
+# - 若调用方显式传了 PYTHON=...，尊重该值（便于诊断与测试）；
+# - 否则先试默认 python3，版本不足时自动探测 PATH 中的 python3.13/3.12/3.11/3.10；
+# - 均不满足时回退到找到的默认 python3，便于给出明确的版本过低提示。
+resolve_python() {
+  if [ -n "${PYTHON:-}" ]; then
+    printf '%s' "$PYTHON"
+    return 0
+  fi
+  local candidate path fallback=""
+  for candidate in python3 python3.13 python3.12 python3.11 python3.10; do
+    path="$(command -v "$candidate" 2>/dev/null || true)"
+    [ -n "$path" ] || continue
+    [ -z "$fallback" ] && fallback="$path"
+    if python_meets_min "$path"; then
+      printf '%s' "$path"
+      return 0
+    fi
+  done
+  printf '%s' "$fallback"
+}
+
 run_preflight() {
   printf 'khc-agent 安装预检（--check，只读）\n'
   printf '  模式: %s    端口: %s    安装目录: %s\n\n' "$MODE" "$PORT" "$PREFIX"
@@ -237,14 +266,15 @@ run_preflight() {
     ck_fail "系统模式需要 root（当前 uid=$(id -u)）；改用 --user 或以 root 运行"
   fi
 
-  # 1) Python >= 3.11（唯一硬性依赖）
-  local py_bin="${PYTHON:-$(command -v python3 2>/dev/null || true)}"
+  # 1) Python >= 3.10（唯一硬性依赖）
+  local py_bin
+  py_bin="$(resolve_python)"
   if [ -z "$py_bin" ] || [ ! -x "$py_bin" ]; then
-    ck_fail "python3 未找到（需要 >= 3.11）；安装：$(pkg_hint python3)（或 PYTHON=</path/to/python3>）"
-  elif "$py_bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
-    ck_pass "python3 可用且 >= 3.11: $("$py_bin" -V 2>&1)（${py_bin}）"
+    ck_fail "python3 未找到（需要 >= 3.10）；安装：$(pkg_hint python3)（或 PYTHON=</path/to/python3>）"
+  elif python_meets_min "$py_bin"; then
+    ck_pass "python3 可用且 >= 3.10: $("$py_bin" -V 2>&1)（${py_bin}）"
   else
-    ck_fail "python3 版本过低: $("$py_bin" -V 2>&1)（需要 >= 3.11；Ubuntu 22.04 自带 3.10，加 deadsnakes PPA 装 python3.11 后 PYTHON=/usr/bin/python3.11 重试，或换 Ubuntu 24.04/Debian 12）；安装新版：$(pkg_hint python3)（或 PYTHON=</path/to/python3>）"
+    ck_fail "python3 版本过低: $("$py_bin" -V 2>&1)（需要 >= 3.10；Ubuntu 22.04+/Debian 12+ 自带版本开箱可用；老系统请装 python3.10+ 后重试或 PYTHON=</path/to/python3> 指定）；安装新版：$(pkg_hint python3)（或 PYTHON=</path/to/python3>）"
   fi
 
   # 2) curl（安装命令/隧道/升级需要；运行期非必需）
@@ -788,10 +818,10 @@ if [ "$MODE" = "system" ] && [ "$(id -u)" -ne 0 ]; then
   fail "系统模式需要 root；无 root 请使用 --user（或直接不带参数运行）"
 fi
 
-PYTHON="${PYTHON:-$(command -v python3 || true)}"
+PYTHON="$(resolve_python)"
 [ -n "$PYTHON" ] || fail "找不到 python3"
-"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
-  || fail "需要 Python >= 3.11（当前: $("$PYTHON" -V 2>&1)）"
+python_meets_min "$PYTHON" \
+  || fail "需要 Python >= 3.10（当前: $("$PYTHON" -V 2>&1)）"
 
 [ -d "$PREFIX" ] && [ ! -w "$PREFIX" ] && fail "安装目录不可写: $PREFIX"
 case "$PREFIX" in

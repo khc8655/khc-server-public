@@ -2,6 +2,10 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.63.2] - 2026-12-10
+### Changed
+- 放宽 Agent 安装脚本最低 Python 要求至 3.10（开箱支持 Ubuntu 22.04），默认 `python3` 版本偏低时自动探测 `python3.13/3.12/3.11/3.10`（Agent `0.21.5`）。
+
 ## [0.63.1] - 2026-12-08
 ### Changed
 - 简化危险确认交互：全站仅「删除节点」保留 L3 输入节点名确认，卸载 WireGuard / 端口转发 / 应用、Agent 回滚与关闭公网 SSH 改为一次 L2 危险确认（关闭公网 SSH 保留强制勾选）。
