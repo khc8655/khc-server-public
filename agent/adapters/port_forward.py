@@ -21,10 +21,11 @@ import ipaddress
 import os
 import re
 import shutil
+import threading
 from typing import Any, Mapping, Optional
 
 from khc import Adapter, Ctx, Unit
-from khc.adapters import validate_config
+from khc.adapters import default_command_runner, validate_config
 from khc.pkg import ensure_packages, remove_packages
 from khc.util import (
     CommandFailed,
@@ -411,6 +412,11 @@ class PortForward(Adapter):
     ports: list[Any] = []
     actions: Mapping[str, Any] = {}
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._meta_lock = threading.Lock()
+        self._version_cache: Optional[tuple[tuple[str, int, int], tuple[Optional[str], bool]]] = None
+
     schema = {
         "type": "object",
         "additionalProperties": True,
@@ -625,15 +631,39 @@ class PortForward(Adapter):
             }
         ]
 
+    @staticmethod
+    def _file_sig(path: str) -> tuple[str, int, int]:
+        try:
+            st = os.stat(path)
+            return (path, int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (path, -1, -1)
+
     def _socat_version(self, ctx: Ctx) -> tuple[Optional[str], bool]:
+        use_cache = getattr(ctx, "_runner", None) is default_command_runner
+        resolved: Optional[str] = None
+        sig: Optional[tuple[str, int, int]] = None
+        if use_cache:
+            resolved = shutil.which("socat")
+            if not resolved:
+                return None, False
+            sig = self._file_sig(resolved)
+            with self._meta_lock:
+                if self._version_cache is not None and self._version_cache[0] == sig:
+                    return self._version_cache[1]
         result = ctx.run(["socat", "-V"], check=False, timeout=2)
         if result.rc != 0:
             return None, False
         output = (result.stdout or result.stderr or "").strip()
         if not output:
-            return None, True
-        match = SOCAT_VERSION_RE.search(output)
-        return (match.group(1) if match else None), True
+            parsed: tuple[Optional[str], bool] = (None, True)
+        else:
+            match = SOCAT_VERSION_RE.search(output)
+            parsed = (match.group(1) if match else None), True
+        if use_cache and sig is not None:
+            with self._meta_lock:
+                self._version_cache = (sig, parsed)
+        return parsed
 
     def _forward_status(
         self,

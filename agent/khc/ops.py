@@ -297,7 +297,12 @@ def _systemd() -> dict[str, Any]:
         {"name": name, "state": (states[index] if index < len(states) else "").strip() or "unknown"}
         for index, name in enumerate(("khc-agent", "caddy"))
     ]
-    return {"services": services, "failedUnits": _failed_units() or []}
+    payload: dict[str, Any] = {"services": services}
+    # 与 collect_snapshot 口径对齐：systemctl 不可用/超时时省略 failedUnits 表示「未知」（#228/B4）
+    failed = _failed_units()
+    if failed is not None:
+        payload["failedUnits"] = failed
+    return payload
 
 
 def _oom_kill_count(proc_root: str) -> Optional[int]:

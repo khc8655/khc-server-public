@@ -85,6 +85,9 @@ def _clip(text: str, limit: int) -> str:
     return value[: max(0, limit - 1)] + "…"
 
 
+MAX_TASK_LOG_BYTES = 128 * 1024
+
+
 class Task:
     def __init__(
         self,
@@ -93,6 +96,7 @@ class Task:
         action: str,
         *,
         max_logs: int = 500,
+        max_log_bytes: int = MAX_TASK_LOG_BYTES,
         clock: Callable[[], float] = time.time,
         persist: Optional[Callable[["Task"], None]] = None,
     ) -> None:
@@ -109,6 +113,8 @@ class Task:
         self._clock = clock
         self._lock = threading.Lock()
         self._logs: deque[str] = deque(maxlen=max_logs)
+        self._max_log_bytes = max(4096, int(max_log_bytes))
+        self._log_bytes = 0
         # A-9：状态迁移时的落盘回调（TaskManager 注入；无则为内存态）。
         self._persist = persist
 
@@ -122,6 +128,13 @@ class Task:
         self._persist_task()
         return True
 
+    def _trim_terminal_logs(self) -> None:
+        """进入终态后裁剪内存日志到 PERSIST_LOG_LIMIT，控制常驻内存上限（#228/B5）。"""
+
+        while len(self._logs) > PERSIST_LOG_LIMIT:
+            dropped = self._logs.popleft()
+            self._log_bytes = max(0, self._log_bytes - len(dropped.encode("utf-8", "replace")))
+
     def finish(self, result: Any = None) -> None:
         with self._lock:
             if self.state in TERMINAL_STATES:
@@ -131,6 +144,8 @@ class Task:
             self.progress = 100
             self.updated_at = self._clock()
         self.log("task done")
+        with self._lock:
+            self._trim_terminal_logs()
         self._persist_task()
 
     def fail(self, error: dict[str, Any]) -> None:
@@ -141,6 +156,8 @@ class Task:
             self.error = error
             self.updated_at = self._clock()
         self.log("task failed: " + str(error.get("message", "")))
+        with self._lock:
+            self._trim_terminal_logs()
         self._persist_task()
 
     def cancel(self) -> str:
@@ -164,6 +181,8 @@ class Task:
             self.state = CANCELED
             self.updated_at = self._clock()
         self.log("task canceled")
+        with self._lock:
+            self._trim_terminal_logs()
         self._persist_task()
 
     def _persist_task(self) -> None:
@@ -178,8 +197,16 @@ class Task:
         text = str(message)
         if len(text) > 4096:
             text = text[:4096] + "…"
+        line_bytes = len(text.encode("utf-8", "replace"))
         with self._lock:
+            if self._logs.maxlen is not None and len(self._logs) >= self._logs.maxlen:
+                dropped = self._logs.popleft()
+                self._log_bytes = max(0, self._log_bytes - len(dropped.encode("utf-8", "replace")))
             self._logs.append(text)
+            self._log_bytes += line_bytes
+            while self._log_bytes > self._max_log_bytes and len(self._logs) > 1:
+                dropped = self._logs.popleft()
+                self._log_bytes = max(0, self._log_bytes - len(dropped.encode("utf-8", "replace")))
             self.updated_at = self._clock()
         LOG.debug("[task %s] %s", self.id, text)
 
@@ -317,7 +344,7 @@ class TaskManager:
         self,
         *,
         max_logs: int = 500,
-        max_tasks: int = 200,
+        max_tasks: int = 50,
         clock: Callable[[], float] = time.time,
         state_dir: Optional[str] = None,
     ) -> None:

@@ -36,12 +36,14 @@ fixture ``/proc``、临时 ``/etc``），不需要 root、不联网。
 from __future__ import annotations
 
 import base64
+import glob
 import gzip
 import hashlib
 import importlib.util
 import ipaddress
 import json
 import os
+import py_compile
 import re
 import shutil
 import sys
@@ -331,6 +333,12 @@ class HostOps(Adapter):
         self._security_lock = threading.Lock()
         self._security_cache: Optional[dict[str, Any]] = None
         self._security_cache_at = 0.0
+        self._script_lock = threading.Lock()
+        self._script_cache: Optional[tuple[tuple[tuple[str, int, int], ...], str]] = None
+        # 限制本机 khc-host 并发解释器数量，避免高并发触发 cgroup MemoryHigh / TasksMax（#228）
+        self._self_sem = threading.BoundedSemaphore(3)
+        self._fw_sync_lock = threading.Lock()
+        self._fw_sync_fp: dict[str, str] = {}
 
     actions: Mapping[str, Any] = {
         "hub_pubkey": {
@@ -612,8 +620,9 @@ class HostOps(Adapter):
         known_hosts_entries = len(
             [line for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
         )
+        installed = os.path.isfile(key_path) and os.path.isfile(script_path)
         return {
-            "installed": os.path.isfile(key_path) and os.path.isfile(script_path),
+            "installed": installed,
             "keyPresent": os.path.isfile(key_path),
             "scriptPresent": os.path.isfile(script_path),
             "scriptVersion": expected,
@@ -634,7 +643,8 @@ class HostOps(Adapter):
                     ),
                 }
             ],
-            "problems": self._security_problems(ctx),
+            # 未安装 host-ops 时跳过 24h sshd journal 扫描（#228/B9）
+            "problems": self._security_problems(ctx) if installed else [],
         }
 
     def _security_summary(self, ctx: Ctx) -> Optional[dict[str, Any]]:
@@ -754,20 +764,66 @@ class HostOps(Adapter):
             ],
         }
 
+    def pyc_path(self, ctx: Ctx) -> str:
+        return os.path.join(self.data_dir(ctx), "khc-host.pyc")
+
+    def _exec_script_path(self, ctx: Ctx) -> str:
+        pyc = self.pyc_path(ctx)
+        if os.path.isfile(pyc):
+            return pyc
+        return self.script_path(ctx)
+
+    def _cleanup_host_firewall(self, ctx: Ctx) -> dict[str, Any]:
+        """purge 卸载前先收尾本机 khc-fw.service 与 table inet khc_fw，防止状态被删而规则残留（#228/B1）。"""
+
+        cleaned: list[str] = []
+        fw_unit = os.path.join(ctx.paths.unit_dir, "khc-fw.service")
+        had_unit = os.path.lexists(fw_unit)
+        if had_unit:
+            try:
+                ctx.systemctl("stop", "khc-fw.service", check=False)
+                ctx.systemctl("disable", "khc-fw.service", check=False)
+            except Exception:  # noqa: BLE001
+                pass
+            if ctx.remove(fw_unit):
+                cleaned.append("khc-fw.service")
+            try:
+                ctx.systemctl("daemon-reload", check=False)
+            except Exception:  # noqa: BLE001
+                pass
+        state_file = os.path.join(self.self_state_dir(ctx), "fw.state.json")
+        if had_unit or os.path.isfile(state_file):
+            try:
+                probe = ctx.run(["nft", "list", "table", "inet", "khc_fw"], timeout=8, check=False)
+                if probe.rc == 0:
+                    deleted = ctx.run(["nft", "delete", "table", "inet", "khc_fw"], timeout=8, check=False)
+                    if deleted.rc == 0:
+                        cleaned.append("table inet khc_fw")
+            except Exception:  # noqa: BLE001
+                pass
+        return {"cleaned": cleaned}
+
     def uninstall(self, ctx: Ctx, purge: bool = False) -> dict[str, Any]:
         removed: list[str] = []
         for path in (
             self.script_path(ctx),
+            self.pyc_path(ctx),
             self.key_path(ctx),
             self.public_key_path(ctx),
             self.known_hosts_path(ctx),
         ):
             if ctx.remove(path):
                 removed.append(path)
+        fw_cleaned: list[str] = []
         if purge:
+            fw_cleaned = self._cleanup_host_firewall(ctx)["cleaned"]
             shutil.rmtree(self.data_dir(ctx), ignore_errors=True)
+        with self._script_lock:
+            self._script_cache = None
+        with self._fw_sync_lock:
+            self._fw_sync_fp.pop(self.self_state_dir(ctx), None)
         ctx.log(f"host-ops 已卸载（清理 {len(removed)} 个本地文件；Peer 侧用卸载命令清理）")
-        return {"removed": removed, "purged": bool(purge), "cards": []}
+        return {"removed": removed, "purged": bool(purge), "firewallCleaned": fw_cleaned, "cards": []}
 
     # ------------------------------------------------------------------
     # 密钥 / 脚本（Hub 本地）
@@ -848,18 +904,81 @@ class HostOps(Adapter):
             + '\n\nif __name__ == "__main__":\n    sys.exit(main_cli())\n'
         )
 
+    @staticmethod
+    def _file_sig(path: str) -> tuple[str, int, int]:
+        try:
+            st = os.stat(path)
+            return (path, int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (path, -1, -1)
+
+    @staticmethod
+    def _script_source_paths() -> tuple[str, str]:
+        agent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ops_path = os.path.join(agent_dir, "khc", "ops.py")
+        host_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "host_ops", "khc_host.py")
+        return ops_path, host_path
+
+    def _compile_local_pyc(self, script_path: str, pyc_path: str) -> None:
+        """预编译本地 khc-host.pyc，避免每次 self 调用重新编译 218KB 源码（#228）。"""
+
+        try:
+            py_compile.compile(script_path, cfile=pyc_path, doraise=True)
+            os.chmod(pyc_path, 0o644)
+        except Exception:  # noqa: BLE001 - 编译失败安全回退直接执行 .py 源码
+            try:
+                if os.path.exists(pyc_path):
+                    os.unlink(pyc_path)
+            except OSError:
+                pass
+
     def _ensure_local_script(self, ctx: Ctx) -> bool:
-        """确保 Hub 本地脚本存在且为最新版本；返回是否写入。"""
+        """确保 Hub 本地脚本与 .pyc 存在且为最新版本；按源文件签名缓存避免重复读盘（#228）。"""
 
         data_dir = self.data_dir(ctx)
         ensure_dir(data_dir, 0o700)
-        content = self.build_script()
         path = self.script_path(ctx)
+        pyc = self.pyc_path(ctx)
+        ops_path, host_path = self._script_source_paths()
+        sig = (
+            self._file_sig(ops_path),
+            self._file_sig(host_path),
+            self._file_sig(path),
+            self._file_sig(pyc),
+        )
+        with self._script_lock:
+            if (
+                self._script_cache is not None
+                and self._script_cache[0] == sig
+                and sig[2][1] >= 0
+                and sig[3][1] >= 0
+            ):
+                return False
+
+        content = self.build_script()
         existing = read_text(path)
-        if existing == content:
-            return False
-        atomic_write(path, content, mode=0o755)
-        return True
+        written = False
+        if existing != content:
+            atomic_write(path, content, mode=0o755)
+            written = True
+        need_pyc = written or not os.path.isfile(pyc)
+        if not need_pyc:
+            try:
+                need_pyc = os.stat(pyc).st_mtime_ns < os.stat(path).st_mtime_ns
+            except OSError:
+                need_pyc = True
+        if need_pyc:
+            self._compile_local_pyc(path, pyc)
+
+        final_sig = (
+            self._file_sig(ops_path),
+            self._file_sig(host_path),
+            self._file_sig(path),
+            self._file_sig(pyc),
+        )
+        with self._script_lock:
+            self._script_cache = (final_sig, path)
+        return written
 
     # ------------------------------------------------------------------
     # 动作公共：参数 / 配置 / 返回包
@@ -1511,17 +1630,18 @@ class HostOps(Adapter):
             except CommandFailed as exc:
                 return self._err("E_SCRIPT_MISSING", exc.message, target=target, verb=verb, write=write, audit=audit)
             # hub self 在 agent systemd 沙箱内运行（/etc 只读），khc-host 的可写
-            # 状态目录指到 agent 数据目录；统一走子进程隔离（与 Peer 同协议、无全局可变状态竞争）。
-            result = ctx.run(
-                [sys.executable, self.script_path(ctx), verb],
-                input=payload,
-                timeout=_verb_timeout(verb),
-                check=False,
-                env={
-                    "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),
-                    "KHC_DATA_DIR": ctx.data,
-                },
-            )
+            # 状态目录指到 agent 数据目录；统一走子进程隔离（优先执行预编译 .pyc 并受并发信号量保护）。
+            with self._self_sem:
+                result = ctx.run(
+                    [sys.executable, self._exec_script_path(ctx), verb],
+                    input=payload,
+                    timeout=_verb_timeout(verb),
+                    check=False,
+                    env={
+                        "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),
+                        "KHC_DATA_DIR": ctx.data,
+                    },
+                )
             return self._interpret_call(result, target, verb, write, audit, started)
 
         merged = self._config_from_body(body)
@@ -1671,10 +1791,35 @@ class HostOps(Adapter):
             return "E_SSH_DENIED"
         return "E_BAD_REQUEST"
 
+    def _fw_sync_fingerprint(self, ctx: Ctx, state: Mapping[str, Any]) -> str:
+        """计算防火墙自动同步输入指纹（ports.json + 清单记录 + fw.state 核心字段，#228）。"""
+
+        hasher = hashlib.sha256()
+        ports_raw = read_text(ctx.paths.ports_file) or ""
+        hasher.update(ports_raw.encode("utf-8", "replace"))
+        hasher.update(b"\0")
+        for dirname in ("app-manifests", "manifests"):
+            directory = os.path.join(ctx.data, dirname)
+            if not os.path.isdir(directory):
+                continue
+            for record_path in sorted(glob.glob(os.path.join(directory, "*.json"))):
+                sig = self._file_sig(record_path)
+                hasher.update(f"{dirname}/{os.path.basename(record_path)}:{sig[1]}:{sig[2]}\n".encode("utf-8"))
+        hasher.update(b"\0")
+        state_summary = {
+            "mode": state.get("mode"),
+            "rev": state.get("rev"),
+            "closePublicSsh": bool(state.get("closePublicSsh", False)),
+            "pending": state.get("pending") is not None,
+        }
+        hasher.update(json.dumps(state_summary, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        return hasher.hexdigest()
+
     def on_ports_changed(self, ctx: Ctx) -> Optional[dict[str, Any]]:
         """通用端口变更钩子：若本机处于已确认的白名单（allowlist）模式，自动同步应用放行端口。"""
 
-        state_file = os.path.join(self.self_state_dir(ctx), "fw.state.json")
+        state_dir = self.self_state_dir(ctx)
+        state_file = os.path.join(state_dir, "fw.state.json")
         raw = read_text(state_file)
         if not raw:
             return None
@@ -1686,6 +1831,10 @@ class HostOps(Adapter):
             return None
         if state.get("mode") != "allowlist" or state.get("pending") is not None:
             return None
+        fingerprint = self._fw_sync_fingerprint(ctx, state)
+        with self._fw_sync_lock:
+            if self._fw_sync_fp.get(state_dir) == fingerprint:
+                return {"synced": False, "skipped": True}
         try:
             self._ensure_local_script(ctx)
         except Exception as exc:  # noqa: BLE001 - 防火墙自动同步失败不能阻断主流程
@@ -1693,28 +1842,33 @@ class HostOps(Adapter):
                 "degraded": True,
                 "messages": [f"主机防火墙白名单自动同步跳过：{exc}"],
             }
-        result = ctx.run(
-            [sys.executable, self.script_path(ctx), "__fw_sync_apps"],
-            input="{}",
-            timeout=60.0,
-            check=False,
-            env={
-                "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),
-                "KHC_DATA_DIR": ctx.data,
-            },
-        )
+        with self._self_sem:
+            result = ctx.run(
+                [sys.executable, self._exec_script_path(ctx), "__fw_sync_apps"],
+                input="{}",
+                timeout=60.0,
+                check=False,
+                env={
+                    "KHC_HOST_STATE_DIR": state_dir,
+                    "KHC_DATA_DIR": ctx.data,
+                },
+            )
         stdout = str(getattr(result, "stdout", "") or "").strip()
         try:
             envelope = json.loads(stdout) if stdout else None
         except ValueError:
             envelope = None
         if getattr(result, "rc", 1) != 0 or not isinstance(envelope, Mapping) or envelope.get("ok") is not True:
+            with self._fw_sync_lock:
+                self._fw_sync_fp.pop(state_dir, None)
             err = envelope.get("error") if isinstance(envelope, Mapping) else None
             msg = _text(err.get("message")) if isinstance(err, Mapping) else tail(getattr(result, "stderr", "") or stdout, 200)
             return {
                 "degraded": True,
                 "messages": [f"主机防火墙白名单自动同步应用端口失败（{msg or '请前往主机防火墙核对'}）"],
             }
+        with self._fw_sync_lock:
+            self._fw_sync_fp[state_dir] = fingerprint
         return {"synced": bool((envelope.get("data") or {}).get("synced"))}
 
 

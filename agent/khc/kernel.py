@@ -140,22 +140,38 @@ class StateStore:
         self.paths = paths
         self._clock = clock
         self._lock = threading.RLock()
+        self._cache_sig: Optional[tuple[int, int]] = None
+        self._cache_data: Optional[dict[str, Any]] = None
         ensure_dir(paths.data_dir, 0o750)
 
+    def _file_sig(self) -> Optional[tuple[int, int]]:
+        try:
+            st = os.stat(self.paths.state_file)
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
     def _read(self) -> dict[str, Any]:
+        sig = self._file_sig()
+        if sig is not None and self._cache_sig == sig and self._cache_data is not None:
+            return self._cache_data
         data = load_json(self.paths.state_file, default={"apps": {}})
         if not isinstance(data, dict):
             data = {"apps": {}}
         if not isinstance(data.get("apps"), dict):
             data["apps"] = {}
+        self._cache_sig = sig
+        self._cache_data = data
         return data
 
     def _mutate(self, mutator: Callable[[dict[str, Any]], Any]) -> Any:
         with self._lock:
-            data = self._read()
+            data = copy.deepcopy(self._read())
             result = mutator(data)
             data["updatedAt"] = iso_utc(self._clock())
             save_json(self.paths.state_file, data, mode=0o600)
+            self._cache_sig = self._file_sig()
+            self._cache_data = data
             return result
 
     def snapshot(self) -> dict[str, Any]:
@@ -262,14 +278,30 @@ class PortRegistry:
     def __init__(self, paths: Paths) -> None:
         self.paths = paths
         self._lock = threading.RLock()
+        self._cache_sig: Optional[tuple[int, int]] = None
+        self._cache_ports: Optional[dict[str, dict[str, Any]]] = None
         ensure_dir(paths.data_dir, 0o750)
 
+    def _file_sig(self) -> Optional[tuple[int, int]]:
+        try:
+            st = os.stat(self.paths.ports_file)
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
     def _read(self) -> dict[str, dict[str, Any]]:
+        sig = self._file_sig()
+        if sig is not None and self._cache_sig == sig and self._cache_ports is not None:
+            return self._cache_ports
         data = load_json(self.paths.ports_file, default={"ports": {}})
         if not isinstance(data, dict):
+            self._cache_sig = sig
+            self._cache_ports = {}
             return {}
         ports = data.get("ports")
         if not isinstance(ports, dict):
+            self._cache_sig = sig
+            self._cache_ports = {}
             return {}
         result: dict[str, dict[str, Any]] = {}
         for key, value in ports.items():
@@ -279,14 +311,19 @@ class PortRegistry:
                     "port": int(value.get("port", 0)),
                     "app": str(value["app"]),
                 }
+        self._cache_sig = sig
+        self._cache_ports = result
         return result
 
     def _write(self, ports: Mapping[str, Mapping[str, Any]]) -> None:
+        normalized = {str(k): dict(v) for k, v in ports.items()}
         save_json(
             self.paths.ports_file,
-            {"ports": dict(ports), "updatedAt": iso_utc()},
+            {"ports": normalized, "updatedAt": iso_utc()},
             mode=0o600,
         )
+        self._cache_sig = self._file_sig()
+        self._cache_ports = normalized
 
     @staticmethod
     def key(proto: str, port: int) -> str:

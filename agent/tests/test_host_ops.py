@@ -1988,7 +1988,7 @@ class AdapterRunner(FakeRunner):
                 rc=0,
                 stdout=json.dumps({"ok": True, "v": self.script_version, "data": {"verb": cmd[-1]}}),
             )
-        if len(cmd) >= 3 and str(cmd[1]).endswith("khc-host"):
+        if len(cmd) >= 3 and str(cmd[1]).endswith(("khc-host", "khc-host.pyc")):
             if self.self_result is not None:
                 return RunResult(cmd=cmd, rc=0, stdout=json.dumps(self.self_result))
             return RunResult(
@@ -2346,6 +2346,14 @@ class AdapterInstallTests(AdapterTestBase):
 
         adapter = HostOps()
         ctx_warn = Ctx(self.paths, command_runner=runner_warn)
+        # host-ops 未安装时跳过 sshd 24h journal 扫描（#228/B9）；安装后才采集安全告警
+        uninstalled = adapter.status(ctx_warn)
+        self.assertFalse(uninstalled["installed"])
+        self.assertEqual(uninstalled["problems"], [])
+        self.assertEqual(len(journal_calls), 0)
+        os.makedirs(adapter.data_dir(ctx_warn), exist_ok=True)
+        atomic_write(adapter.key_path(ctx_warn), "DUMMY-KEY\n", mode=0o600)
+        atomic_write(adapter.script_path(ctx_warn), "#!/usr/bin/env python3\n", mode=0o755)
         first = adapter.status(ctx_warn)
         second = adapter.status(ctx_warn)
         self.assertEqual(len(journal_calls), 1, "120s 缓存期内不应重复调 journalctl")
@@ -2760,11 +2768,11 @@ class AdapterCallTests(AdapterTestBase):
         self.assertEqual(result["data"], {"hostname": "hub"})
         self.assertEqual(result["v"], HOST_SCRIPT.SCRIPT_VERSION)
         self.assertFalse(result["updateRequired"])
-        # Hub self 统一走子进程执行本地 khc-host，无进程内全局可变状态竞争
+        # Hub self 统一走子进程执行本地 khc-host（优先预编译 .pyc），无进程内全局可变状态竞争
         py_bin = os.path.basename(sys.executable)
         py_calls = self.runner.commands(py_bin)
         self.assertEqual(len(py_calls), 1)
-        self.assertTrue(str(py_calls[0][1]).endswith("khc-host"))
+        self.assertTrue(str(py_calls[0][1]).endswith(("khc-host", "khc-host.pyc")))
         self.assertEqual(py_calls[0][2], "status")
         self.assertEqual(json.loads(self.runner.last_input()), {})
 

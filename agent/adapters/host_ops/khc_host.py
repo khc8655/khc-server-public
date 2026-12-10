@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import errno
 import glob
 import hashlib
@@ -70,7 +71,7 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.3"
+SCRIPT_VERSION = "1.12.4"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -285,6 +286,8 @@ def _resolve_script_path() -> str:
         return override
     try:
         real = os.path.realpath(__file__)
+        if real.endswith(".pyc") and os.path.isfile(real[:-4]):
+            return real[:-4]
         if os.path.isfile(real):
             return real
     except NameError:  # pragma: no cover - 非文件执行环境
@@ -619,17 +622,11 @@ class _OpsPaths:
 def _collect_ops_payload() -> dict[str, Any]:
     paths = _OpsPaths(DATA_DIR)
     if _ops is not None:
-        try:
-            return dict(_ops.collect_ops(paths, force=True))
-        except TypeError:  # pragma: no cover - 旧签名
-            return dict(_ops.collect_ops(paths))
+        return dict(_ops.collect_ops(paths, force=True))
     collector = globals().get("collect_ops")
     if not callable(collector):  # pragma: no cover - 打包不完整
         raise HostError("E_UNSUPPORTED", "采集函数缺失（脚本打包不完整）")
-    try:
-        return dict(collector(paths, force=True))
-    except TypeError:  # pragma: no cover
-        return dict(collector(paths))
+    return dict(collector(paths, force=True))
 
 
 def status_verb(
@@ -639,17 +636,21 @@ def status_verb(
     wants_processes: bool = False,
 ) -> dict[str, Any]:
     payload = _collect_ops_payload()
-    # 独立进程首次读 /proc/stat 没有基线，cpu.usagePercent 会是 null；再采一次拿真实使用率。
-    #
-    # **等待时长与进程采样共用同一个窗口**（2026-11-16 U4）：
-    # 调用方要进程列表时，`collect_processes` 本来就要睡一个采样窗口，那段时间
-    # 足够让 /proc/stat 产生增量。所以这里把 sleep 让给它，不再各睡一次 ——
-    # 面板实际走的就是 `snapshot{processes:true}` 这条路，原先是 200ms + 100ms 叠加。
-    # 不带进程时退回自己的 200ms（没有可借用的窗口）。
-    if isinstance(payload.get("cpu"), Mapping) and payload["cpu"].get("usagePercent") is None and not wants_processes:
+    # 独立进程首次读 /proc/stat 没有基线，cpu.usagePercent 会是 null；等待采样窗口后
+    # 仅重采 CPU（不再重复触发 2 次 systemctl 与全量 /proc/*/fd 扫描，#228）。
+    if (
+        isinstance(payload.get("cpu"), Mapping)
+        and "usagePercent" in payload["cpu"]
+        and payload["cpu"].get("usagePercent") is None
+        and not wants_processes
+    ):
         time.sleep(STATUS_CPU_BASELINE_SECONDS)
         try:
-            payload = _collect_ops_payload()
+            cpu_fn = _ops.cpu if _ops is not None else globals().get("cpu")
+            if callable(cpu_fn):
+                resampled = cpu_fn()
+                if isinstance(resampled, Mapping):
+                    payload["cpu"] = dict(resampled)
         except Exception:  # noqa: BLE001 - 第二次失败保留第一次结果
             pass
     payload.setdefault("version", SCRIPT_VERSION)
@@ -776,11 +777,31 @@ def _read_uid(pid: int) -> int:
     return 0
 
 
+_UID_CACHE: dict[int, str] = {}
+
+
 def _username(uid: int) -> str:
+    cached = _UID_CACHE.get(uid)
+    if cached is not None:
+        return cached
     try:
-        return pwd.getpwuid(uid).pw_name
+        name = pwd.getpwuid(uid).pw_name
     except KeyError:
-        return str(uid)
+        name = str(uid)
+    _UID_CACHE[uid] = name
+    return name
+
+
+def _boot_time() -> Optional[int]:
+    """从 /proc/stat 的 btime 行读取系统启动墙钟秒，用于把 /proc/<pid>/stat starttime 转成墙钟。"""
+
+    for line in _read_text(os.path.join(PROC_ROOT, "stat"), 64 * 1024).splitlines():
+        if line.startswith("btime "):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+            break
+    return None
 
 
 def _cpu_ticks(pid: int) -> Optional[int]:
@@ -833,7 +854,7 @@ def _sample_process_cpu(pids: list[int]) -> dict[int, float]:
 
 
 def _collect_processes_proc(sort: str = "cpu", limit: int = DEFAULT_PROCESS_LIMIT) -> list[dict[str, Any]]:
-    """测试 / 非标准 PROC_ROOT：按 /proc 逐 PID 读取（fixture 用）。"""
+    """纯 /proc 单趟采集（免派生 ps 子进程，#228）：两次采样求 CPU%，按 sort 截 Top N。"""
 
     try:
         names = os.listdir(PROC_ROOT)
@@ -842,18 +863,22 @@ def _collect_processes_proc(sort: str = "cpu", limit: int = DEFAULT_PROCESS_LIMI
     pids = [int(name) for name in names if name.isdigit()]
     cpu = _sample_process_cpu(pids)
     page = _page_size()
+    btime = _boot_time()
+    clk = _clock_ticks()
     rows: list[dict[str, Any]] = []
     for pid in pids:
         stat = read_stat(pid)
         if stat is None:
             continue
+        start_ticks = stat["startTime"]
+        start_time = int(btime + start_ticks / clk) if btime is not None and clk > 0 else start_ticks
         rows.append(
             {
                 "pid": pid,
                 "ppid": stat["ppid"],
                 "name": stat["name"],
                 "user": _username(_read_uid(pid)),
-                "startTime": stat["startTime"],
+                "startTime": start_time,
                 "cpu": cpu.get(pid, 0.0),
                 "mem": round(stat["rssPages"] * page / (1024 * 1024), 1),
                 "cmdline": _read_cmdline(pid),
@@ -933,9 +958,9 @@ def _collect_processes_ps(sort: str, limit: int) -> list[dict[str, Any]]:
 
 
 def collect_processes(sort: str = "cpu", limit: int = DEFAULT_PROCESS_LIMIT) -> list[dict[str, Any]]:
-    # 测试 fixture 用自定义 PROC_ROOT；生产 /proc 走单次 ps 取元数据；两条路径的 CPU%
-    # 都用两次采样求差（间隔 0.5 秒）计算，不再展示进程生命周期均值。
-    if PROC_ROOT != "/proc":
+    # Linux 生产环境与 /proc fixture 统一走纯 /proc 采集（零 ps 子进程，#228）；
+    # 仅在没有 /proc 目录的非 Linux 环境下回退 ps。
+    if os.path.isdir(PROC_ROOT):
         return _collect_processes_proc(sort, limit)
     return _collect_processes_ps(sort, limit)
 
@@ -1787,9 +1812,30 @@ def _require_nft() -> None:
         raise HostError("E_UNSUPPORTED", "本机没有 nftables（nft），防火墙功能不可用")
 
 
+_FW_SCAN_MEMO: Optional[dict[str, Any]] = None
+
+
+@contextlib.contextmanager
+def _fw_scan_context() -> Iterable[dict[str, Any]]:
+    """单次防火墙操作内复用 /proc 与端口扫描结果，避免 build_ruleset/fw.apply 重复遍历 2–3 遍（#228）。"""
+
+    global _FW_SCAN_MEMO
+    if _FW_SCAN_MEMO is not None:
+        yield _FW_SCAN_MEMO
+        return
+    memo: dict[str, Any] = {}
+    _FW_SCAN_MEMO = memo
+    try:
+        yield memo
+    finally:
+        _FW_SCAN_MEMO = None
+
+
 def _listening_ports_by_inode() -> dict[str, int]:
     """从 /proc/net/tcp{,6} 取 LISTEN socket：inode -> 本地端口。"""
 
+    if _FW_SCAN_MEMO is not None and "listening_by_inode" in _FW_SCAN_MEMO:
+        return dict(_FW_SCAN_MEMO["listening_by_inode"])
     result: dict[str, int] = {}
     for name in ("tcp", "tcp6"):
         for line in _read_text(os.path.join(PROC_ROOT, "net", name), 1024 * 1024).splitlines()[1:]:
@@ -1802,6 +1848,8 @@ def _listening_ports_by_inode() -> dict[str, int]:
                 continue
             if 1 <= port <= 65535:
                 result[parts[9]] = port
+    if _FW_SCAN_MEMO is not None:
+        _FW_SCAN_MEMO["listening_by_inode"] = dict(result)
     return result
 
 
@@ -1968,6 +2016,8 @@ def _systemd_ssh_socket_ports() -> list[int]:
 
 
 def _ssh_ports() -> list[int]:
+    if _FW_SCAN_MEMO is not None and "ssh_ports" in _FW_SCAN_MEMO:
+        return list(_FW_SCAN_MEMO["ssh_ports"])
     configured: set[int] = set()
     main_path = _sshd_config_file()
     base_dir = os.path.dirname(main_path)
@@ -1993,10 +2043,15 @@ def _ssh_ports() -> list[int]:
                         configured.add(port)
     configured.update(_systemd_ssh_socket_ports())
     detected = set(_actual_ssh_ports()) | configured
-    return sorted(detected) if detected else [DEFAULT_SSH_PORT]
+    result = sorted(detected) if detected else [DEFAULT_SSH_PORT]
+    if _FW_SCAN_MEMO is not None:
+        _FW_SCAN_MEMO["ssh_ports"] = list(result)
+    return result
 
 
 def _wg_ports() -> list[int]:
+    if _FW_SCAN_MEMO is not None and "wg_ports" in _FW_SCAN_MEMO:
+        return list(_FW_SCAN_MEMO["wg_ports"])
     ports: set[int] = set()
     recorded = _script_config().get("wgPort")
     if isinstance(recorded, int) and not isinstance(recorded, bool) and 1 <= recorded <= 65535:
@@ -2023,7 +2078,10 @@ def _wg_ports() -> list[int]:
                     found_port = True
         if not found_port:
             ports.add(DEFAULT_WG_PORT)
-    return sorted(ports)
+    result = sorted(ports)
+    if _FW_SCAN_MEMO is not None:
+        _FW_SCAN_MEMO["wg_ports"] = list(result)
+    return result
 
 
 def _hub_wg_ip() -> str:
@@ -2043,8 +2101,12 @@ def _agent_ports() -> list[int]:
     从运行中的 Agent 进程实测；无 Agent 进程（纯 Peer 形态）则无固定保护端口。
     """
 
+    if _FW_SCAN_MEMO is not None and "agent_ports" in _FW_SCAN_MEMO:
+        return list(_FW_SCAN_MEMO["agent_ports"])
     by_inode = _listening_ports_by_inode()
     if not by_inode:
+        if _FW_SCAN_MEMO is not None:
+            _FW_SCAN_MEMO["agent_ports"] = []
         return []
     ports: set[int] = set()
     try:
@@ -2058,7 +2120,10 @@ def _agent_ports() -> list[int]:
         if "khc_agent" not in cmdline.replace("\x00", " "):
             continue
         ports.update(_pid_socket_ports(int(entry), by_inode))
-    return sorted(ports)
+    result = sorted(ports)
+    if _FW_SCAN_MEMO is not None:
+        _FW_SCAN_MEMO["agent_ports"] = list(result)
+    return result
 
 
 def _wg_ssh_access() -> dict[str, list[str]]:
@@ -2370,13 +2435,14 @@ def build_ruleset(
     if close_ssh and fw_mode != "allowlist":
         raise HostError("E_BAD_REQUEST", "仅在白名单（allowlist）模式下允许关闭公网 SSH 端口")
 
-    protected = _protected_by_proto(include_ssh=not close_ssh)
-    hub_ip = _hub_wg_ip()
-    ssh_ports = _ssh_ports()
-    wg_ports = _wg_ports()
-    agent_ports = _agent_ports()
-    wg_access = _wg_ssh_access() if fw_mode == "allowlist" else {"interfaces": [], "v4Subnets": [], "v6Subnets": []}
-    app_ports = _managed_app_ports() if fw_mode == "allowlist" else []
+    with _fw_scan_context():
+        protected = _protected_by_proto(include_ssh=not close_ssh)
+        hub_ip = _hub_wg_ip()
+        ssh_ports = _ssh_ports()
+        wg_ports = _wg_ports()
+        agent_ports = _agent_ports()
+        wg_access = _wg_ssh_access() if fw_mode == "allowlist" else {"interfaces": [], "v4Subnets": [], "v6Subnets": []}
+        app_ports = _managed_app_ports() if fw_mode == "allowlist" else []
     policy = "drop" if fw_mode == "allowlist" else "accept"
 
     lines = [
@@ -2466,6 +2532,11 @@ def _table_present() -> bool:
 
 def fw_show_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     _require_nft()
+    with _fw_scan_context():
+        return _fw_show_verb_impl(params, args)
+
+
+def _fw_show_verb_impl(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     state = _fw_state()
     mode = state.get("mode", "open")
     close_public_ssh = bool(state.get("closePublicSsh", False)) and mode == "allowlist"
@@ -2861,19 +2932,20 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
             if not (isinstance(item, Mapping) and _as_text(item.get("id")).startswith("__"))
         ]
     rules = normalize_rules(raw_rules)
-    protected = _protected_by_proto(include_ssh=not close_public_ssh)
-    for rule in rules:
-        reason = rule_lockout_reason(rule, protected, close_public_ssh=close_public_ssh)
-        if reason:
-            raise HostError("E_LOCKOUT", f"规则 {rule['id']} {reason}")
-    base_rev = _as_text(params.get("baseRev"))
-    current_rev = str(state.get("rev") or "none")
-    if not base_rev:
-        raise HostError("E_BAD_REQUEST", "缺少 baseRev（先用 fw.show 获取当前版本）")
-    if base_rev != current_rev:
-        raise HostError("E_CONFLICT", "防火墙已被他处修改，请刷新后重试")
+    with _fw_scan_context():
+        protected = _protected_by_proto(include_ssh=not close_public_ssh)
+        for rule in rules:
+            reason = rule_lockout_reason(rule, protected, close_public_ssh=close_public_ssh)
+            if reason:
+                raise HostError("E_LOCKOUT", f"规则 {rule['id']} {reason}")
+        base_rev = _as_text(params.get("baseRev"))
+        current_rev = str(state.get("rev") or "none")
+        if not base_rev:
+            raise HostError("E_BAD_REQUEST", "缺少 baseRev（先用 fw.show 获取当前版本）")
+        if base_rev != current_rev:
+            raise HostError("E_CONFLICT", "防火墙已被他处修改，请刷新后重试")
 
-    ruleset = build_ruleset(rules, mode=mode, close_public_ssh=close_public_ssh)
+        ruleset = build_ruleset(rules, mode=mode, close_public_ssh=close_public_ssh)
     rc, stderr = _apply_ruleset_check(ruleset)
     if rc != 0:
         raise HostError("E_INVALID", f"nft 语法检查失败: {stderr[:300]}")
@@ -3037,6 +3109,11 @@ def fw_sync_apps_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, A
     """白名单（allowlist）生效中自动重渲染并同步最新受管应用端口到 nftables。"""
 
     _require_nft()
+    with _fw_scan_context():
+        return _fw_sync_apps_verb_impl(params, args)
+
+
+def _fw_sync_apps_verb_impl(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     state = _fw_state()
     if state.get("mode") != "allowlist" or state.get("pending") is not None:
         return ok({"synced": False, "reason": "not_active_allowlist"})

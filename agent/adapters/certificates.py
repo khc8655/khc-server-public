@@ -29,6 +29,7 @@ import shutil
 import signal
 import ssl
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -301,6 +302,11 @@ class Certificates(Adapter):
     # 没有节点级配置；参数全部走动作 params。
     schema: dict[str, Any] = {}
     ports: list[Any] = []
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cert_cache_lock = threading.Lock()
+        self._cert_cache: dict[str, tuple[tuple[int, int], Optional[str]]] = {}
     actions: Mapping[str, Any] = {
         "issue_selfsigned": {
             "mode": "sync",
@@ -1048,8 +1054,28 @@ class Certificates(Adapter):
         )
 
     def _cert_not_after(self, ctx: Ctx, cert_path: str) -> Optional[str]:
-        if not os.path.isfile(cert_path):
+        try:
+            st = os.stat(cert_path)
+        except OSError:
             return None
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+        with self._cert_cache_lock:
+            cached = self._cert_cache.get(cert_path)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+        # 优先复用 CPython 进程内解析（与 khc/http.py _CertInfoCache 同源，免 openssl 子进程，#228）
+        decoded_not_after: Optional[str] = None
+        try:
+            decoded = ssl._ssl._test_decode_cert(cert_path)  # type: ignore[attr-defined]
+            raw_not_after = decoded.get("notAfter") if isinstance(decoded, Mapping) else None
+            if isinstance(raw_not_after, str) and raw_not_after:
+                decoded_not_after = iso_utc(ssl.cert_time_to_seconds(raw_not_after))
+        except Exception:  # noqa: BLE001 - 非真 X.509 文件（如单测占位 PEM）或平台不支持时回退 openssl
+            decoded_not_after = None
+        if decoded_not_after is not None:
+            with self._cert_cache_lock:
+                self._cert_cache[cert_path] = (sig, decoded_not_after)
+            return decoded_not_after
         try:
             result = ctx.run(
                 [OPENSSL, "x509", "-noout", "-enddate", "-in", cert_path],
@@ -1060,7 +1086,11 @@ class Certificates(Adapter):
             return None
         if result.rc != 0:
             return None
-        return parse_openssl_enddate(result.stdout) or parse_openssl_enddate(result.stderr)
+        parsed = parse_openssl_enddate(result.stdout) or parse_openssl_enddate(result.stderr)
+        if parsed is not None:
+            with self._cert_cache_lock:
+                self._cert_cache[cert_path] = (sig, parsed)
+        return parsed
 
     @staticmethod
     def _card(title: str, subject: str, not_after: Optional[str], issuer: str) -> dict[str, Any]:

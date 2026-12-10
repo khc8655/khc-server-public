@@ -227,7 +227,7 @@ describe('install-command', () => {
     });
     expect(status).toBe(200);
     const script = agentCommandResponseSchema.parse(body).script ?? '';
-    expect(script).toContain('--with-caddy --tls --tls-cn agent.example.com');
+    expect(script).toContain('--with-caddy --tls-self-signed --tls-cn agent.example.com');
     await assertBashSyntax(script);
 
     // 域名节点默认：只带 Caddy；--tls-cn 只对自签生效，非自签时不再下发

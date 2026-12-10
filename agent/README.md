@@ -17,11 +17,10 @@ agent/
     tasks.py                   # 线程任务执行器（状态机/日志环形缓冲/取消）
     state.py                   # GET /state 组装
     util.py                    # 原子写 / sha256 / JSON / 文件锁 / Paths / 时间
-  adapters/node_exporter.py    # 第一个适配器（C1 演练）
   adapters/wireguard.py        # C2：WireGuard 组网 + 客户端配置 + 无损换钥
   adapters/caddy_site.py       # C3：反代站点（Caddy 片段装配）
   adapters/certificates.py     # C3：证书部署（配合控制面全局证书库）
-  adapters/port_forward.py     # C3：端口转发（iptables）
+  adapters/port_forward.py     # C3：端口转发（socat）
   adapters/host_ops.py + host_ops/  # 主机运维（服务/进程/防火墙/密钥/Peer 按需 SSH）
   tests/                       # unittest（数量以 ./scripts/verify.sh 实测为准；无需 root / 不联网）
   install.sh / uninstall.sh / khc-agent.service

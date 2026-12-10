@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.1] - 2026-12-10
+### Changed
+- 优化 Agent 子进程与解释器开销（#228，Agent `0.22.0` / `khc-host` `1.12.4`）：`khc-host` 预编译 `.pyc`、按源签名缓存并限流；`on_ports_changed` 按指纹短路；进程采集改纯 `/proc` 并去重防火墙扫描。
+- 精简 `/state` 探针：去掉 WG 冗余 `is-active`，缓存 `wg`/`socat` 与 `state.json`/`ports.json`，证书改进程内解析，`caddy validate` 跟踪证书变更；未装 host-ops 跳过 sshd 扫描。
+- 收口运维边界：host-ops purge 同步清理 `khc-fw.service` 与 `inet khc_fw`；`TasksMax` 提至 256，任务日志加字节上限；对齐失败单元未知口径；安装命令停发 `--tls` 改发 `--tls-self-signed`。
+
 ## [0.64.0] - 2026-12-10
 ### Changed
 - 收敛全链路请求与冷启动开销（#227）：写后刷新按范围精准失效（只清变更节点探活、不重拉 `snapshot`/`mode`/节点详情）；10s 快照仅在概况页、运维页或有运行中任务时开启并首帧复用 `/overview`。

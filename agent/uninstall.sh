@@ -172,4 +172,4 @@ if [ "$PURGE" = "1" ]; then
 else
   log "卸载完成（token 已保留；如需彻底删除请加 --purge）"
 fi
-log "注意：各应用（如 node-exporter / wireguard）的 unit、/etc/khc/apps 与 /opt/khc/apps 不会被自动删除，请先在面板卸载应用。"
+log "注意：各应用（如 wireguard / port-forward / caddy-site）的 unit、/etc/khc/apps 与 /opt/khc/apps 不会被自动删除，请先在面板卸载应用。"

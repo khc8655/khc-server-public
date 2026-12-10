@@ -2583,6 +2583,22 @@ class CaddySite(Adapter):
                             paths.append(full)
         except OSError:
             pass
+        # 把配置片段里 `tls <cert> <key>` 引用的证书/私钥文件纳入签名，证书删除或轮换时自动失效缓存（#228/B8）
+        extra_tls: list[str] = []
+        for cfg_path in list(paths):
+            text = read_text(cfg_path)
+            if not text:
+                continue
+            for raw_line in text.splitlines():
+                stripped = raw_line.strip()
+                if not stripped.startswith("tls "):
+                    continue
+                tokens = stripped.split()
+                for token in tokens[1:3]:
+                    cleaned = token.strip("\"'")
+                    if cleaned.startswith("/") and cleaned not in extra_tls and cleaned not in paths:
+                        extra_tls.append(cleaned)
+        paths.extend(sorted(extra_tls))
         return tuple(self._file_sig(p) for p in paths)
 
     def _status(self, ctx: Ctx) -> dict[str, Any]:

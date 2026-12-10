@@ -36,7 +36,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from khc import Adapter, Ctx, File, Unit, action_params
-from khc.adapters import unit_journal_tail, validate_config
+from khc.adapters import default_command_runner, unit_journal_tail, validate_config
 from khc.pkg import ensure_packages, remove_packages
 from khc.util import (
     CommandFailed,
@@ -1072,9 +1072,14 @@ def build_mode_impact(
 
 
 def _tools_installed(ctx: Ctx) -> bool:
-    """wireguard-tools 是否已安装；与「是否已有配置/接口」无关。"""
+    """wireguard-tools 是否已安装；与「是否已有配置/接口」无关。
 
-    return ctx.run(["wg", "--version"], check=False).rc == 0
+    生产环境直接通过 PATH 查 ``wg`` 避免每次 ``/state`` 派生子进程；假 runner 测试仍走 ``ctx.run`` 并带超时（#228/B7）。
+    """
+
+    if getattr(ctx, "_runner", None) is default_command_runner:
+        return shutil.which("wg") is not None
+    return ctx.run(["wg", "--version"], check=False, timeout=STATUS_PROBE_TIMEOUT).rc == 0
 
 
 def _iptables_present(ctx: Ctx) -> bool:
@@ -2365,7 +2370,7 @@ class WireGuard(Adapter):
             deps_ok, missing_deps = _runtime_deps_status(ctx, None)
             dump = ctx.run(["wg", "show", name, "dump"], check=False, timeout=STATUS_PROBE_TIMEOUT)
             running = os.path.isfile(self.conf_path(ctx, name)) and (
-                ctx.unit_active(self.unit_name(name)) or dump.rc == 0
+                name in active_units or dump.rc == 0 or ctx.unit_active(self.unit_name(name))
             )
             return {
                 "installed": deps_ok,
@@ -2457,7 +2462,9 @@ class WireGuard(Adapter):
         # 面板会一边显示「已装好」的任务成功、一边继续弹「尚未安装 WireGuard + 安装按钮」，
         # 诱导用户重复点安装（2026-11-20 aws-hui-us 实测踩到）。
         installed, missing_deps = _runtime_deps_status(ctx, effective)
-        running = dump_ok or (os.path.isfile(conf_path) and ctx.unit_active(unit))
+        running = dump_ok or (
+            os.path.isfile(conf_path) and (name in active_units or ctx.unit_active(unit))
+        )
         return {
             "installed": installed,
             "missingDeps": missing_deps,

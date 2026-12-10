@@ -110,9 +110,9 @@ function installExtraFlags(install: AgentInstallOptions | undefined): string[] {
   if (install.withCaddy) flags.push('--with-caddy');
   if (install.withWireguard) flags.push('--with-wireguard');
   if (install.withSocat) flags.push('--with-socat');
-  // --tls-cn 只对自签证书生效：install.sh 在非 --tls 分支会明确警告并忽略，这里不再下发。
+  // --tls-cn 只对自签证书生效：install.sh 在非自签分支会明确警告并忽略，这里改发 --tls-self-signed（#228/B6）。
   if (install.tls) {
-    flags.push('--tls');
+    flags.push('--tls-self-signed');
     if (install.tlsCn) flags.push('--tls-cn', install.tlsCn);
   }
   return flags;
