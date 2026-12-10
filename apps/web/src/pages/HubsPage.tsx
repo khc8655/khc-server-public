@@ -53,8 +53,8 @@ export default function HubsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { create?: boolean };
   // 打开列表页即并发按节点探测（与概览页共用 useHubProbe：30s 内按节点复用结果）。
-  const { hubs, hubsQuery, phase, error: statusError, probe, expiringCerts } = useHubProbe();
-  useAutoRenewCerts(expiringCerts);
+  const { hubs, hubsQuery, phase, error: statusError, probe, expiringCerts, expiringCertsFresh } = useHubProbe();
+  useAutoRenewCerts(expiringCerts, { enabled: expiringCertsFresh });
   const refreshing = phase === 'probing' || hubsQuery.isFetching;
   const refreshStatuses = () => void probe({ force: true });
   /** 删除节点：L3 确认；删除前总能生成卸载脚本（不依赖节点在线），删除后留在抽屉里。 */

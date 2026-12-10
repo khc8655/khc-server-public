@@ -335,6 +335,20 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     if (existing.acmeProvider !== 'cf-dns01' || !existing.acmeCredentialKey) {
       throw badRequest('仅控制面 Cloudflare DNS-01 签发的证书支持通过此接口续期');
     }
+    let autoRenew = false;
+    try {
+      const rawText = await c.req.text();
+      if (rawText.trim()) {
+        const parsed = JSON.parse(rawText) as { auto?: unknown };
+        autoRenew = parsed?.auto === true;
+      }
+    } catch {
+      // 忽略空/非 JSON 请求体，保持向后兼容
+    }
+    // 自动续期幂等保护（#226）：证书剩余有效期 > 30 天时直接返回现有证书，不重复向 ACME 签发
+    if (autoRenew && existing.notAfter !== null && existing.notAfter - nowSec() > 30 * 86_400) {
+      return c.json(certificateResponseSchema.parse({ certificate: existing }));
+    }
     const account = await resolveCfAccount(deps, c.env, existing.acmeCredentialKey);
     const ca =
       existing.acmeCa === 'letsencrypt_staging' ? 'letsencrypt_staging' : 'letsencrypt';

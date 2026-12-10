@@ -598,5 +598,21 @@ describe('S3：控制面原生 ACME v2 + Cloudflare DNS-01', () => {
     expect(((await patchRes.json()) as { certificate: { autoSync: boolean } }).certificate.autoSync).toBe(
       false,
     );
+
+    // 5. #226：auto:true 自动续期遇到剩余 >30 天的证书直接返回现有证书，不重复签发 ACME
+    const agentCountBefore = ctx.agent.requests.length;
+    const noopAutoRenew = await ctx.app.request(
+      `/api/v1/certs/${certId}/renew`,
+      { method: 'POST', headers: authHeaders(cookie), body: JSON.stringify({ auto: true }) },
+      ctx.env,
+    );
+    expect(noopAutoRenew.status).toBe(200);
+    const noopBody = (await noopAutoRenew.json()) as {
+      certificate: { id: string };
+      syncResults?: unknown[];
+    };
+    expect(noopBody.certificate.id).toBe(certId);
+    expect(noopBody.syncResults).toBeUndefined();
+    expect(ctx.agent.requests.length).toBe(agentCountBefore);
   });
 });

@@ -75,8 +75,9 @@ export function OverviewPage() {
     counts,
     probedAt,
     expiringCerts,
+    expiringCertsFresh,
   } = useHubProbe();
-  useAutoRenewCerts(expiringCerts);
+  useAutoRenewCerts(expiringCerts, { enabled: expiringCertsFresh });
   const visibleExpiringCerts = expiringCerts.filter((cert) => isExpiringSoon(cert.daysLeft));
   const probing = phase === 'probing';
   const refreshing = probing || hubsQuery.isFetching;

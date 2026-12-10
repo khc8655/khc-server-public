@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AdvancedSection, ConfirmAction } from '../../patterns';
 import { action, actionLabel } from '../../registry/actions';
 import {
@@ -194,12 +195,17 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     }
   };
 
+  const queryClient = useQueryClient();
+  const invalidateFirewallCaches = () =>
+    void queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'host-ops'] });
+
   /** 回读后的结论：同一个 token 已不在等待 → 被确认（rev 一致）或已回滚（#05）。 */
   const settleWithoutPending = (data: HostOpsFirewallShow, reason: RollbackReason) => {
     setToken(null);
     setDeadline(null);
     // 回滚后服务端回到旧版本：草稿基于旧版本，baseRev 跟随服务端；本地修改保留为草稿。
     setBaseRev(data.baseRev);
+    invalidateFirewallCaches();
     if (appliedRevRef.current && data.baseRev === appliedRevRef.current) {
       setPhase('confirmedElsewhere');
       return;
@@ -242,10 +248,26 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
     }
   };
 
+  const prevHubIdRef = useRef(hubId);
   useEffect(() => {
-    if (active) void load();
+    const hubChanged = prevHubIdRef.current !== hubId;
+    if (hubChanged) {
+      prevHubIdRef.current = hubId;
+      applyAbort.current?.abort();
+      setToken(null);
+      setDeadline(null);
+      setPhase('idle');
+      setError(null);
+      setValidationError(null);
+      setRules([]);
+      setDraft([]);
+      setServerRules([]);
+      setBaseRev('none');
+      setServerRev('none');
+    }
+    if (active) void load({ preserveLocal: hubChanged ? false : undefined });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, disabled]);
+  }, [hubId, active, disabled]);
 
   /** 倒计时归零（或确认被拒）后先回读主机状态，再判定「已回滚」（#05）。 */
   const verifyAfterExpiry = async (reason: RollbackReason) => {
@@ -451,6 +473,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
         return false;
       }
       toast.show({ message: zh.hostOps.firewallRules.installedNft });
+      invalidateFirewallCaches();
       await load({ preserveLocal: false });
       return true;
     } catch (err) {
@@ -551,6 +574,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
         }),
       );
       setPhase('waiting');
+      invalidateFirewallCaches();
     } catch (err) {
       if (!isHostOpsAbortError(err)) {
         setError(
@@ -588,6 +612,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
       setToken(null);
       setDeadline(null);
       toast.show({ message: zh.hostOps.firewallRules.confirmed });
+      invalidateFirewallCaches();
       await load({ preserveLocal: false });
     } finally {
       setConfirming(false);

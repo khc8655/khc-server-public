@@ -106,8 +106,7 @@ export function isPersistableQueryKey(queryKey: readonly unknown[]): boolean {
     return k0 === 'hubs' || k0 === 'appManifests';
   }
   if (queryKey.length === 2) {
-    if (k0 === 'auth' && k1 === 'me') return true;
-    if (k0 === 'certs' && k1 === 'expiring') return true;
+    // auth/me 与 certs/expiring 不落盘：防止过期会话首帧闪现拓扑，及旧临期证书触发重复 ACME 续期（#226）
     if (k0 === 'diagnostics' && k1 === 'hints') return true;
     if (k0 === 'agent' && k1 === 'releases') return true;
     if (k0 === 'hubs' && isNonEmptyString(k1)) return true;
@@ -185,7 +184,9 @@ export function hydratePersistedQueries(
     queryClient.setQueryData(entry.queryKey, entry.data, { updatedAt: entry.dataUpdatedAt });
     const maybeOverview = entry.data as Partial<NodeOverviewResponse> | null;
     if (maybeOverview && typeof maybeOverview === 'object' && maybeOverview.node) {
-      fillHubOverviewCaches(queryClient, hubId, maybeOverview as NodeOverviewResponse);
+      fillHubOverviewCaches(queryClient, hubId, maybeOverview as NodeOverviewResponse, {
+        updatedAt: entry.dataUpdatedAt,
+      });
       overviewUpdatedAtByHub.set(hubId, entry.dataUpdatedAt);
     }
   }

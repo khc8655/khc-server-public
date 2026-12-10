@@ -388,17 +388,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 {controlPlaneError}
                 <HubReadOnlyNotice />
                 {children}
-                <TotpDrawer
-          open={totpOpen}
-          enabled={Boolean(me.data?.totpEnabled)}
-          onClose={() => setTotpOpen(false)}
-          onSessionRevoked={() => {
-            setTotpOpen(false);
-            queryClient.clear();
-            void router.navigate({ href: paths.login });
-          }}
-        />
-      </div>
+              </div>
             </HubChannelsProvider>
           ) : (
             <>
@@ -409,17 +399,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
               </main>
             </>
           )}
-          <TotpDrawer
-          open={totpOpen}
-          enabled={Boolean(me.data?.totpEnabled)}
-          onClose={() => setTotpOpen(false)}
-          onSessionRevoked={() => {
-            setTotpOpen(false);
-            queryClient.clear();
-            void router.navigate({ href: paths.login });
-          }}
-        />
-      </div>
+        </div>
         <CommandPalette
           open={paletteOpen}
           groups={paletteGroups}
@@ -448,6 +428,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
           onClose={() => setTotpOpen(false)}
           onSessionRevoked={() => {
             setTotpOpen(false);
+            void queryClient.cancelQueries();
+            clearPersistedQueryCache();
             queryClient.clear();
             void router.navigate({ href: paths.login });
           }}

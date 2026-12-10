@@ -4,7 +4,7 @@ import type { AgentState, AppConfig, Node, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
 import { createBootstrapCommand } from '../../data/agent';
-import { fetchAppConfig, fetchTask, hostFwMessages, runPostApplyRefreshes } from '../../data/apps';
+import { fetchAppConfig, fetchTask, hostFwMessages, pollNodeTask, runPostApplyRefreshes } from '../../data/apps';
 import { nodeModeQueryOptions, saveWireGuardEnabled } from '../../data/mode';
 import {
   CADDY_SITE_APP,
@@ -166,6 +166,7 @@ interface PeerRow {
 }
 
 interface LifecycleTaskState {
+  hubId: string;
   kind: 'install' | 'uninstall';
   purge?: boolean;
   response: TaskResponse;
@@ -440,6 +441,11 @@ export default function WireGuardPage() {
   const [lifecycleTask, setLifecycleTask] = useState<LifecycleTaskState | null>(null);
   const handledTaskIdsRef = useRef<Set<string>>(new Set());
 
+  // 切换节点时清空上一节点的安装/卸载任务，防止旧 taskId 轮询新节点（#226）
+  useEffect(() => {
+    setLifecycleTask((prev) => (prev && prev.hubId === hubId ? prev : null));
+  }, [hubId]);
+
   const liveRotation = rotationState
     ? (rotations.find((item) => item.peer === rotationState.peerName) ?? rotationState.rotation)
     : null;
@@ -491,7 +497,7 @@ export default function WireGuardPage() {
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setLifecycleTask({ kind: 'install', response: task });
+        setLifecycleTask({ hubId, kind: 'install', response: task });
         toast.show({ message: zh.wireguard.installSubmitted });
       } else {
         await Promise.all([invalidateConfig(), invalidateState()]);
@@ -522,7 +528,7 @@ export default function WireGuardPage() {
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setLifecycleTask({ kind: 'uninstall', purge, response: task });
+        setLifecycleTask({ hubId, kind: 'uninstall', purge, response: task });
         toast.show({ message: zh.wireguard.uninstallSubmitted });
       } else {
         if (purge) {
@@ -582,37 +588,67 @@ export default function WireGuardPage() {
     }
   };
 
+  const activeTaskHubId = lifecycleTask?.hubId ?? null;
   const activeTaskId = lifecycleTask?.response.task.id ?? null;
   const activeTaskState = lifecycleTask?.response.task.state ?? null;
   const activeTaskKind = lifecycleTask?.kind ?? null;
   const activeTaskPurge = Boolean(lifecycleTask?.purge);
 
   useEffect(() => {
-    if (!activeTaskId || (activeTaskState !== 'pending' && activeTaskState !== 'running')) {
+    if (
+      !activeTaskId ||
+      activeTaskHubId !== hubId ||
+      (activeTaskState !== 'pending' && activeTaskState !== 'running')
+    ) {
       return;
     }
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const next = await fetchTask(hubId, activeTaskId);
-          if (cancelled) return;
+    const controller = new AbortController();
+    const targetHubId = activeTaskHubId;
+    const targetKind = activeTaskKind;
+    void (async () => {
+      try {
+        const res = await pollNodeTask(targetHubId, activeTaskId, {
+          initialDelayMs: 1_500,
+          pollIntervalMs: 1_500,
+          timeoutMs: 10 * 60_000,
+          backoffMode: 'transient-error',
+          signal: controller.signal,
+          onUpdate: (next) => {
+            setLifecycleTask((prev) =>
+              prev && prev.hubId === targetHubId && prev.response.task.id === activeTaskId
+                ? { ...prev, response: next }
+                : prev,
+            );
+          },
+        });
+        if (res.timedOut) {
           setLifecycleTask((prev) =>
-            prev && prev.response.task.id === activeTaskId ? { ...prev, response: next } : prev,
+            prev && prev.response.task.id === activeTaskId ? null : prev,
           );
-        } catch {
-          // 轮询遇到短暂抖动时等下个周期重试
+          setActionError(
+            targetKind === 'uninstall' ? zh.wireguard.uninstallFailed : zh.wireguard.installFailed,
+          );
         }
-      })();
-    }, 1_500);
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setLifecycleTask((prev) =>
+          prev && prev.response.task.id === activeTaskId ? null : prev,
+        );
+        setActionError(
+          errorMessage(
+            error,
+            targetKind === 'uninstall' ? zh.wireguard.uninstallFailed : zh.wireguard.installFailed,
+          ),
+        );
+      }
+    })();
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      controller.abort();
     };
-  }, [hubId, activeTaskId, activeTaskState]);
+  }, [hubId, activeTaskHubId, activeTaskId, activeTaskState, activeTaskKind]);
 
   useEffect(() => {
-    if (!activeTaskId || !activeTaskKind) return;
+    if (!activeTaskId || !activeTaskKind || activeTaskHubId !== hubId) return;
     if (activeTaskState !== 'done' && activeTaskState !== 'error') return;
     if (handledTaskIdsRef.current.has(activeTaskId)) return;
     handledTaskIdsRef.current.add(activeTaskId);
@@ -625,9 +661,17 @@ export default function WireGuardPage() {
           setLifecycleTask(null);
           await Promise.all([invalidateConfig(), invalidateState()]);
           const latestConfig = await fetchAppConfig(hubId, WIREGUARD_APP);
+          const freshState = queryClient.getQueryData<{ state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null }>([
+            'hubs',
+            hubId,
+            'state',
+          ]);
+          const freshRunning = freshState?.state
+            ? Boolean(parseWireGuardStatus(freshState.state.adapters ?? [])?.running)
+            : Boolean(status?.running);
           const enabled = latestConfig && latestConfig.config.enabled !== false;
           const dirty = Boolean(latestConfig && latestConfig.appliedRev !== latestConfig.rev);
-          if (latestConfig && enabled && (dirty || !status?.running)) {
+          if (latestConfig && enabled && (dirty || !freshRunning)) {
             await applyNow();
             toast.show({ message: zh.wireguard.reinstallAppliedToast });
           } else {
@@ -1315,12 +1359,16 @@ export default function WireGuardPage() {
   };
 
   const togglePeer = async (row: PeerRow) => {
-    if (unreachable) return;
+    if (unreachable || busy !== null) return;
     setBusy(`toggle:${row.peer.name}`);
     setPageError(null);
     const appKey = ['hubs', hubId, 'apps', WIREGUARD_APP] as const;
+    await queryClient.cancelQueries({ queryKey: appKey });
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
-    const nextConfig = setPeerEnabled(config, row.peer.name, !row.peer.enabled);
+    const prevEnabled = row.peer.enabled;
+    const nextEnabled = !prevEnabled;
+    const baseConfig = prevApp?.config ? normalizeWgConfig(prevApp.config) : config;
+    const nextConfig = setPeerEnabled(baseConfig, row.peer.name, nextEnabled);
     if (prevApp) {
       const nextRev = prevApp.rev + 1;
       queryClient.setQueryData<AppConfig>(appKey, {
@@ -1333,25 +1381,47 @@ export default function WireGuardPage() {
     }
     let d1Saved = false;
     try {
-      const saved = await saveWireGuardConfig(hubId, nextConfig);
+      const saved = await saveWireGuardConfig(
+        hubId,
+        nextConfig,
+        prevApp ? { baseRev: prevApp.rev } : undefined,
+      );
       writeBackAppConfig(queryClient, hubId, saved);
       d1Saved = true;
       await applyNow();
       toast.show({
-        message: fmt(row.peer.enabled ? zh.wireguard.disabledToast : zh.wireguard.enabledToast, {
+        message: fmt(prevEnabled ? zh.wireguard.disabledToast : zh.wireguard.enabledToast, {
           name: row.peer.name,
         }),
       });
     } catch (error) {
+      const latestApp = queryClient.getQueryData<AppConfig | null>(appKey);
+      const latestConfig = latestApp?.config ? normalizeWgConfig(latestApp.config) : baseConfig;
+      const revertedConfig = setPeerEnabled(latestConfig, row.peer.name, prevEnabled);
       if (d1Saved) {
         try {
-          const rolledBack = await saveWireGuardConfig(hubId, config);
+          const rolledBack = await saveWireGuardConfig(
+            hubId,
+            revertedConfig,
+            latestApp ? { baseRev: latestApp.rev } : undefined,
+          );
           writeBackAppConfig(queryClient, hubId, rolledBack);
         } catch {
-          queryClient.setQueryData(appKey, prevApp);
+          queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+            old ? { ...old, config: revertedConfig as unknown as Record<string, unknown> } : prevApp,
+          );
         }
       } else {
-        queryClient.setQueryData(appKey, prevApp);
+        queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+          old
+            ? {
+                ...old,
+                config: revertedConfig as unknown as Record<string, unknown>,
+                rev: prevApp?.rev ?? old.rev,
+                appliedRev: prevApp?.appliedRev ?? old.appliedRev,
+              }
+            : prevApp,
+        );
       }
       setPageError(errorMessage(error, zh.wireguard.saveFailed));
     } finally {
@@ -1494,6 +1564,7 @@ export default function WireGuardPage() {
       ref.id === 'peer.enable' ||
       ref.id === 'peer.delete';
     if (unreachable && nodeWrite) return writeDisabledReason;
+    if (busy !== null && nodeWrite) return zh.common.saving;
     return undefined;
   };
 

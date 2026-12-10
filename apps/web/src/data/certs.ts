@@ -249,10 +249,11 @@ export async function issueCfDnsCertificate(
 /** 控制面一键续期 Cloudflare DNS-01 证书（若启用 autoSync 会返回 syncResults）。 */
 export async function renewCertificate(
   id: string,
+  options?: { auto?: boolean },
 ): Promise<{ certificate: Certificate; syncResults?: CertificateSyncTargetResult[] }> {
   const body = await apiRequest(`/api/v1/certs/${encodeURIComponent(id)}/renew`, {
     method: 'POST',
-    body: '{}',
+    body: JSON.stringify(options?.auto ? { auto: true } : {}),
   });
   return certificateResponseSchema.parse(body);
 }

@@ -70,4 +70,20 @@ describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
     const banner = rule('\n.ui-banner {');
     expect(banner).toContain('border: 1px solid var(--border)');
   });
+
+  it('深色主题搭配 zinc/teal/indigo 主色保留深色背景 --bg (#0A0A0B)（#226）', async () => {
+    const fsModule = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: URL, encoding: 'utf8') => string;
+    };
+    const tokensCss = fs.readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
+    expect(tokensCss).not.toMatch(/:root\[data-accent="(zinc|teal|indigo)"\]/);
+    for (const accent of ['zinc', 'teal', 'indigo']) {
+      expect(tokensCss).toContain(`:root:not([data-theme="dark"])[data-accent="${accent}"]`);
+      const darkBlock = tokensCss.match(
+        new RegExp(`\\[data-theme="dark"\\]\\[data-accent="${accent}"\\]\\s*\\{([^}]*)\\}`),
+      );
+      expect(darkBlock?.[1]).toContain('--bg: #0A0A0B');
+    }
+  });
 });

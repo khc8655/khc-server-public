@@ -565,8 +565,18 @@ export const caddyConfigQueryOptions = (hubId: string) =>
     enabled: Boolean(hubId),
   });
 
-export async function saveCaddyConfig(hubId: string, config: CaddyConfig): Promise<AppConfig> {
-  return saveAppConfig(hubId, CADDY_SITE_APP, config as unknown as Record<string, unknown>);
+export async function saveCaddyConfig(
+  hubId: string,
+  config: CaddyConfig,
+  options?: { baseRev?: number },
+): Promise<AppConfig> {
+  return saveAppConfig(
+    hubId,
+    CADDY_SITE_APP,
+    config as unknown as Record<string, unknown>,
+    undefined,
+    options,
+  );
 }
 
 export type CaddyActionName =

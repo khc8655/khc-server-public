@@ -16,7 +16,7 @@ import type { AppBindings, AppDeps } from '../types';
 import type { AppConfigRecord } from '../domain/repos';
 import type { AppApplyError } from '@khc/contracts';
 import { newIdempotencyKey } from '../lib/crypto';
-import { AppError, badRequest, notFound } from '../lib/errors';
+import { AppError, badRequest, conflict, notFound } from '../lib/errors';
 import { nowSec } from '../lib/ids';
 import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
@@ -185,6 +185,13 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     const node = await requireNode(deps, c.req.param('id'));
     const app = c.req.param('app');
     const body = await parseJsonBody(c, putAppConfigRequestSchema);
+    if (body.baseRev !== undefined) {
+      const existing = await deps.apps.get(node.id, app);
+      const currentRev = existing?.rev ?? 0;
+      if (currentRev !== body.baseRev) {
+        throw conflict(`配置版本已变更（期望 rev=${body.baseRev}，当前 rev=${currentRev}），请刷新后重试`);
+      }
+    }
     const record = await deps.apps.put(node.id, app, {
       config: body.config,
       schemaVersion: body.schemaVersion,
@@ -379,21 +386,32 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
         });
       }
     } else if (action === 'uninstall' && envelope.ok) {
-      if (record) {
-        await deps.apps.setAppliedRev(node.id, app, null);
-        try {
-          await deps.apps.setLastApplyError(node.id, app, null);
-        } catch (writeError) {
-          console.warn('[apps] failed to clear last_apply_error', writeError);
+      // task 模式仅受理不代表卸载已完成：等 GET /tasks/:id 返回 done 时再清 appliedRev 并落审计
+      if (!envelope.taskId) {
+        if (record) {
+          await deps.apps.setAppliedRev(node.id, app, null);
+          try {
+            await deps.apps.setLastApplyError(node.id, app, null);
+          } catch (writeError) {
+            console.warn('[apps] failed to clear last_apply_error', writeError);
+          }
         }
+        await deps.audit.log({
+          actor: c.get('user').name,
+          nodeId: node.id,
+          app,
+          action: 'app.uninstall',
+          detail: { taskId: null, route: response.route },
+        });
+      } else {
+        await deps.audit.log({
+          actor: c.get('user').name,
+          nodeId: node.id,
+          app,
+          action: 'app.uninstall.submitted',
+          detail: { taskId: envelope.taskId, route: response.route },
+        });
       }
-      await deps.audit.log({
-        actor: c.get('user').name,
-        nodeId: node.id,
-        app,
-        action: 'app.uninstall',
-        detail: { taskId: envelope.taskId ?? null, route: response.route },
-      });
     }
     return c.json(redactAgentEnvelope(envelope));
   });
@@ -410,7 +428,27 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
       { timeoutMs: TASK_TIMEOUT_MS, bypassCooldown: true },
     );
     if (response.status >= 400) throwAgentError(response.status, response.body);
-    return c.json(taskResponseSchema.parse(response.body));
+    const parsed = taskResponseSchema.parse(response.body);
+    const taskApp = typeof parsed.task.app === 'string' ? parsed.task.app : '';
+    if (parsed.task.state === 'done' && parsed.task.action === 'uninstall' && taskApp) {
+      const stored = await deps.apps.get(node.id, taskApp);
+      if (stored && (stored.appliedRev !== null || stored.lastApplyError !== null)) {
+        await deps.apps.setAppliedRev(node.id, taskApp, null);
+        try {
+          await deps.apps.setLastApplyError(node.id, taskApp, null);
+        } catch (writeError) {
+          console.warn('[apps] failed to clear last_apply_error', writeError);
+        }
+        await deps.audit.log({
+          actor: c.get('user').name,
+          nodeId: node.id,
+          app: taskApp,
+          action: 'app.uninstall',
+          detail: { taskId: parsed.task.id, route: response.route },
+        });
+      }
+    }
+    return c.json(parsed);
   });
 
   router.get('/nodes/:id/apps/:app/revisions', async (c) => {

@@ -63,11 +63,15 @@ export function HubChannelsProvider({
     enabled: Boolean(hubId),
   });
 
+  // 仅当本次挂载已拉取到实时 /overview 或内存缓存未过期时才采信连通性与写闸门，
+  // 避免从 localStorage 恢复的陈旧 overview 放行写操作或伪造「在线 / 刚刚」（#226）。
+  const overviewLive = overviewQuery.isFetchedAfterMount || !overviewQuery.isStale;
+
   useEffect(() => {
     const data = overviewQuery.data;
-    if (!data) return;
+    if (!data || !overviewLive) return;
     fillHubOverviewCaches(queryClient, hubId, data);
-  }, [hubId, overviewQuery.data, queryClient]);
+  }, [hubId, overviewLive, overviewQuery.data, queryClient]);
 
   // stateQuery 只作禁用状态缓存订阅（由 overview 回填），页面不得调用 stateQuery.refetch()。
   const stateQuery = useQuery({
@@ -76,15 +80,19 @@ export function HubChannelsProvider({
   });
 
   const live = useHubSnapshot(hubId);
-  useMarkHubReachable(hubId, overviewQuery.data?.reachable);
+  useMarkHubReachable(hubId, overviewLive ? overviewQuery.data?.reachable : undefined);
 
   const listHubStatus =
     queryClient.getQueryData<Node[]>(['hubs'])?.find((node) => node.id === hubId)?.status ?? null;
   const knownStatus = overviewQuery.data?.node?.status ?? listHubStatus;
 
   const channels = deriveHubChannels({
-    controlReachable: overviewQuery.data?.reachable ?? stateQuery.data?.reachable ?? null,
-    controlError: overviewQuery.data?.error ?? stateQuery.data?.error ?? null,
+    controlReachable: overviewLive
+      ? (overviewQuery.data?.reachable ?? stateQuery.data?.reachable ?? null)
+      : null,
+    controlError: overviewLive
+      ? (overviewQuery.data?.error ?? stateQuery.data?.error ?? null)
+      : null,
     live,
     knownStatus,
     lastSeenAt: overviewQuery.data?.node ? overviewQuery.data.node.lastSeenAt : undefined,

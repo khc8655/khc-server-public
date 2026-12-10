@@ -1170,7 +1170,7 @@ export default function SitesPage() {
   };
 
   const toggle = async (site: CaddySite) => {
-    if (unreachable) return;
+    if (unreachable || togglingSites.size > 0) return;
     setPageError(null);
     setTogglingSites((prev) => {
       const next = new Set(prev);
@@ -1178,8 +1178,12 @@ export default function SitesPage() {
       return next;
     });
     const appKey = ['hubs', hubId, 'apps', CADDY_SITE_APP] as const;
+    await queryClient.cancelQueries({ queryKey: appKey });
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
-    const nextConfig = setSiteEnabled(config, site.name, !site.enabled);
+    const prevEnabled = site.enabled;
+    const nextEnabled = !prevEnabled;
+    const baseConfig = prevApp?.config ? normalizeCaddyConfig(prevApp.config) : config;
+    const nextConfig = setSiteEnabled(baseConfig, site.name, nextEnabled);
     if (prevApp) {
       const nextRev = prevApp.rev + 1;
       queryClient.setQueryData<AppConfig>(appKey, {
@@ -1192,27 +1196,49 @@ export default function SitesPage() {
     }
     let d1Saved = false;
     try {
-      const saved = await saveCaddyConfig(hubId, nextConfig);
+      const saved = await saveCaddyConfig(
+        hubId,
+        nextConfig,
+        prevApp ? { baseRev: prevApp.rev } : undefined,
+      );
       writeBackAppConfig(queryClient, hubId, saved);
       d1Saved = true;
       await applyActionOnly();
       markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
       toast.show({
-        message: fmt(site.enabled ? zh.sites.disabledToast : zh.sites.enabledToast, {
+        message: fmt(prevEnabled ? zh.sites.disabledToast : zh.sites.enabledToast, {
           name: site.name,
         }),
       });
       void invalidateState();
     } catch (error) {
+      const latestApp = queryClient.getQueryData<AppConfig | null>(appKey);
+      const latestConfig = latestApp?.config ? normalizeCaddyConfig(latestApp.config) : baseConfig;
+      const revertedConfig = setSiteEnabled(latestConfig, site.name, prevEnabled);
       if (d1Saved) {
         try {
-          const rolledBack = await saveCaddyConfig(hubId, config);
+          const rolledBack = await saveCaddyConfig(
+            hubId,
+            revertedConfig,
+            latestApp ? { baseRev: latestApp.rev } : undefined,
+          );
           writeBackAppConfig(queryClient, hubId, rolledBack);
         } catch {
-          queryClient.setQueryData(appKey, prevApp);
+          queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+            old ? { ...old, config: revertedConfig as unknown as Record<string, unknown> } : prevApp,
+          );
         }
       } else {
-        queryClient.setQueryData(appKey, prevApp);
+        queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+          old
+            ? {
+                ...old,
+                config: revertedConfig as unknown as Record<string, unknown>,
+                rev: prevApp?.rev ?? old.rev,
+                appliedRev: prevApp?.appliedRev ?? old.appliedRev,
+              }
+            : prevApp,
+        );
       }
       setPageError(message(error, zh.sites.applyFailed));
     } finally {
@@ -1785,9 +1811,9 @@ export default function SitesPage() {
   ];
 
   const rowActionDisabled = (ref: ActionRef): string | undefined => {
-    if (!unreachable) return undefined;
     if (ref.id === 'site.disable' || ref.id === 'site.enable' || ref.id === 'site.delete') {
-      return writeDisabledReason;
+      if (unreachable) return writeDisabledReason;
+      if (togglingSites.size > 0) return zh.common.saving;
     }
     return undefined;
   };

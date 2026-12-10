@@ -323,11 +323,17 @@ export const wireGuardConfigQueryOptions = (hubId: string) =>
 
 /* ---------------------------------------------------------------- queries */
 
-export async function saveWireGuardConfig(hubId: string, config: WgConfig): Promise<AppConfig> {
+export async function saveWireGuardConfig(
+  hubId: string,
+  config: WgConfig,
+  options?: { baseRev?: number },
+): Promise<AppConfig> {
   return saveAppConfig(
     hubId,
     WIREGUARD_APP,
     config as unknown as Record<string, unknown>,
+    undefined,
+    options,
   );
 }
 

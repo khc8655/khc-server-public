@@ -50,6 +50,7 @@ export const zh = {
     cancel: '取消',
     close: '关闭',
     save: '保存',
+    saving: '操作进行中，请稍候',
     saved: '已保存',
     saveAndApply: '保存并生效',
     discard: '放弃修改',

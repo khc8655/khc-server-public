@@ -247,6 +247,7 @@ export function findForwardStatus(
 export async function saveForwardConfig(
   hubId: string,
   config: ForwardConfig,
+  options?: { baseRev?: number },
 ): Promise<AppConfig> {
   // 默认 0.0.0.0 不写入配置，兼容只认识旧 schema 的 Agent。
   const forwards = config.forwards.map((rule) =>
@@ -262,7 +263,13 @@ export async function saveForwardConfig(
         }
       : rule,
   );
-  return saveAppConfig(hubId, PORT_FORWARD_APP, { forwards } as unknown as Record<string, unknown>);
+  return saveAppConfig(
+    hubId,
+    PORT_FORWARD_APP,
+    { forwards } as unknown as Record<string, unknown>,
+    undefined,
+    options,
+  );
 }
 
 export type ForwardActionName = 'plan' | 'apply' | 'install' | 'uninstall';

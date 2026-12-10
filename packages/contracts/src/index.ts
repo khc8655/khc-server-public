@@ -536,6 +536,7 @@ export const putAppConfigRequestSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   schemaVersion: z.number().int().positive().default(1),
   note: z.string().max(255).optional(),
+  baseRev: z.number().int().nonnegative().optional(),
 });
 export type PutAppConfigRequest = z.infer<typeof putAppConfigRequestSchema>;
 

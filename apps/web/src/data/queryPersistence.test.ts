@@ -83,11 +83,9 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
     window.localStorage.clear();
   });
 
-  it('白名单严格放行非敏感查询，并拦截凭据/证书材料/原始配置键', () => {
+  it('白名单严格放行非敏感查询，并拦截凭据/证书材料/原始配置及过期敏感键', () => {
     const allowed: unknown[][] = [
-      ['auth', 'me'],
       ['hubs'],
-      ['certs', 'expiring'],
       ['hubs', 'h1'],
       ['hubs', 'h1', 'overview'],
       ['hubs', 'h1', 'mode'],
@@ -100,6 +98,8 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
     }
 
     const forbidden: unknown[][] = [
+      ['auth', 'me'],
+      ['certs', 'expiring'],
       ['settings'],
       ['sshKeys'],
       ['certs'],
@@ -158,7 +158,8 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
     const parsed = JSON.parse(raw!) as { version: number; entries: { queryKey: unknown[] }[] };
     expect(parsed.version).toBe(PERSISTED_SCHEMA_VERSION);
     const persistedKeys = parsed.entries.map((entry) => JSON.stringify(entry.queryKey));
-    expect(persistedKeys).toContain('["auth","me"]');
+    expect(persistedKeys).not.toContain('["auth","me"]');
+    expect(persistedKeys).not.toContain('["certs","expiring"]');
     expect(persistedKeys).toContain('["hubs"]');
     expect(persistedKeys).toContain('["hubs","h1","overview"]');
     expect(persistedKeys).not.toContain('["settings"]');
@@ -180,41 +181,30 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
     expect(qc2.getQueryState(['hubs', 'h1', 'state'])?.isInvalidated).toBe(false);
   });
 
-  it('ensureQueryData({ revalidateIfStale: true }) 对已恢复的 auth/me 在 0ms 返回缓存并触发后台重拉', async () => {
+  it('冷启动不恢复 auth/me：必须由服务端 /auth/me 实时校验会话（#226）', async () => {
     const qc1 = new QueryClient();
     const h1 = installQueryPersistence(qc1);
     qc1.setQueryData(['auth', 'me'], { user: { name: 'admin' } });
+    qc1.setQueryData(['hubs'], [sampleNode('h1')]);
     h1.flush();
     h1.unsubscribe();
 
     const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     hydratePersistedQueries(qc2);
+    expect(qc2.getQueryData(['auth', 'me'])).toBeUndefined();
 
-    const resolvers: Array<() => void> = [];
     const fetchSpy = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolvers.push(() =>
-            resolve(
-              new Response(JSON.stringify({ user: { name: 'admin' }, totpEnabled: true }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-              }),
-            ),
-          );
+      async () =>
+        new Response(JSON.stringify({ user: { name: 'admin' }, totpEnabled: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
         }),
     );
     vi.stubGlobal('fetch', fetchSpy);
 
-    // 即使网络未完成，ensureQueryData 立即返回已恢复的会话题，不阻塞路由渲染
     const me = await qc2.ensureQueryData({ ...meQueryOptions(), revalidateIfStale: true });
-    expect(me).toEqual({ user: { name: 'admin' } });
+    expect(me).toEqual({ user: { name: 'admin' }, totpEnabled: true });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-
-    resolvers.forEach((fn) => fn());
-    await vi.waitFor(() => {
-      expect(qc2.getQueryData(['auth', 'me'])).toEqual({ user: { name: 'admin' }, totpEnabled: true });
-    });
     vi.unstubAllGlobals();
   });
 

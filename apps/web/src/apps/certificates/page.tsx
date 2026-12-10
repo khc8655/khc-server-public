@@ -386,27 +386,30 @@ export default function CertificatesPage({
   };
 
   const toggleAutoSync = async (cert: Certificate, autoSync: boolean) => {
-    const previous = cert.autoSync;
-    const prevCerts = queryClient.getQueryData<Certificate[]>(['certs']);
-    const prevExpiring = queryClient.getQueryData<ExpiringCertSummary[]>(['certs', 'expiring']);
+    const previous = Boolean(cert.autoSync);
     setAutoSyncBusy(true);
     setSyncError(null);
-    setDetailCert((prev) => (prev && prev.id === cert.id ? { ...prev, autoSync } : prev));
-    queryClient.setQueryData<Certificate[]>(['certs'], (old) =>
-      old?.map((item) => (item.id === cert.id ? { ...item, autoSync } : item)),
-    );
-    queryClient.setQueryData<ExpiringCertSummary[]>(['certs', 'expiring'], (old) =>
-      old?.map((item) => (item.id === cert.id ? { ...item, autoSync } : item)),
-    );
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: ['certs'] }),
+      queryClient.cancelQueries({ queryKey: ['certs', 'expiring'] }),
+    ]);
+    const patchCert = (value: boolean) => {
+      setDetailCert((prev) => (prev && prev.id === cert.id ? { ...prev, autoSync: value } : prev));
+      queryClient.setQueryData<Certificate[]>(['certs'], (old) =>
+        old?.map((item) => (item.id === cert.id ? { ...item, autoSync: value } : item)),
+      );
+      queryClient.setQueryData<ExpiringCertSummary[]>(['certs', 'expiring'], (old) =>
+        old?.map((item) => (item.id === cert.id ? { ...item, autoSync: value } : item)),
+      );
+    };
+    patchCert(autoSync);
     try {
       const updated = await patchCertificateAutoSync(cert.id, autoSync);
       upsertCertCache(updated);
       setDetailCert(updated);
       toast.show({ message: zh.certs.autoSyncSaved });
     } catch (error) {
-      setDetailCert((prev) => (prev && prev.id === cert.id ? { ...prev, autoSync: previous } : prev));
-      queryClient.setQueryData(['certs'], prevCerts);
-      queryClient.setQueryData(['certs', 'expiring'], prevExpiring);
+      patchCert(previous);
       setSyncError(message(error, zh.certs.actionFailed));
     } finally {
       setAutoSyncBusy(false);

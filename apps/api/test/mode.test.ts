@@ -696,7 +696,26 @@ describe('应用卸载与配置清理（uninstall / DELETE app config）', () =>
       at: NOW_SEC(),
     });
 
-    ctx.agent.handler = async () => ({ status: 200, body: { ok: true, taskId: 'task-uninst-2' } });
+    ctx.agent.handler = async (method, path) => {
+      if (method === 'GET' && path === '/tasks/task-uninst-2') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            task: {
+              id: 'task-uninst-2',
+              app: 'wireguard',
+              action: 'uninstall',
+              state: 'done',
+              createdAt: NOW_SEC(),
+              updatedAt: NOW_SEC(),
+              logs: [],
+            },
+          },
+        };
+      }
+      return { status: 200, body: { ok: true, taskId: 'task-uninst-2' } };
+    };
     const uninst = await ctx.app.request(
       `/api/v1/nodes/${id}/apps/wireguard/uninstall`,
       { method: 'POST', headers: authHeaders(cookie), body: JSON.stringify({ params: { purge: false }, idempotencyKey: 'u-2' }) },
@@ -704,7 +723,18 @@ describe('应用卸载与配置清理（uninstall / DELETE app config）', () =>
     );
     expect(uninst.status).toBe(200);
 
+    // #226：异步 task 刚受理时不提前清空 appliedRev，避免任务失败后 D1 状态错乱
     let stored = await ctx.apps.get(id, 'wireguard');
+    expect(stored?.appliedRev).toBe(1);
+
+    const taskRes = await ctx.app.request(
+      `/api/v1/nodes/${id}/tasks/task-uninst-2`,
+      { method: 'GET', headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(taskRes.status).toBe(200);
+
+    stored = await ctx.apps.get(id, 'wireguard');
     expect(stored?.appliedRev).toBeNull();
     expect(stored?.lastApplyError).toBeNull();
 
@@ -760,5 +790,41 @@ describe('应用卸载与配置清理（uninstall / DELETE app config）', () =>
     );
     expect(res.status).toBe(200);
     expect(forwardedBody).toMatchObject({ config: {}, params: { purge: true, purgePackages: true } });
+  });
+
+  it('PUT /apps/:app 携带过期 baseRev 返回 409 防止并发覆盖（#226）', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const id = await seedWgApp(ctx, cookie);
+    const current = await ctx.apps.get(id, 'wireguard');
+    expect(current?.rev).toBe(1);
+
+    const conflictRes = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard`,
+      {
+        method: 'PUT',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({
+          config: current!.config,
+          baseRev: 0,
+        }),
+      },
+      ctx.env,
+    );
+    expect(conflictRes.status).toBe(409);
+
+    const okRes = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps/wireguard`,
+      {
+        method: 'PUT',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({
+          config: current!.config,
+          baseRev: 1,
+        }),
+      },
+      ctx.env,
+    );
+    expect(okRes.status).toBe(200);
   });
 });

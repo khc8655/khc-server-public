@@ -596,37 +596,42 @@ export function CronSegment({
   };
 
   const toggle = async (entry: HostOpsCronEntry) => {
+    if (togglingCrons.has(entry.name)) return;
     setTogglingCrons((prev) => {
       const next = new Set(prev);
       next.add(entry.name);
       return next;
     });
     const cronKey = hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'cron.list', {});
-    const prevCron = queryClient.getQueryData<HostOpsResult<unknown>>(cronKey);
-    const nextEnabled = !entry.enabled;
-    queryClient.setQueryData<HostOpsResult<unknown> | undefined>(cronKey, (old) => {
-      if (!old?.data || typeof old.data !== 'object') return old;
-      const record = old.data as Record<string, unknown>;
-      if (!Array.isArray(record.managed)) return old;
-      return {
-        ...old,
-        data: {
-          ...record,
-          managed: record.managed.map((item) =>
-            item && typeof item === 'object' && (item as { name?: unknown }).name === entry.name
-              ? { ...(item as Record<string, unknown>), enabled: nextEnabled }
-              : item,
-          ),
-        },
-      };
-    });
+    await queryClient.cancelQueries({ queryKey: cronKey });
+    const prevEnabled = entry.enabled;
+    const nextEnabled = !prevEnabled;
+    const patchEntry = (enabled: boolean) => {
+      queryClient.setQueryData<HostOpsResult<unknown> | undefined>(cronKey, (old) => {
+        if (!old?.data || typeof old.data !== 'object') return old;
+        const record = old.data as Record<string, unknown>;
+        if (!Array.isArray(record.managed)) return old;
+        return {
+          ...old,
+          data: {
+            ...record,
+            managed: record.managed.map((item) =>
+              item && typeof item === 'object' && (item as { name?: unknown }).name === entry.name
+                ? { ...(item as Record<string, unknown>), enabled }
+                : item,
+            ),
+          },
+        };
+      });
+    };
+    patchEntry(nextEnabled);
     try {
       const result = await callHostOps(hubId, 'self', 'cron.set', {
         name: entry.name,
         enabled: nextEnabled,
       });
       if (!result.ok) {
-        queryClient.setQueryData(cronKey, prevCron);
+        patchEntry(prevEnabled);
         if (result.error) setActionError(result.error);
         return;
       }
@@ -638,7 +643,7 @@ export function CronSegment({
       });
       void invalidateCronList();
     } catch (error) {
-      queryClient.setQueryData(cronKey, prevCron);
+      patchEntry(prevEnabled);
       setActionError({
         code: 'E_UNKNOWN',
         message: error instanceof Error ? error.message : String(error),
@@ -709,6 +714,7 @@ export function CronSegment({
         rowActionDisabled={(_ref, entry) => {
           if (disabled) return zh.channels.controlFailed;
           if (list && !list.available) return zh.hostOps.cron.unavailableShort;
+          if (togglingCrons.has(entry.name)) return zh.common.saving;
           return undefined;
         }}
         onRowAction={(ref, entry) => {

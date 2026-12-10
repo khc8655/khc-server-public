@@ -91,4 +91,61 @@ describe('useAutoRenewCerts', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(renewed).toEqual(['due-ok']);
   });
+
+  it('enabled=false（非实时拉取的旧缓存）不触发自动续期；且自动续期请求携带 auto:true（#226）', async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(String(init?.body ?? ''));
+        return new Response(
+          JSON.stringify({
+            certificate: {
+              id: 'c-fresh',
+              name: 'c-fresh',
+              domains: ['a.example.com'],
+              issuer: 'acme',
+              notAfter: Math.floor(Date.now() / 1000) + 90 * 86400,
+              sourceNodeId: null,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const certs: ExpiringCertSummary[] = [
+      { id: 'c-fresh', name: 'c-fresh', daysLeft: 5, nodeId: null, renewable: true, autoSync: true },
+    ];
+
+    function GatedHarness({ enabled }: { enabled: boolean }) {
+      useAutoRenewCerts(certs, { enabled });
+      return null;
+    }
+
+    const toastSpy = { show: vi.fn() };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <ToastContextProvider value={toastSpy}>
+          <GatedHarness enabled={false} />
+        </ToastContextProvider>
+      </QueryClientProvider>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bodies).toEqual([]);
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ToastContextProvider value={toastSpy}>
+          <GatedHarness enabled={true} />
+        </ToastContextProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(bodies).toEqual(['{"auto":true}']));
+  });
 });

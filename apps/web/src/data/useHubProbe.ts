@@ -322,7 +322,10 @@ export function useHubProbe() {
             if (!mountedRef.current || myRunId !== runIdRef.current) return;
             firstError ??= caught instanceof Error ? caught.message : zh.overview.probeFailedHint;
           } finally {
-            runningIdsRef.current.delete(id);
+            // 仅本轮仍为最新轮次时移除 running 标记，避免被强刷作废的旧 worker 误删新一轮的标记（#226）
+            if (myRunId === runIdRef.current) {
+              runningIdsRef.current.delete(id);
+            }
           }
         }
       };
@@ -435,5 +438,6 @@ export function useHubProbe() {
     counts,
     probedAt,
     expiringCerts: (expiringCertsQuery.data ?? []) as ExpiringCertSummary[],
+    expiringCertsFresh: expiringCertsQuery.isFetchedAfterMount && !expiringCertsQuery.isStale,
   };
 }

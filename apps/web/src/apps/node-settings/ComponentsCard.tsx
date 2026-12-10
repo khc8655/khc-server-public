@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import type { TaskResponse } from '@khc/contracts';
-import { fetchTask } from '../../data/apps';
+import { fetchTask, pollNodeTask } from '../../data/apps';
 import { toErrorText } from '../../i18n/errors';
 import { CADDY_SITE_APP, envelopeErrorText, parseCaddyStatus, runCaddyAction } from '../../data/sites';
 import {
@@ -137,12 +137,19 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const [uninstallTarget, setUninstallTarget] = useState<BuiltinRow | null>(null);
   const [componentBusy, setComponentBusy] = useState(false);
   const [componentTask, setComponentTask] = useState<{
+    hubId: string;
     key: ComponentKey;
     name: string;
     kind: 'install' | 'uninstall';
     task: TaskResponse;
   } | null>(null);
   const handledTaskIdsRef = useRef<Set<string>>(new Set());
+
+  // 切换节点时立即清空上一节点的组件任务，防止旧 taskId 打到新节点（#226）
+  useEffect(() => {
+    setComponentTask((prev) => (prev && prev.hubId === hubId ? prev : null));
+    setActionError(null);
+  }, [hubId]);
 
   const refreshComponentState = async () => {
     await Promise.all([
@@ -164,36 +171,104 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
     }
   };
 
+  const activeTaskHubId = componentTask?.hubId ?? null;
   const activeTaskId = componentTask?.task.task.id ?? null;
   const activeTaskState = componentTask?.task.task.state ?? null;
   const activeTaskKind = componentTask?.kind ?? null;
   const activeTaskKey = componentTask?.key ?? null;
   const activeTaskName = componentTask?.name ?? '';
+  const taskRunning =
+    activeTaskHubId === hubId &&
+    (activeTaskState === 'pending' || activeTaskState === 'running');
 
-  // 自动轮询后台安装/卸载任务，避免横幅停留在「排队中/执行中」。
+  // 自动轮询后台安装/卸载任务：绑定发起时的 hubId、遇 404/永久错误立即停止、瞬态错指数退避（#226）。
   useEffect(() => {
-    if (!activeTaskId || (activeTaskState !== 'pending' && activeTaskState !== 'running')) {
+    if (
+      !activeTaskId ||
+      activeTaskHubId !== hubId ||
+      (activeTaskState !== 'pending' && activeTaskState !== 'running')
+    ) {
       return;
     }
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const next = await fetchTask(hubId, activeTaskId);
-          if (cancelled) return;
+    const controller = new AbortController();
+    const targetHubId = activeTaskHubId;
+    const targetKind = activeTaskKind;
+    const targetKey = activeTaskKey;
+    const targetName = activeTaskName;
+    void (async () => {
+      try {
+        const res = await pollNodeTask(targetHubId, activeTaskId, {
+          initialDelayMs: 1_500,
+          pollIntervalMs: 1_500,
+          timeoutMs: 10 * 60_000,
+          backoffMode: 'transient-error',
+          signal: controller.signal,
+          onUpdate: (next) => {
+            setComponentTask((prev) =>
+              prev && prev.hubId === targetHubId && prev.task.task.id === activeTaskId
+                ? { ...prev, task: next }
+                : prev,
+            );
+          },
+        });
+        if (res.timedOut) {
           setComponentTask((prev) =>
-            prev && prev.task.task.id === activeTaskId ? { ...prev, task: next } : prev,
+            prev && prev.task.task.id === activeTaskId ? null : prev,
           );
-        } catch {
-          // 轮询遇到短暂抖动时等下个周期重试
+          setActionError(
+            targetKind === 'uninstall'
+              ? fmt(zh.nodeSettings.componentUninstallFailed, { name: targetName })
+              : zh.sites.installFailed,
+          );
         }
-      })();
-    }, 1_500);
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setComponentTask((prev) =>
+          prev && prev.task.task.id === activeTaskId ? null : prev,
+        );
+        setActionError(
+          toErrorText(
+            error,
+            targetKind === 'uninstall'
+              ? fmt(zh.nodeSettings.componentUninstallFailed, { name: targetName })
+              : zh.sites.installFailed,
+          ),
+        );
+      }
+    })();
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      // 卸载任务进行中切走设置分段时，在后台继续等待完成并补齐 D1 清理（#226）
+      controller.abort();
+      if (targetKind === 'uninstall' && targetKey && !handledTaskIdsRef.current.has(activeTaskId)) {
+        void (async () => {
+          try {
+            const res = await pollNodeTask(targetHubId, activeTaskId, {
+              initialDelayMs: 1_500,
+              pollIntervalMs: 1_500,
+              timeoutMs: 10 * 60_000,
+              backoffMode: 'transient-error',
+            });
+            if (res.task?.task.state === 'done' && !handledTaskIdsRef.current.has(activeTaskId)) {
+              handledTaskIdsRef.current.add(activeTaskId);
+              try {
+                if (targetKey === WIREGUARD_APP) await deleteWireGuardConfig(targetHubId);
+                else if (targetKey === PORT_FORWARD_APP) await deleteForwardConfig(targetHubId);
+              } catch {
+                // D1 配置为空或已清理时忽略
+              }
+              await Promise.all([
+                refreshHubRuntime(queryClient, targetHubId),
+                queryClient.invalidateQueries({ queryKey: ['hubs', targetHubId, 'apps'] }),
+              ]);
+            }
+          } catch {
+            // 后台收尾静默结束
+          }
+        })();
+      }
     };
-  }, [hubId, activeTaskId, activeTaskState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubId, activeTaskHubId, activeTaskId, activeTaskState]);
 
   // 任务完成后自动清理面板配置、刷新全部状态并给出明确成功提示。
   useEffect(() => {
@@ -267,7 +342,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setComponentTask({ key: row.key, name: row.name, kind: 'install', task });
+        setComponentTask({ hubId, key: row.key, name: row.name, kind: 'install', task });
         toast.show({ message: zh.sites.installSubmitted });
       } else {
         await refreshComponentState();
@@ -295,7 +370,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setComponentTask({ key: row.key, name: row.name, kind: 'uninstall', task });
+        setComponentTask({ hubId, key: row.key, name: row.name, kind: 'uninstall', task });
         toast.show({ message: zh.nodeSettings.componentUninstallSubmitted });
       } else {
         await cleanupPanelConfig(row.key);
@@ -345,8 +420,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
                 size="sm"
                 variant="default"
                 loading={componentBusy}
-                disabled={unreachable}
-                disabledReason={zh.channels.unknownWriteReason}
+                disabled={unreachable || taskRunning}
+                disabledReason={taskRunning ? zh.common.saving : zh.channels.unknownWriteReason}
                 onClick={() => setInstallTarget(row)}
               />
             ) : null}
@@ -356,8 +431,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
                 size="sm"
                 variant="ghost"
                 loading={componentBusy}
-                disabled={unreachable}
-                disabledReason={zh.channels.unknownWriteReason}
+                disabled={unreachable || taskRunning}
+                disabledReason={taskRunning ? zh.common.saving : zh.channels.unknownWriteReason}
                 onClick={() => setUninstallTarget(row)}
               />
             ) : null}
@@ -380,11 +455,13 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         {componentTask ? (() => {
           const t = componentTask.task.task;
           const isErr = t.state === 'error';
+          const isCanceled = t.state === 'canceled';
+          const isTerminal = isErr || isCanceled;
           const isUninstall = componentTask.kind === 'uninstall';
           const lastLog = t.logs?.at(-1);
           return (
             <Banner
-              tone={isErr ? 'danger' : 'info'}
+              tone={isErr ? 'danger' : isCanceled ? 'warn' : 'info'}
               title={
                 isErr
                   ? isUninstall
@@ -397,7 +474,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
               }
               description={isErr ? (t.error?.message ?? lastLog) : lastLog}
               action={
-                isErr ? (
+                isTerminal ? (
                   <Button
                     label={zh.common.close}
                     size="sm"

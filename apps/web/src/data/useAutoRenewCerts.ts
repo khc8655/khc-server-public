@@ -16,13 +16,17 @@ export function resetAutoRenewAttemptedForTests(): void {
   attemptedCertIds.clear();
 }
 
-export function useAutoRenewCerts(expiringCerts?: readonly ExpiringCertSummary[]): void {
+export function useAutoRenewCerts(
+  expiringCerts?: readonly ExpiringCertSummary[],
+  options: { enabled?: boolean } = {},
+): void {
   const queryClient = useQueryClient();
   const toast = useToast();
   const runningRef = useRef(false);
+  const enabled = options.enabled ?? true;
 
   useEffect(() => {
-    if (!expiringCerts || expiringCerts.length === 0 || runningRef.current) return;
+    if (!enabled || !expiringCerts || expiringCerts.length === 0 || runningRef.current) return;
     const due = expiringCerts.filter(
       (cert) =>
         cert.daysLeft <= 15 &&
@@ -33,17 +37,18 @@ export function useAutoRenewCerts(expiringCerts?: readonly ExpiringCertSummary[]
     if (due.length === 0) return;
 
     runningRef.current = true;
-    for (const cert of due) {
-      attemptedCertIds.add(cert.id);
-    }
-
     let cancelled = false;
+    let renewedAny = false;
     void (async () => {
       try {
         for (const cert of due) {
           if (cancelled) break;
+          if (attemptedCertIds.has(cert.id)) continue;
+          // 仅在真正发起续期前标记已尝试，避免 effect cleanup 提前把剩余证书烧进 attemptedCertIds
+          attemptedCertIds.add(cert.id);
+          renewedAny = true;
           try {
-            const res = await renewCertificate(cert.id);
+            const res = await renewCertificate(cert.id, { auto: true });
             const syncedCount = (res.syncResults ?? []).filter(
               (item) => item.status === 'synced',
             ).length;
@@ -62,7 +67,7 @@ export function useAutoRenewCerts(expiringCerts?: readonly ExpiringCertSummary[]
             });
           }
         }
-        if (!cancelled) {
+        if (renewedAny) {
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ['certs'] }),
             queryClient.invalidateQueries({ queryKey: ['hubs'] }),
@@ -76,5 +81,5 @@ export function useAutoRenewCerts(expiringCerts?: readonly ExpiringCertSummary[]
     return () => {
       cancelled = true;
     };
-  }, [expiringCerts, queryClient, toast]);
+  }, [enabled, expiringCerts, queryClient, toast]);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchTask, hostFwMessages } from '../../data/apps';
+import { fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import type { AppConfig, TaskResponse } from '@khc/contracts';
 import {
   hubAppsQueryOptions,
@@ -18,6 +18,7 @@ import {
   forwardEnvelopeError,
   forwardTarget,
   normalizeForwardStatus,
+  normalizeForwardConfig,
   removeForward,
   runForwardAction,
   saveForwardConfig,
@@ -172,9 +173,14 @@ export function ForwardsCard({
   const [confirmDelete, setConfirmDelete] = useState<ForwardRule | null>(null);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
   // socat 缺失时的安装任务回执（提交后自动轮询并在完成后解锁添加入口，仍保留手动刷新）
-  const [socatTask, setSocatTask] = useState<TaskResponse | null>(null);
+  const [socatTask, setSocatTask] = useState<{ hubId: string; response: TaskResponse } | null>(null);
   const [socatBusy, setSocatBusy] = useState(false);
   const handledSocatTasksRef = useRef<Set<string>>(new Set());
+
+  // 切换节点时清空上一节点的 socat 安装任务（#226）
+  useEffect(() => {
+    setSocatTask((prev) => (prev && prev.hubId === hubId ? prev : null));
+  }, [hubId]);
 
   const socatMissing = status?.socatAvailable === false;
   const forwardBlockedReason =
@@ -200,7 +206,7 @@ export function ForwardsCard({
     try {
       const envelope = await runForwardAction(hubId, 'install');
       if (envelope.taskId) {
-        setSocatTask(await fetchTask(hubId, envelope.taskId));
+        setSocatTask({ hubId, response: await fetchTask(hubId, envelope.taskId) });
       } else {
         await refreshHubRuntime(queryClient, hubId);
       }
@@ -213,11 +219,11 @@ export function ForwardsCard({
   };
 
   const refreshSocat = async () => {
-    if (!socatTask) return;
+    if (!socatTask || socatTask.hubId !== hubId) return;
     setSocatBusy(true);
     try {
-      const task = await fetchTask(hubId, socatTask.task.id);
-      setSocatTask(task);
+      const task = await fetchTask(hubId, socatTask.response.task.id);
+      setSocatTask({ hubId, response: task });
     } catch (error) {
       setPageError(`${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`);
     } finally {
@@ -225,41 +231,61 @@ export function ForwardsCard({
     }
   };
 
-  const activeSocatTaskId = socatTask?.task.id ?? null;
-  const activeSocatTaskState = socatTask?.task.state ?? null;
+  const activeSocatHubId = socatTask?.hubId ?? null;
+  const activeSocatTaskId = socatTask?.response.task.id ?? null;
+  const activeSocatTaskState = socatTask?.response.task.state ?? null;
 
   useEffect(() => {
-    if (!activeSocatTaskId || (activeSocatTaskState !== 'pending' && activeSocatTaskState !== 'running')) {
+    if (
+      !activeSocatTaskId ||
+      activeSocatHubId !== hubId ||
+      (activeSocatTaskState !== 'pending' && activeSocatTaskState !== 'running')
+    ) {
       return;
     }
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          const next = await fetchTask(hubId, activeSocatTaskId);
-          if (cancelled) return;
-          setSocatTask((prev) =>
-            prev && prev.task.id === activeSocatTaskId ? next : prev,
-          );
-        } catch {
-          // 轮询遇瞬态网络波动时等待下一个周期重试
+    const controller = new AbortController();
+    const targetHubId = activeSocatHubId;
+    void (async () => {
+      try {
+        const res = await pollNodeTask(targetHubId, activeSocatTaskId, {
+          initialDelayMs: 1_500,
+          pollIntervalMs: 1_500,
+          timeoutMs: 10 * 60_000,
+          backoffMode: 'transient-error',
+          signal: controller.signal,
+          onUpdate: (next) => {
+            setSocatTask((prev) =>
+              prev && prev.hubId === targetHubId && prev.response.task.id === activeSocatTaskId
+                ? { hubId: targetHubId, response: next }
+                : prev,
+            );
+          },
+        });
+        if (res.timedOut) {
+          setSocatTask(null);
+          setPageError(zh.forwards.installSocatFailed);
         }
-      })();
-    }, 1_500);
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setSocatTask(null);
+        setPageError(
+          `${zh.forwards.installSocatFailed}：${forwardApiError(error, zh.forwards.installSocatFailed).message}`,
+        );
+      }
+    })();
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      controller.abort();
     };
-  }, [hubId, activeSocatTaskId, activeSocatTaskState]);
+  }, [hubId, activeSocatHubId, activeSocatTaskId, activeSocatTaskState]);
 
   useEffect(() => {
-    if (!activeSocatTaskId) return;
+    if (!activeSocatTaskId || activeSocatHubId !== hubId) return;
     if (activeSocatTaskState !== 'done' && activeSocatTaskState !== 'error') return;
     if (handledSocatTasksRef.current.has(activeSocatTaskId)) return;
     handledSocatTasksRef.current.add(activeSocatTaskId);
 
     if (activeSocatTaskState === 'error') {
-      const msg = socatTask?.task.error?.message ?? zh.forwards.installSocatFailed;
+      const msg = socatTask?.response.task.error?.message ?? zh.forwards.installSocatFailed;
       setSocatTask(null);
       setPageError(`${zh.forwards.installSocatFailed}：${msg}`);
       return;
@@ -371,7 +397,7 @@ export function ForwardsCard({
   };
 
   const toggle = async (forward: ForwardRule) => {
-    if (nodeOffline) return;
+    if (nodeOffline || togglingForwards.size > 0) return;
     setPageError(null);
     setTogglingForwards((prev) => {
       const next = new Set(prev);
@@ -379,8 +405,12 @@ export function ForwardsCard({
       return next;
     });
     const appKey = ['hubs', hubId, 'apps', PORT_FORWARD_APP] as const;
+    await queryClient.cancelQueries({ queryKey: appKey });
     const prevApp = queryClient.getQueryData<AppConfig | null>(appKey);
-    const nextConfig = setForwardEnabled(config, forward.name, !forward.enabled);
+    const prevEnabled = forward.enabled;
+    const nextEnabled = !prevEnabled;
+    const baseConfig = prevApp?.config ? normalizeForwardConfig(prevApp.config) : config;
+    const nextConfig = setForwardEnabled(baseConfig, forward.name, nextEnabled);
     if (prevApp) {
       const nextRev = prevApp.rev + 1;
       queryClient.setQueryData<AppConfig>(appKey, {
@@ -393,25 +423,47 @@ export function ForwardsCard({
     }
     let d1Saved = false;
     try {
-      const saved = await saveForwardConfig(hubId, nextConfig);
+      const saved = await saveForwardConfig(
+        hubId,
+        nextConfig,
+        prevApp ? { baseRev: prevApp.rev } : undefined,
+      );
       writeBackAppConfig(queryClient, hubId, saved);
       d1Saved = true;
       await applyConfig();
       toast.show({
-        message: fmt(forward.enabled ? zh.forwards.disabledToast : zh.forwards.enabledToast, {
+        message: fmt(prevEnabled ? zh.forwards.disabledToast : zh.forwards.enabledToast, {
           name: forward.name,
         }),
       });
     } catch (error) {
+      const latestApp = queryClient.getQueryData<AppConfig | null>(appKey);
+      const latestConfig = latestApp?.config ? normalizeForwardConfig(latestApp.config) : baseConfig;
+      const revertedConfig = setForwardEnabled(latestConfig, forward.name, prevEnabled);
       if (d1Saved) {
         try {
-          const rolledBack = await saveForwardConfig(hubId, config);
+          const rolledBack = await saveForwardConfig(
+            hubId,
+            revertedConfig,
+            latestApp ? { baseRev: latestApp.rev } : undefined,
+          );
           writeBackAppConfig(queryClient, hubId, rolledBack);
         } catch {
-          queryClient.setQueryData(appKey, prevApp);
+          queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+            old ? { ...old, config: revertedConfig as unknown as Record<string, unknown> } : prevApp,
+          );
         }
       } else {
-        queryClient.setQueryData(appKey, prevApp);
+        queryClient.setQueryData<AppConfig | null | undefined>(appKey, (old) =>
+          old
+            ? {
+                ...old,
+                config: revertedConfig as unknown as Record<string, unknown>,
+                rev: prevApp?.rev ?? old.rev,
+                appliedRev: prevApp?.appliedRev ?? old.appliedRev,
+              }
+            : prevApp,
+        );
       }
       setPageError(forwardApiError(error, zh.forwards.applyFailed).message);
     } finally {
@@ -486,9 +538,9 @@ export function ForwardsCard({
   ];
 
   const rowActionDisabled = (ref: ActionRef): string | undefined => {
-    if (!nodeOffline) return undefined;
     if (ref.id === 'forward.toggle' || ref.id === 'forward.delete') {
-      return writeDisabledReason;
+      if (nodeOffline) return writeDisabledReason;
+      if (togglingForwards.size > 0) return zh.common.saving;
     }
     return undefined;
   };
@@ -576,7 +628,7 @@ export function ForwardsCard({
               title={zh.forwards.socatMissing}
               description={
                 socatTask
-                  ? installTaskText(socatTask, zh.forwards.installSocatTaskState)
+                  ? installTaskText(socatTask.response, zh.forwards.installSocatTaskState)
                   : zh.forwards.socatMissingDesc
               }
               action={

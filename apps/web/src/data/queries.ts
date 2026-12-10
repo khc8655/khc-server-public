@@ -74,19 +74,25 @@ export function fillHubOverviewCaches(
   queryClient: Pick<QueryClient, 'setQueryData'>,
   hubId: string,
   data: NodeOverviewResponse,
+  options?: { updatedAt?: number },
 ): void {
-  queryClient.setQueryData(['hubs', hubId], data.node);
-  queryClient.setQueryData<NodeStateResponse>(['hubs', hubId, 'state'], {
-    reachable: data.reachable,
-    route: data.route,
-    via: data.via,
-    error: data.error,
-    ...(data.epochStale ? { epochStale: data.epochStale } : {}),
-    tls: data.tls,
-    state: data.state,
-  });
+  const setOpts = options?.updatedAt !== undefined ? { updatedAt: options.updatedAt } : undefined;
+  queryClient.setQueryData(['hubs', hubId], data.node, setOpts);
+  queryClient.setQueryData<NodeStateResponse>(
+    ['hubs', hubId, 'state'],
+    {
+      reachable: data.reachable,
+      route: data.route,
+      via: data.via,
+      error: data.error,
+      ...(data.epochStale ? { epochStale: data.epochStale } : {}),
+      tls: data.tls,
+      state: data.state,
+    },
+    setOpts,
+  );
   if (data.mode) {
-    queryClient.setQueryData(['hubs', hubId, 'mode'], data.mode);
+    queryClient.setQueryData(['hubs', hubId, 'mode'], data.mode, setOpts);
   }
 }
 

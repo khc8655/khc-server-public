@@ -37,12 +37,16 @@ export async function saveAppConfig(
   app: string,
   config: Record<string, unknown>,
   note?: string,
+  options?: { baseRev?: number },
 ): Promise<AppConfig> {
+  const payload: Record<string, unknown> = { config };
+  if (note !== undefined) payload.note = note;
+  if (options?.baseRev !== undefined) payload.baseRev = options.baseRev;
   const body = await apiRequest(
     `/api/v1/nodes/${encodeURIComponent(hubId)}/apps/${encodeURIComponent(app)}`,
     {
       method: 'PUT',
-      body: JSON.stringify({ config, note }),
+      body: JSON.stringify(payload),
     },
   );
   return appConfigResponseSchema.parse(body).app;
@@ -118,6 +122,7 @@ function sleepSignal(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface PollNodeTaskOptions {
+  initialDelayMs?: number;
   pollIntervalMs?: number;
   maxIntervalMs?: number;
   timeoutMs?: number;
@@ -154,6 +159,14 @@ export async function pollNodeTask(
     if (options.signal?.aborted) throw makeAbortError('任务轮询已取消');
     if (options.isCancelled?.()) return { task: current, timedOut: false, cancelled: true };
 
+    if (attempt === 0 && options.initialDelayMs && options.initialDelayMs > 0) {
+      const remaining = deadline !== undefined ? deadline - Date.now() : options.initialDelayMs;
+      if (deadline !== undefined && remaining <= 0) {
+        return { task: current, timedOut: true, cancelled: false };
+      }
+      await sleepSignal(Math.min(options.initialDelayMs, remaining), options.signal);
+      if (options.isCancelled?.()) return { task: current, timedOut: false, cancelled: true };
+    }
     if (attempt > 0) {
       const waitMs =
         backoffMode === 'exponential'
