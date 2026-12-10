@@ -56,11 +56,13 @@ fi
 
 if [ "$MODE" = "system" ]; then
   PROFILE="system"
-  PREFIX="${CUSTOM_PREFIX:-/opt/khc-agent}"
-  CONFIG_DIR="/etc/khc-agent"
-  DATA_DIR="/var/lib/khc-agent"
-  UNIT_PATH="/etc/systemd/system/khc-agent.service"
-  CADDY_DIR="/etc/caddy/khc.d"
+  SYS_ROOT="${KHC_ROOT:-}"
+  PREFIX="${CUSTOM_PREFIX:-${SYS_ROOT}/opt/khc-agent}"
+  CONFIG_DIR="${SYS_ROOT}/etc/khc-agent"
+  DATA_DIR="${SYS_ROOT}/var/lib/khc-agent"
+  SYSTEMD_DIR="${SYS_ROOT}/etc/systemd/system"
+  UNIT_PATH="${SYSTEMD_DIR}/khc-agent.service"
+  CADDY_DIR="${SYS_ROOT}/etc/caddy/khc.d"
 else
   PROFILE="user"
   PREFIX="${CUSTOM_PREFIX:-$HOME/.local/share/khc-agent}"
@@ -88,18 +90,32 @@ safe_rm_rf() {
 
 log "模式: ${PROFILE}，卸载目录: $PREFIX"
 
-# 1. 停止并移除 systemd unit
+# 1. 停止并移除 systemd unit（含防火墙规则与恢复 unit，避免卸载后白名单残留锁死）
 if [ "$PROFILE" = "system" ]; then
   systemctl stop khc-agent.service 2>/dev/null || true
   systemctl disable khc-agent.service 2>/dev/null || true
   if [ -f "$UNIT_PATH" ]; then rm -f -- "$UNIT_PATH"; log "已删除 unit: $UNIT_PATH"; fi
+  # 放开 KHC 托管防火墙：先停用并删除 khc-fw.service 及任何回滚定时器，再删除 nft 表
+  systemctl disable --now khc-fw.service 2>/dev/null || true
+  if [ -f "$SYSTEMD_DIR/khc-fw.service" ]; then
+    rm -f -- "$SYSTEMD_DIR/khc-fw.service"
+    log "已删除防火墙恢复 unit: $SYSTEMD_DIR/khc-fw.service"
+  fi
+  for unit in $(systemctl list-units --all --plain --no-legend --no-pager 'khc-fw-rollback-*' 2>/dev/null | awk '{print $1}'); do
+    systemctl stop "$unit" 2>/dev/null || true
+  done
+  if command -v nft >/dev/null 2>&1; then
+    if nft delete table inet khc_fw 2>/dev/null; then
+      log "已放开并删除 nftables 表: inet khc_fw"
+    fi
+  fi
   # ACME 续期 timer（install.sh --acme / --acme-dns 创建）：连同 service 一起清掉。
   # 证书文件本身保留——它可能还被 Caddy 或其它反代使用，删除属于破坏性动作。
   for unit in khc-acme-renew.timer khc-acme-renew.service; do
     systemctl disable --now "$unit" 2>/dev/null || true
-    if [ -f "/etc/systemd/system/$unit" ]; then
-      rm -f -- "/etc/systemd/system/$unit"
-      log "已删除 unit: /etc/systemd/system/$unit（证书文件保留）"
+    if [ -f "$SYSTEMD_DIR/$unit" ]; then
+      rm -f -- "$SYSTEMD_DIR/$unit"
+      log "已删除 unit: $SYSTEMD_DIR/$unit（证书文件保留）"
     fi
   done
   systemctl daemon-reload 2>/dev/null || true

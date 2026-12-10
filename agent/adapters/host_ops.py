@@ -1696,7 +1696,7 @@ class HostOps(Adapter):
         result = ctx.run(
             [sys.executable, self.script_path(ctx), "__fw_sync_apps"],
             input="{}",
-            timeout=15.0,
+            timeout=60.0,
             check=False,
             env={
                 "KHC_HOST_STATE_DIR": self.self_state_dir(ctx),

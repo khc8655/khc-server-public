@@ -172,7 +172,7 @@ def _remove_argv(manager: str, package: str, *, purge: bool = True) -> list[str]
             else ["apt-get", "remove", "-y", package]
         )
     if manager == "dnf":
-        return ["dnf", "remove", "-y", package]
+        return ["dnf", "remove", "-y", "--noautoremove", package]
     if manager == "yum":
         return ["yum", "remove", "-y", package]
     if manager == "apk":
@@ -203,7 +203,13 @@ def _rollback(ctx, manager: str, package: str) -> None:
         ctx.warn(f"回滚卸载 {package} 异常：{exc}")
 
 
-def ensure_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str]:
+def ensure_packages(
+    ctx,
+    packages: tuple[str, ...] | list[str],
+    *,
+    update_timeout: float = UPDATE_TIMEOUT,
+    install_timeout: float = INSTALL_TIMEOUT,
+) -> dict[str, str]:
     """确保白名单内的系统包已安装；返回 {package: manager}。
 
     调用方必须是 system profile（root）；否则抛 ``CommandFailed``。
@@ -249,7 +255,7 @@ def ensure_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str
     if manager == "apt-get":
         # 源信息过期时 install 会失败；update 失败只告警，install 仍可能用缓存成功。
         # update 与 install 同走沙箱外的一次性 unit，保持 apt 状态视图一致。
-        result = _run_systemd(ctx, ["apt-get", "update", "-q"], timeout=UPDATE_TIMEOUT, env=env)
+        result = _run_systemd(ctx, ["apt-get", "update", "-q"], timeout=update_timeout, env=env)
         if result.rc != 0:
             ctx.warn("apt-get update 失败（继续尝试安装）：" + tail(result.stderr, 800))
 
@@ -259,7 +265,7 @@ def ensure_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str
             ctx.log(f"{package} 已安装，跳过")
             continue
         ctx.log(f"安装系统包 {package}（{manager}）")
-        result = _run_systemd(ctx, _install_argv(manager, package), timeout=INSTALL_TIMEOUT, env=env)
+        result = _run_systemd(ctx, _install_argv(manager, package), timeout=install_timeout, env=env)
         _log_output(ctx, f"安装 {package}", result)
         if result.rc != 0 or not binary_present(ctx, package):
             _rollback(ctx, manager, package)
@@ -328,6 +334,22 @@ def remove_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str
             ctx.log(f"{package} 未安装，跳过卸载")
             results[package] = "absent"
             continue
+        if manager == "apt-get":
+            sim = ctx.run(["apt-get", "-s", "remove", package], check=False, timeout=PROBE_TIMEOUT)
+            if sim.rc == 0:
+                extras: list[str] = []
+                for line in (sim.stdout or "").splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("Remv "):
+                        parts = stripped.split()
+                        if len(parts) >= 2 and parts[1] != package and parts[1] not in extras:
+                            extras.append(parts[1])
+                if extras:
+                    raise CommandFailed(
+                        f"拒绝卸载 {package}：将连带移除其他依赖包（{'、'.join(extras[:8])}），请人工确认后再处理",
+                        code="pkg_reverse_deps",
+                        details={"package": package, "manager": manager, "extraRemovals": extras},
+                    )
         ctx.log(f"卸载系统包 {package}（{manager}）")
         result = _run_systemd(
             ctx,
@@ -350,7 +372,7 @@ def remove_packages(ctx, packages: tuple[str, ...] | list[str]) -> dict[str, str
             )
         results[package] = manager
 
-    ctx.log("系统包已卸载：" + "、".join(k for k, v in results.items() if v != "absent") or "无")
+    ctx.log("系统包已卸载：" + ("、".join(k for k, v in results.items() if v != "absent") or "无"))
     return results
 
 

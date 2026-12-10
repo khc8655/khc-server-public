@@ -997,13 +997,28 @@ class Kernel:
             )
         new_rev = expect_rev if expect_rev is not None else (current_rev if current_rev is not None else 1)
 
-        ports = self._resolve_ports(adapter, config)
-        conflict = self.ports.conflict(adapter.name, ports)
+        raw_ports = self._resolve_ports(adapter, config)
+        required_ports = [item for item in raw_ports if not item.get("optional")]
+        conflict = self.ports.conflict(adapter.name, required_ports)
         if conflict is not None:
             raise PortConflict(
                 f"端口冲突: {conflict['proto']}/{conflict['port']} 已被 {conflict['occupiedBy']} 占用",
                 details=conflict,
             )
+        ports: list[dict[str, Any]] = [
+            {"proto": item["proto"], "port": item["port"]} for item in required_ports
+        ]
+        port_warnings: list[str] = []
+        for item in raw_ports:
+            if not item.get("optional"):
+                continue
+            opt_conflict = self.ports.conflict(adapter.name, [item])
+            if opt_conflict is not None:
+                port_warnings.append(
+                    f"可选端口 {opt_conflict['proto']}/{opt_conflict['port']} 已被 {opt_conflict['occupiedBy']} 占用，已跳过登记"
+                )
+            else:
+                ports.append({"proto": item["proto"], "port": item["port"]})
 
         # 可选前置钩子：文件渲染与 write 前置就绪（仅 apply 调用，plan 不触达）。
         self._before_apply(adapter, ctx, config=config, previous=previous_config)
@@ -1012,7 +1027,7 @@ class Kernel:
         rendered.ports = ports
 
         changes = self._changes(rendered)
-        warnings = self._warnings(adapter, rendered, config)
+        warnings = [*port_warnings, *self._warnings(adapter, rendered, config)]
 
         if not changes:
             # 配置与现网完全一致：仍然是成功的 apply（更新 rev / 复用端口登记）。
@@ -1757,7 +1772,9 @@ class Kernel:
                         f"port_claims() 端口不合法: {value!r}",
                         details={"app": adapter.name},
                     )
-                claim = {"proto": proto, "port": int(value)}
+                claim: dict[str, Any] = {"proto": proto, "port": int(value)}
+                if isinstance(spec, Mapping) and spec.get("optional") is True:
+                    claim["optional"] = True
                 if claim not in claims:
                     claims.append(claim)
         return claims
@@ -1788,6 +1805,10 @@ class Kernel:
                 continue
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
                 continue
+            if spec.get("optional") is True:
+                owner = self.ports.owner(proto, int(value))
+                if owner is not None and owner != adapter.name:
+                    continue
             claim = {"proto": proto, "port": int(value)}
             if claim not in claims:
                 claims.append(claim)

@@ -749,7 +749,7 @@ class RenderTests(RenderTestBase):
             self.adapter.port_claims(merged),
             [
                 {"proto": "tcp", "port": 443, "release": True},
-                {"proto": "udp", "port": 443, "release": True},
+                {"proto": "udp", "port": 443, "release": True, "optional": True},
                 {"proto": "tcp", "port": 8080, "release": True},
             ],
         )
@@ -1509,7 +1509,7 @@ class ProxyKindTests(RenderTestBase):
             self.adapter.port_claims(merged),
             [
                 {"proto": "tcp", "port": 443, "release": True},
-                {"proto": "udp", "port": 443, "release": True},
+                {"proto": "udp", "port": 443, "release": True, "optional": True},
             ],
         )
 
@@ -2417,6 +2417,18 @@ class PortRegistrationTests(ApplyTestBase):
                 {"proto": "udp", "port": 8443, "app": "caddy-site"},
             ],
         )
+
+    def test_optional_udp_claim_warns_instead_of_blocking_apply(self) -> None:
+        # P2-7：udp/443 已被其他应用登记时，caddy-site TLS 的可选 udp/443 让渡并告警，不阻断 plan/apply
+        self.kernel.ports.register("wireguard", [{"proto": "udp", "port": 443}])
+        cfg = config(site(name="a", domain="a.example.com", listenPort=443))
+        planned = self.kernel.handle_action("caddy-site", "plan", {"config": cfg})
+        self.assertTrue(planned["ok"])
+        applied = self.apply(cfg, expect_rev=1)
+        self.assertTrue(applied["ok"])
+        self.assertEqual(self.kernel.ports.owner("tcp", 443), "caddy-site")
+        self.assertEqual(self.kernel.ports.owner("udp", 443), "wireguard")
+        self.assertTrue(any("udp/443" in msg for msg in applied.get("warnings") or []))
 
 
 # ---------------------------------------------------------------------------

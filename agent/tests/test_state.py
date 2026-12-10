@@ -289,7 +289,10 @@ class StateTests(unittest.TestCase):
         self.assertEqual(probe_public_ip(kernel), "198.51.100.42")
 
     def test_dual_stack_ipv6_probing_and_proc_inet6_gate(self) -> None:
-        # 1) _has_global_ipv6：仅 loopback / link-local 时返回 False；存在公网 IPv6 时返回 True
+        # 1) _has_global_ipv6：不存在 if_inet6（ipv6.disable=1）或仅 loopback / link-local 时返回 False；存在公网 IPv6 时返回 True
+        empty_proc = os.path.join(self.paths.root, "proc_no_v6")
+        os.makedirs(os.path.join(empty_proc, "net"), exist_ok=True)
+        self.assertFalse(_has_global_ipv6(empty_proc))
         net_dir = os.path.join(self.paths.root, "proc_v6", "net")
         os.makedirs(net_dir, exist_ok=True)
         inet6 = os.path.join(net_dir, "if_inet6")

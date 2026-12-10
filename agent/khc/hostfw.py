@@ -31,6 +31,7 @@ from .adapters import Ctx
 
 AUTO_COMMENT_PREFIX = "khc-auto:"
 IPTABLES_BIN = "iptables"
+IP6TABLES_BIN = "ip6tables"
 
 _PROTO_RE = re.compile(r"(?:^|\s)-p\s+(\w+)")
 _DPORT_RE = re.compile(r"(?:^|\s)--dports?\s+(\d+)")
@@ -38,8 +39,8 @@ _COMMENT_RE = re.compile(r'-m\s+comment\s+--comment\s+"([^"]*)"')
 _KHC_AUTO_RE = re.compile(r"^\s*-A\s+INPUT\s+.*-j\s+(REJECT|DROP)\b")
 
 
-def _iptables(ctx: Ctx, *args: str):
-    return ctx.run([IPTABLES_BIN, *args], check=False)
+def _iptables(ctx: Ctx, *args: str, binary: str = IPTABLES_BIN):
+    return ctx.run([binary, *args], check=False)
 
 
 def rule_spec(app: str, proto: str, port: int) -> list[str]:
@@ -77,34 +78,41 @@ def _parse_line(line: str) -> Optional[dict[str, Any]]:
     }
 
 
-def list_auto_rules(ctx: Ctx) -> list[dict[str, Any]]:
-    """列出 INPUT 链上所有本系统自动放行规则。iptables 不可用时抛 CommandFailed。"""
+def _parse_input_dump(stdout: str) -> tuple[list[dict[str, Any]], bool]:
+    """一次解析 ``ip[6]tables -S INPUT`` 输出，同时返回 khc-auto 规则和是否需要放行。"""
 
-    result = _iptables(ctx, "-S", "INPUT")
-    if result.rc != 0:
-        raise RuntimeError(f"iptables -S INPUT 失败 (rc={result.rc}): {_tail(result.stderr)}")
     rules: list[dict[str, Any]] = []
-    for line in result.stdout.splitlines():
+    needs_release = False
+    for line in (stdout or "").splitlines():
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[0] == "-P" and tokens[1] == "INPUT" and tokens[2] == "DROP":
+            needs_release = True
+        elif _KHC_AUTO_RE.match(line):
+            needs_release = True
         parsed = _parse_line(line)
         if parsed is not None:
             rules.append(parsed)
+    return rules, needs_release
+
+
+def list_auto_rules(ctx: Ctx, *, binary: str = IPTABLES_BIN) -> list[dict[str, Any]]:
+    """列出 INPUT 链上所有本系统自动放行规则。iptables 不可用时抛 RuntimeError。"""
+
+    result = _iptables(ctx, "-S", "INPUT", binary=binary)
+    if result.rc != 0:
+        raise RuntimeError(f"{binary} -S INPUT 失败 (rc={result.rc}): {_tail(result.stderr)}")
+    rules, _ = _parse_input_dump(result.stdout)
     return rules
 
 
-def _input_needs_release(ctx: Ctx) -> bool:
+def _input_needs_release(ctx: Ctx, *, binary: str = IPTABLES_BIN) -> bool:
     """INPUT 链是否存在 REJECT/DROP 规则或 policy DROP（决定是否有必要插规则）。"""
 
-    result = _iptables(ctx, "-S", "INPUT")
+    result = _iptables(ctx, "-S", "INPUT", binary=binary)
     if result.rc != 0:
-        raise RuntimeError(f"iptables -S INPUT 失败 (rc={result.rc}): {_tail(result.stderr)}")
-    for line in result.stdout.splitlines():
-        tokens = line.split()
-        # iptables -S INPUT 首行："-P INPUT ACCEPT|DROP"
-        if len(tokens) >= 3 and tokens[0] == "-P" and tokens[1] == "INPUT" and tokens[2] == "DROP":
-            return True
-        if _KHC_AUTO_RE.match(line):
-            return True
-    return False
+        raise RuntimeError(f"{binary} -S INPUT 失败 (rc={result.rc}): {_tail(result.stderr)}")
+    _, needs_release = _parse_input_dump(result.stdout)
+    return needs_release
 
 
 def _tail(text: str) -> str:
@@ -112,31 +120,67 @@ def _tail(text: str) -> str:
 
 
 def remove_release(ctx: Ctx, app: str, *, proto: Optional[str] = None, port: Optional[int] = None) -> list[dict[str, Any]]:
-    """删除 ``khc-auto:<app>`` 的自动放行规则（可再按 proto/port 过滤）。
+    """删除 ``khc-auto:<app>`` 的自动放行规则（同步清理 iptables 与 ip6tables，可按 proto/port 过滤）。
 
     幂等：规则已不存在视为成功（action=absent）。
     """
 
     actions: list[dict[str, Any]] = []
-    for rule in list_auto_rules(ctx):
+    for rule in list_auto_rules(ctx, binary=IPTABLES_BIN):
         if rule["app"] != app:
             continue
         if proto is not None and rule["proto"] != proto:
             continue
         if port is not None and rule["port"] != int(port):
             continue
-        result = _iptables(ctx, "-D", "INPUT", *rule_spec(app, rule["proto"], rule["port"]))
-        if result.rc == 0:
-            action = "removed"
-        else:
-            # 已被外部移除：幂等成功。
-            action = "absent"
+        result = _iptables(ctx, "-D", "INPUT", *rule_spec(app, rule["proto"], rule["port"]), binary=IPTABLES_BIN)
+        action = "removed" if result.rc == 0 else "absent"
         actions.append({"proto": rule["proto"], "port": rule["port"], "action": action})
+
+    # ip6tables 尽力清理（无 ip6tables 或无 IPv6 时静默跳过）
+    try:
+        v6_rules = list_auto_rules(ctx, binary=IP6TABLES_BIN)
+    except Exception:  # noqa: BLE001
+        v6_rules = []
+    for rule in v6_rules:
+        if rule["app"] != app:
+            continue
+        if proto is not None and rule["proto"] != proto:
+            continue
+        if port is not None and rule["port"] != int(port):
+            continue
+        _iptables(ctx, "-D", "INPUT", *rule_spec(app, rule["proto"], rule["port"]), binary=IP6TABLES_BIN)
     return actions
 
 
+def _sync_ip6tables_best_effort(
+    ctx: Ctx,
+    app: str,
+    desired: set[tuple[str, int]],
+    report: dict[str, Any],
+) -> None:
+    """尽力同步 ip6tables INPUT 自动放行（与双栈监听一致；ip6tables 不可用时静默跳过，不降级主流程）。"""
+
+    result = _iptables(ctx, "-S", "INPUT", binary=IP6TABLES_BIN)
+    if result.rc != 0:
+        return
+    all_rules, needs = _parse_input_dump(result.stdout)
+    existing = {(rule["proto"], rule["port"]) for rule in all_rules if rule["app"] == app}
+
+    for proto, port in sorted(existing - desired):
+        _iptables(ctx, "-D", "INPUT", *rule_spec(app, proto, port), binary=IP6TABLES_BIN)
+
+    if not needs:
+        return
+    for proto, port in sorted(desired - existing):
+        ins = _iptables(ctx, "-I", "INPUT", "1", *rule_spec(app, proto, port), binary=IP6TABLES_BIN)
+        if ins.rc != 0:
+            ctx.warn(f"ip6tables 放行 {proto}/{port} 失败: {_tail(ins.stderr)}")
+            report["degraded"] = True
+
+
 def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """把 ``khc-auto:<app>`` 规则收敛到目标集合（apply 管道入口）。
+    """把 ``khc-auto:<app>`` 规则收敛到目标集合（apply 管道入口，同步维护 iptables 与 ip6tables）。
 
     claims: ``[{"proto": "udp", "port": 51820}, ...]``（内核 port_claims 的 release 子集）。
     返回报告（含人话消息与 degraded 标记），失败不抛异常、不阻断 apply。
@@ -151,7 +195,11 @@ def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[s
 
     report: dict[str, Any] = {"app": app, "actions": [], "degraded": False, "error": None, "messages": []}
     try:
-        existing_rules = [rule for rule in list_auto_rules(ctx) if rule["app"] == app]
+        dump = _iptables(ctx, "-S", "INPUT", binary=IPTABLES_BIN)
+        if dump.rc != 0:
+            raise RuntimeError(f"iptables -S INPUT 失败 (rc={dump.rc}): {_tail(dump.stderr)}")
+        all_rules, needs = _parse_input_dump(dump.stdout)
+        existing_rules = [rule for rule in all_rules if rule["app"] == app]
     except Exception as exc:  # noqa: BLE001 - 主机防火墙不可操作只降级
         ctx.warn(f"主机 iptables 自动放行检查失败（已跳过，不影响本次配置）: {exc}")
         report.update(
@@ -165,7 +213,7 @@ def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[s
 
     # 1) 收回不再需要的规则（只删带自身注释的精确规则）。
     for proto, port in sorted(existing - desired):
-        result = _iptables(ctx, "-D", "INPUT", *rule_spec(app, proto, port))
+        result = _iptables(ctx, "-D", "INPUT", *rule_spec(app, proto, port), binary=IPTABLES_BIN)
         report["actions"].append(
             {
                 "proto": proto,
@@ -175,16 +223,8 @@ def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[s
         )
         report["messages"].append(f"已收回主机 iptables 自动放行 {proto}/{port}")
 
-    # 2) 补齐缺失的规则（条件触发）。
+    # 2) 补齐缺失的规则（条件触发，复用单次 -S INPUT 快照）。
     for proto, port in sorted(desired - existing):
-        try:
-            needs = _input_needs_release(ctx)
-        except Exception as exc:  # noqa: BLE001
-            ctx.warn(f"主机 iptables INPUT 链检查失败: {exc}")
-            report["degraded"] = True
-            report["error"] = str(exc)
-            report["actions"].append({"proto": proto, "port": port, "action": "failed"})
-            continue
         if not needs:
             report["actions"].append(
                 {"proto": proto, "port": port, "action": "skipped", "reason": "INPUT 默认放行，无需插规则"}
@@ -193,7 +233,7 @@ def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[s
                 f"{proto}/{port} 无需自动放行（主机 INPUT 链默认接受）"
             )
             continue
-        result = _iptables(ctx, "-I", "INPUT", "1", *rule_spec(app, proto, port))
+        result = _iptables(ctx, "-I", "INPUT", "1", *rule_spec(app, proto, port), binary=IPTABLES_BIN)
         if result.rc == 0:
             report["actions"].append({"proto": proto, "port": port, "action": "added"})
             report["messages"].append(
@@ -206,22 +246,33 @@ def sync_releases(ctx: Ctx, app: str, claims: list[Mapping[str, Any]]) -> dict[s
             report["messages"].append(
                 f"自动放行 {proto}/{port} 失败（iptables 返回 rc={result.rc}），如外网不可达请手工检查主机防火墙"
             )
+
+    # 3) 尽力同步 ip6tables，确保双栈监听端口在 IPv6 INPUT 链同样放行/收回。
+    _sync_ip6tables_best_effort(ctx, app, desired, report)
     return report
 
 
 def show_auto_rules(ctx: Ctx) -> list[dict[str, Any]]:
-    """只读列出全部 khc-auto 规则（fw.show autoRules 数据源，含来源标注）。"""
+    """只读列出全部 khc-auto 规则（fw.show autoRules 数据源，合并 iptables 与 ip6tables 去重）。"""
 
-    try:
-        rules = list_auto_rules(ctx)
-    except Exception:  # noqa: BLE001 - 只读上报，iptables 不可用即空列表
-        return []
-    return [
-        {
-            "app": rule["app"],
-            "proto": rule["proto"],
-            "port": rule["port"],
-            "note": f"khc-agent 为 {rule['app']} 自动放行（非用户策略）",
-        }
-        for rule in rules
-    ]
+    rules: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for binary in (IPTABLES_BIN, IP6TABLES_BIN):
+        try:
+            items = list_auto_rules(ctx, binary=binary)
+        except Exception:  # noqa: BLE001 - 只读上报，不可用即跳过
+            continue
+        for rule in items:
+            key = (rule["app"], rule["proto"], int(rule["port"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            rules.append(
+                {
+                    "app": rule["app"],
+                    "proto": rule["proto"],
+                    "port": rule["port"],
+                    "note": f"khc-agent 为 {rule['app']} 自动放行（非用户策略）",
+                }
+            )
+    return rules

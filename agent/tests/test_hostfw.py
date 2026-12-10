@@ -281,5 +281,61 @@ class KernelPipelineTests(unittest.TestCase):
         self.assertEqual(len(self.runner.tagged()), 1)
 
 
+class DualStackIp6tablesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.paths = make_paths()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.paths.root, ignore_errors=True))
+
+    def test_sync_releases_mirrors_ip6tables_and_reuses_single_snapshot(self) -> None:
+        class DualStackRunner(IptablesRunner):
+            def __init__(self) -> None:
+                super().__init__(policy="DROP", reject=False)
+                self.v6_rules: list[list[str]] = []
+
+            def _dump_v6(self) -> str:
+                lines = ["-P INPUT DROP"]
+                for rule in self.v6_rules:
+                    lines.append(f"-A INPUT {self._serialize(rule)}")
+                return "\n".join(lines) + "\n"
+
+            def _default(self, cmd: list, input=None) -> RunResult:
+                if cmd[:2] == ["ip6tables", "-S"]:
+                    return RunResult(cmd=cmd, rc=0, stdout=self._dump_v6())
+                if cmd[:3] == ["ip6tables", "-I", "INPUT"]:
+                    self.v6_rules.append(list(cmd[4:]))
+                    return RunResult(cmd=cmd, rc=0)
+                if cmd[:3] == ["ip6tables", "-D", "INPUT"]:
+                    spec = list(cmd[3:])
+                    for rule in list(self.v6_rules):
+                        if rule == spec:
+                            self.v6_rules.remove(rule)
+                            return RunResult(cmd=cmd, rc=0)
+                    return RunResult(cmd=cmd, rc=1, stderr="Rule does not exist.")
+                return super()._default(cmd, input)
+
+        runner = DualStackRunner()
+        ctx = Ctx(self.paths, command_runner=runner)
+        report = hostfw.sync_releases(
+            ctx,
+            "caddy-site",
+            [{"proto": "tcp", "port": 443}, {"proto": "tcp", "port": 8443}],
+        )
+        self.assertFalse(report["degraded"])
+        self.assertEqual(len(runner.rules), 2)
+        self.assertEqual(len(runner.v6_rules), 2)
+        # 复用单次 -S INPUT 快照，而不是每条端口都调一次 -S INPUT
+        v4_dumps = [c for c in runner.calls if c == ["iptables", "-S", "INPUT"]]
+        v6_dumps = [c for c in runner.calls if c == ["ip6tables", "-S", "INPUT"]]
+        self.assertEqual(len(v4_dumps), 1)
+        self.assertEqual(len(v6_dumps), 1)
+        # show_auto_rules 合并去重
+        shown = hostfw.show_auto_rules(ctx)
+        self.assertEqual(len(shown), 2)
+        # 收回时 v4 / v6 同步移除
+        hostfw.sync_releases(ctx, "caddy-site", [])
+        self.assertEqual(runner.rules, [])
+        self.assertEqual(runner.v6_rules, [])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -2337,7 +2337,7 @@ def _rule_line(rule: Mapping[str, Any]) -> str:
         network = ipaddress.ip_network(source, strict=False)
     except ValueError:
         network = None
-    if network is not None and not network.is_unspecified:
+    if network is not None and network.prefixlen > 0:
         parts.extend(["ip6" if network.version == 6 else "ip", "saddr", str(network)])
     port = _as_text(rule.get("port"))
     proto = _as_text(rule.get("proto")) or "tcp"
@@ -2390,6 +2390,8 @@ def build_ruleset(
     if fw_mode == "allowlist":
         lines.append("        meta l4proto icmp accept")
         lines.append("        meta l4proto ipv6-icmp accept")
+        # 放行链路本地 DHCPv6 回包（如 AWS 等云环境依赖 DHCPv6 续租 IPv6）
+        lines.append("        ip6 saddr fe80::/10 udp dport 546 accept")
         # 白名单模式下放行已配置 WireGuard 内网接口流量（含内网 SSH 与受管内网服务）。
         for iface in wg_access["interfaces"]:
             lines.append(f'        iifname "{iface}" accept')
@@ -2641,7 +2643,7 @@ def _schedule_rollback(token: str) -> bool:
         # 回滚定时器是新进程，不继承本进程环境；非默认 STATE_DIR 必须显式传递，
         # 否则 __fw_rollback 找不到状态文件（no_pending）而回滚失效。
         argv.append(f"--setenv=KHC_HOST_STATE_DIR={STATE_DIR}")
-    argv += [SCRIPT_PATH, "__fw_rollback", token]
+    argv += [sys.executable, SCRIPT_PATH, "__fw_rollback", token]
     rc, _, _ = _run(argv, timeout=10)
     return rc == 0
 
@@ -2889,21 +2891,46 @@ def fw_apply_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
         raise HostError("E_UNSUPPORTED", "无法创建自动回滚定时器（systemd-run 不可用），未修改防火墙")
     ok_apply, apply_error = _apply_ruleset(ruleset)
     if not ok_apply:
-        _cancel_rollback(token)
-        _restore_fw_backup(backup_text)
+        restored = _restore_fw_backup(backup_text)
+        if restored:
+            _cancel_rollback(token)
+        else:
+            _write_fw_state(
+                {
+                    **state,
+                    "pending": {
+                        "token": token,
+                        "expiresAt": time.time() + FW_ROLLBACK_SECONDS,
+                        "backupPath": _fw_backup_path(),
+                        "stateBackupPath": _fw_state_backup_path(),
+                    },
+                }
+            )
         raise HostError("E_INVALID", f"应用防火墙规则失败: {apply_error[:300]}")
 
-    # 回读校验（走查 #5）：nft -f 成功不代表规则真在表里；不一致时立即取消定时器
-    # 并当场恢复备份表（无备份则删除新建表），避免未写 pending 导致 60 秒回滚失效、
-    # 内核永久残留错误 policy。
+    # 回读校验（走查 #5）：nft -f 成功不代表规则真在表里；不一致时先当场恢复备份表，
+    # 仅恢复成功后才取消 60 秒回滚定时器；恢复失败则保留定时器并写回 pending 作为兜底。
     readback_issues = _fw_readback_issues(ruleset)
     if readback_issues:
-        _cancel_rollback(token)
         restored = _restore_fw_backup(backup_text)
+        if restored:
+            _cancel_rollback(token)
+        else:
+            _write_fw_state(
+                {
+                    **state,
+                    "pending": {
+                        "token": token,
+                        "expiresAt": time.time() + FW_ROLLBACK_SECONDS,
+                        "backupPath": _fw_backup_path(),
+                        "stateBackupPath": _fw_state_backup_path(),
+                    },
+                }
+            )
         tail = (
             "已立即回滚至原规则；请在主机执行 nft list ruleset 检查后重试。"
             if restored
-            else "立即回滚原规则失败；请尽快通过主机控制台执行 nft list ruleset 检查并恢复。"
+            else f"立即回滚原规则失败，已保留 {FW_ROLLBACK_SECONDS} 秒自动回滚定时器兜底；请尽快通过主机控制台执行 nft list ruleset 检查。"
         )
         raise HostError(
             "E_FW_VERIFY",
@@ -3015,6 +3042,13 @@ def fw_sync_apps_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, A
         return ok({"synced": False, "reason": "not_active_allowlist"})
     rules = normalize_rules(state.get("rules", []))
     close_public_ssh = bool(state.get("closePublicSsh", False))
+    if close_public_ssh:
+        wg_access = _wg_ssh_access()
+        if not wg_access["interfaces"] and not wg_access["v4Subnets"] and not wg_access["v6Subnets"]:
+            raise HostError(
+                "E_LOCKOUT",
+                "已关闭公网 SSH 但未检测到任何 WireGuard 接口或内网网段，拒绝自动同步防火墙（避免锁死 SSH）",
+            )
     ruleset = build_ruleset(rules, mode="allowlist", close_public_ssh=close_public_ssh)
     if ruleset == state.get("ruleset") and _table_present():
         return ok({"synced": False, "reason": "unchanged"})
@@ -3868,7 +3902,7 @@ def cron_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
             unmanaged.append(name)
             continue
         disabled = name.endswith(".disabled")
-        entry_name = name.removeprefix("khc-").removesuffix(".disabled") if disabled else name.removeprefix("khc-")
+        entry_name = name[4:-9] if disabled else name[4:]
         managed.append(
             {
                 "name": entry_name,

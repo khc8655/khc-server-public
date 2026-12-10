@@ -2443,6 +2443,51 @@ class InstallUninstallTests(WireGuardTestBase):
         self.assertEqual(rm_mock.call_args.args[1], ["wireguard-tools"])
         self.assertEqual(result["removedPackages"], ["wireguard-tools"])
 
+    def test_uninstall_blocks_when_fw_allowlist_closes_public_ssh(self) -> None:
+        # P1-2：白名单 + 关闭公网 SSH 时禁止卸载 WireGuard，防止 SSH 锁死
+        self.apply()
+        fw_dir = os.path.join(self.ctx().data, "host-ops")
+        os.makedirs(fw_dir, exist_ok=True)
+        with open(os.path.join(fw_dir, "fw.state.json"), "w", encoding="utf-8") as fh:
+            json.dump({"mode": "allowlist", "closePublicSsh": True, "rules": []}, fh)
+        with self.assertRaises(ValidationFailed) as raised:
+            self.adapter.uninstall(self.ctx(), purge=True)
+        self.assertEqual(raised.exception.code, "ssh_lockout_risk")
+        self.assertTrue(os.path.exists(self.conf_path()))
+
+    def test_uninstall_only_removes_khc_managed_interfaces(self) -> None:
+        # P1-3：仅清理 KHC 管理的接口与配置，不删除用户自建的 wt0（netbird）与手工 wg1.conf
+        self.apply()
+        manual_conf = os.path.join(self.ctx().etc, "wireguard", "wg1.conf")
+        with open(manual_conf, "w", encoding="utf-8") as fh:
+            fh.write("[Interface]\nAddress = 10.77.0.1/24\n")
+        self.runner.overrides.append(
+            lambda cmd: RunResult(
+                cmd=cmd,
+                rc=0,
+                stdout="wg-quick@wg0.service loaded active exited\nwg-quick@wg1.service loaded active exited\n",
+            )
+            if cmd[:2] == ["systemctl", "list-units"] and "--all" in cmd
+            else None
+        )
+        self.runner.overrides.append(
+            lambda cmd: RunResult(
+                cmd=cmd,
+                rc=0,
+                stdout="3: wg0: <POINTOPOINT,NOARP,UP>\n4: wt0: <POINTOPOINT,NOARP,UP>\n5: wg1: <POINTOPOINT,NOARP,UP>\n",
+            )
+            if cmd == ["ip", "-o", "link", "show", "type", "wireguard"]
+            else None
+        )
+        result = self.adapter.uninstall(self.ctx(), purge=True)
+        self.assertEqual(result["interfaces"], ["wg0"])
+        self.assertEqual(sorted(result.get("skippedUnmanaged") or []), ["wg1", "wt0"])
+        self.assertFalse(os.path.exists(self.conf_path()))
+        self.assertTrue(os.path.exists(manual_conf))
+        self.assertFalse(self.runner.called("ip", "link", "del", "wt0"))
+        self.assertFalse(self.runner.called("ip", "link", "del", "wg1"))
+        self.assertFalse(self.runner.called("systemctl", "stop", "wg-quick@wg1.service"))
+
 
 class PeerInstallScriptTests(WireGuardTestBase):
     """peer 一键安装脚本（装 wireguard-tools → 写 conf → 启用 → 回连验证）。"""

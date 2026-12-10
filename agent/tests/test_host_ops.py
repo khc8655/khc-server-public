@@ -1210,7 +1210,20 @@ class ScriptFirewallTests(ScriptTestBase):
 
     def test_apply_failure_restores_backup(self) -> None:
         self.table_present = True
-        self.nft_apply_rc = 1
+        apply_calls = 0
+        orig_nft = self._nft
+
+        def fail_apply_only(argv, input_text):
+            nonlocal apply_calls
+            if argv[1] == "-f":
+                apply_calls += 1
+                self.nft_inputs.append(input_text or "")
+                if apply_calls == 1:
+                    return 1, "", "apply failed"
+                return 0, "", ""
+            return orig_nft(argv, input_text)
+
+        self.runner.on("nft", fail_apply_only)
         result = self._apply([])
         self.assertEqual(result["error"]["code"], "E_INVALID")
         self.assertEqual(len([call for call in self.runner.commands("systemctl") if call[1] == "stop"]), 1)
@@ -1675,6 +1688,7 @@ class ScriptFirewallTests(ScriptTestBase):
             '\t\tiifname "lo" accept\n'
             "\t\tmeta l4proto icmp accept\n"
             "\t\tmeta l4proto ipv6-icmp accept\n"
+            "\t\tip6 saddr fe80::/10 udp dport 546 accept\n"
             '\t\tiifname "wg0" accept\n'
             "\t\tip saddr 10.8.0.1 accept\n"
             "\t\ttcp dport { 22, 2222 } accept\n"
@@ -1696,6 +1710,7 @@ class ScriptFirewallTests(ScriptTestBase):
             '\t\tiifname "lo" accept\n'
             "\t\tmeta l4proto 1 accept\n"
             "\t\tmeta l4proto 58 accept\n"
+            "\t\tip6 saddr fe80::/10 udp dport 546 accept\n"
             '\t\tiifname "wg0" accept\n'
             "\t\tip saddr 10.8.0.1 accept\n"
             "\t\ttcp dport { 22, 2222 } accept\n"
@@ -1718,6 +1733,129 @@ class ScriptFirewallTests(ScriptTestBase):
         shown = self.run_verb("fw.show")["data"]
         self.assertFalse(shown["tablePresent"])
         self.assertIsNone(shown["liveRuleset"])
+
+    def test_rule_line_omits_saddr_for_zero_prefix_v4_and_v6(self) -> None:
+        # P1-1：0.0.0.0/0 与 ::/0 前缀长度为 0，省略 ip/ip6 saddr 使其同时覆盖 IPv4/IPv6
+        self.assertEqual(
+            HOST_SCRIPT._rule_line({"action": "deny", "proto": "tcp", "port": "8080", "source": "0.0.0.0/0"}),
+            "tcp dport 8080 drop",
+        )
+        self.assertEqual(
+            HOST_SCRIPT._rule_line({"action": "allow", "proto": "tcp", "port": "8443", "source": "::/0"}),
+            "tcp dport 8443 accept",
+        )
+        self.assertEqual(
+            HOST_SCRIPT._rule_line({"action": "allow", "proto": "tcp", "port": "8443", "source": "2001:db8::/32"}),
+            "ip6 saddr 2001:db8::/32 tcp dport 8443 accept",
+        )
+        # P2-11：allowlist 基线包含 DHCPv6 链路本地回包放行
+        ruleset = HOST_SCRIPT.build_ruleset([], mode="allowlist")
+        self.assertIn("ip6 saddr fe80::/10 udp dport 546 accept", ruleset)
+
+    def test_schedule_rollback_uses_sys_executable(self) -> None:
+        # P1-4：回滚定时器必须显式使用 sys.executable，不依赖 PATH 中的 python3 shebang
+        applied = self._apply([])
+        self.assertTrue(applied["ok"], applied)
+        sd_runs = self.runner.commands("systemd-run")
+        self.assertEqual(len(sd_runs), 1)
+        self.assertIn(sys.executable, sd_runs[0])
+        exe_idx = sd_runs[0].index(sys.executable)
+        self.assertEqual(sd_runs[0][exe_idx + 1], HOST_SCRIPT.SCRIPT_PATH)
+        self.assertEqual(sd_runs[0][exe_idx + 2], "__fw_rollback")
+
+    def test_readback_restore_failure_keeps_rollback_timer_and_pending_state(self) -> None:
+        # P2-1：E_FW_VERIFY 且立即恢复备份失败时，绝不取消 60s 回滚定时器，并写回 pending 兜底
+        self.apply_goes_live = False
+        nft_apply_calls = 0
+        orig_run = HOST_SCRIPT._run
+
+        def flaky_restore(argv, input_text=None, timeout=8.0):
+            nonlocal nft_apply_calls
+            if argv[:2] == [HOST_SCRIPT.NFT_BIN, "-f"]:
+                nft_apply_calls += 1
+                if nft_apply_calls == 2:
+                    return 1, "", "nft busy"
+            return orig_run(argv, input_text=input_text, timeout=timeout)
+
+        with mock.patch.object(HOST_SCRIPT, "_run", side_effect=flaky_restore):
+            result = self._apply([{"action": "allow", "proto": "tcp", "port": "8080", "source": "10.0.0.0/8", "note": ""}])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "E_FW_VERIFY")
+        self.assertIn("自动回滚定时器兜底", result["error"]["message"])
+        # 定时器未被取消
+        self.assertEqual([call for call in self.runner.commands("systemctl") if call[1] == "stop"], [])
+        # pending 已写入 fw.state.json，供 60s __fw_rollback 命中
+        state = json.loads(read_text(os.path.join(self.state_dir, "fw.state.json")) or "{}")
+        self.assertIsInstance(state.get("pending"), dict)
+        self.assertTrue(state["pending"]["token"])
+
+    def test_fw_sync_apps_rejects_lockout_when_wg_missing_and_public_ssh_closed(self) -> None:
+        # P1-2：allowlist + closePublicSsh=True 时若 WG 消失，__fw_sync_apps 必须拒绝下发避免锁死 SSH
+        applied = self.run_verb(
+            "fw.apply",
+            {"mode": "allowlist", "closePublicSsh": True, "rules": [], "baseRev": "none"},
+        )
+        self.assertTrue(applied["ok"], applied)
+        self.assertTrue(self.run_verb("fw.confirm", {"token": applied["data"]["token"]})["ok"])
+        # 移除所有 WG 配置文件，模拟 WG 卸载或配置丢失
+        os.remove(os.path.join(self.etc_root, "wireguard", "wg0.conf"))
+        before_count = len(self.nft_inputs)
+        res = self.run_verb("__fw_sync_apps")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["code"], "E_LOCKOUT")
+        self.assertEqual(len(self.nft_inputs), before_count)
+
+    def test_uninstall_script_clears_fw_unit_and_nft_table_before_state_removal(self) -> None:
+        # #225 已拍板：卸载 Agent 时必须停用/删除 khc-fw.service 并删除 inet khc_fw 表，再删状态目录
+        import shutil
+        import subprocess
+
+        root = tempfile.mkdtemp(prefix="khc-uninstall-fw-")
+        self.addCleanup(shutil.rmtree, root, True)
+        fake_bin = os.path.join(root, "fake-bin")
+        os.makedirs(fake_bin, exist_ok=True)
+        log_file = os.path.join(root, "calls.log")
+
+        for tool, body in {
+            "id": "#!/bin/sh\necho 0\n",
+            "systemctl": f'#!/bin/sh\necho "systemctl $*" >> "{log_file}"\nexit 0\n',
+            "nft": f'#!/bin/sh\necho "nft $*" >> "{log_file}"\nexit 0\n',
+        }.items():
+            p = os.path.join(fake_bin, tool)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            os.chmod(p, 0o755)
+
+        systemd_dir = os.path.join(root, "etc", "systemd", "system")
+        data_dir = os.path.join(root, "var", "lib", "khc-agent", "host-ops")
+        os.makedirs(systemd_dir, exist_ok=True)
+        os.makedirs(data_dir, exist_ok=True)
+        fw_unit = os.path.join(systemd_dir, "khc-fw.service")
+        fw_state = os.path.join(data_dir, "fw.state.json")
+        with open(fw_unit, "w", encoding="utf-8") as fh:
+            fh.write("[Unit]\nDescription=khc-fw\n")
+        with open(fw_state, "w", encoding="utf-8") as fh:
+            fh.write('{"mode":"allowlist"}\n')
+
+        script_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "uninstall.sh")
+        )
+        env = dict(os.environ)
+        env["KHC_ROOT"] = root
+        env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+        proc = subprocess.run(
+            ["bash", script_path, "--system"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertFalse(os.path.exists(fw_unit))
+        self.assertFalse(os.path.exists(fw_state))
+        calls = (read_text(log_file) or "").splitlines()
+        self.assertIn("systemctl disable --now khc-fw.service", calls)
+        self.assertIn("nft delete table inet khc_fw", calls)
 
 
 # ===========================================================================

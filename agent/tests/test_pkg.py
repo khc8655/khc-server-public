@@ -380,6 +380,40 @@ class PkgTests(unittest.TestCase):
                 remove_packages(ctx, ["socat"])
         self.assertEqual(raised.exception.code, "pkg_remove_failed")
 
+    def test_remove_packages_apt_blocks_reverse_deps(self):
+        # P2-16：apt-get -s remove 发现会连带删除其他包时必须拒绝，不执行真实 remove
+        class ReverseDepRunner(PkgRunner):
+            def __call__(self, cmd, *, input=None, timeout=None, env=None, cwd=None):
+                argv = [str(part) for part in cmd]
+                if argv == ["apt-get", "-s", "remove", "socat"]:
+                    self.calls.append(argv)
+                    self.timeouts.append(timeout)
+                    self.envs.append(env)
+                    return RunResult(
+                        cmd=argv,
+                        rc=0,
+                        stdout="Remv socat [1.7.4]\nRemv acme-standalone [1.0]\n",
+                    )
+                return super().__call__(cmd, input=input, timeout=timeout, env=env, cwd=cwd)
+
+        runner = ReverseDepRunner(present={"socat"})
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            with self.assertRaises(CommandFailed) as raised:
+                remove_packages(ctx, ["socat"])
+        self.assertEqual(raised.exception.code, "pkg_reverse_deps")
+        self.assertEqual(raised.exception.details["extraRemovals"], ["acme-standalone"])
+        self.assertEqual(runner.systemd_calls(), [])
+
+    def test_remove_packages_dnf_uses_noautoremove(self):
+        runner = PkgRunner(manager="dnf", present={"socat"})
+        with mock.patch("khc.pkg.shutil.which", return_value=None):
+            ctx = ctx_with(runner)
+            result = remove_packages(ctx, ["socat"])
+        self.assertEqual(result, {"socat": "dnf"})
+        removes = [unwrap(call) for call in runner.systemd_calls() if unwrap(call)[:2] == ["dnf", "remove"]]
+        self.assertEqual(removes, [["dnf", "remove", "-y", "--noautoremove", "socat"]])
+
 
 if __name__ == "__main__":
     unittest.main()

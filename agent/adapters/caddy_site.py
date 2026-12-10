@@ -1556,7 +1556,7 @@ class CaddySite(Adapter):
                 else _text(site.get("tlsMode"))
             ) or "auto"
             if tls_mode != "off":
-                udp_claim = {"proto": "udp", "port": int(port), "release": True}
+                udp_claim = {"proto": "udp", "port": int(port), "release": True, "optional": True}
                 if udp_claim not in claims:
                     claims.append(udp_claim)
         claims.sort(key=lambda item: (item["port"], 0 if item["proto"] == "tcp" else 1))
@@ -1579,6 +1579,8 @@ class CaddySite(Adapter):
         if not isinstance(entries, dict):
             return
         for claim in claims:
+            if claim.get("optional"):
+                continue
             key = f"{claim['proto']}:{claim['port']}"
             entry = entries.get(key)
             if not isinstance(entry, dict):

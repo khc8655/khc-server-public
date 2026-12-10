@@ -91,7 +91,9 @@ def _has_global_ipv6(proc_root: str = "/proc") -> bool:
 
     inet6_path = os.path.join(proc_root, "net", "if_inet6")
     if not os.path.isfile(inet6_path):
-        return True
+        # Linux 内核 ipv6.disable=1 时 /proc 存在但无 if_inet6 -> 明确无 IPv6；
+        # 非 Linux 平台（如 macOS 开发测试）无 /proc 目录 -> 回退 True 不阻断外部探测。
+        return not os.path.isdir(proc_root)
     try:
         with open(inet6_path, "r", encoding="ascii", errors="replace") as handle:
             for line in handle:
