@@ -59,6 +59,13 @@ textarea {
   color: inherit;
 }
 
+code,
+pre,
+kbd,
+samp {
+  font-family: inherit;
+}
+
 .mono {
   font-family: var(--mono);
   font-size: var(--fs-mono);

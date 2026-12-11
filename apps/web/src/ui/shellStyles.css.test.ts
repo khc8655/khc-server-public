@@ -86,4 +86,16 @@ describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
       expect(darkBlock?.[1]).toContain('--bg: #0A0A0B');
     }
   });
+
+  it('全站禁用等宽字体，--mono 复用系统默认字体 --font 且重置 code/pre/kbd/samp', async () => {
+    const fsModule = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: URL, encoding: 'utf8') => string;
+    };
+    const tokensCss = fs.readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
+    const globalCss = fs.readFileSync(new URL('../styles/global.css', import.meta.url), 'utf8');
+    expect(tokensCss).toContain('--mono: var(--font);');
+    expect(tokensCss).not.toMatch(/monospace|JetBrains Mono|SFMono/i);
+    expect(globalCss).toMatch(/code,\s*pre,\s*kbd,\s*samp\s*\{\s*font-family:\s*inherit;/);
+  });
 });

@@ -1,6 +1,6 @@
 # 面板 UI 规范（ui-guidelines）
 
-> 状态：现行 ｜ 最后核验：2026-12-08 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
+> 状态：现行 ｜ 最后核验：2026-12-11 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
 > 范围：`apps/web/src` 全部页面与后续 UI 改动
 > 总原则：**一页一套范式**。看状态用状态带/指标，看明细用一张对象表，所有详情与操作都进全页唯一的右侧抽屉。
 > 轻量约束：只复用 `apps/web/src/ui/` 现有组件（Card / Table / Drawer / Dialog / ConfirmDialog / Banner / Badge / Button / HelpTip / Segmented / KeyValue / Stat / Field / CodeBlock / InlineError / EmptyState / Skeleton / Toast / Menu），**不引入任何重型组件库**（不加 antd/MUI/echarts/xterm 等），不做多层弹窗与重动效。
@@ -208,7 +208,7 @@
   - 旧规范副本（含 v2.2 的 tokens.css）已归档，仅作历史参考，**不得作为取值来源**；
   - 若令牌语义变化影响交互范式（如颜色语义表 §8.1），同 PR 更新本文件对应小节。
 - 页面标题 `--fs-xl`(20) / 卡片标题 `--fs-md`(14) / 正文 `--fs-sm`(13) 或 `--fs-md`(14) / 辅助 `--fs-xs`(12)；间距、宽度与内距见 §8.9，字号层级见 §8.10。所有取值引用令牌，不在页面或业务组件写死 px。
-- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（等宽数字/代码/密钥）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、同心圆角阶梯 `--r-lg`(10px)/`--r-md`(6px)/`--r-sm`(4px)/`--r-xs`(3px)、`--h-control-sm`（28px 小控件高）、`--text-on-accent`/`--text-on-status`（反色文字）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
+- 新增令牌（第二批 + 第三批，取值唯一定义在 `tokens.css`）：`--fs-2xs`（角标/告警等微字号）、`--fs-mono`（代码/命令/密钥紧凑字号，字体沿用 `--font`）、`--s05`/`--s15`/`--s25`（2/6/10px 半档间距）、同心圆角阶梯 `--r-lg`(10px)/`--r-md`(6px)/`--r-sm`(4px)/`--r-xs`(3px)、`--h-control-sm`（28px 小控件高）、`--text-on-accent`/`--text-on-status`（反色文字）；`--h-nav`（34px 导航行高）、`--size-dot-sm`/`--size-dot`（6/8px 圆点）、`--size-spinner`（14px 加载指示）、`--size-icon-sm`/`--size-icon-md`/`--size-icon-lg`/`--size-icon-xl`（16/22/32/40px 图标容器）、`--max-popover`（320px 浮层最大高）、`--sidebar-rail`（56px 平板侧栏宽）。组件不得再写这些字面量。
 - **保留的组件内部尺寸（有意保留，不是待办）**：`apps/web/src/ui/ui.css` 仍有 59 条尺寸类字面量（列宽、容器宽、min/max 约束、单组件几何、`.ui-kbd` 18px 固定行高）。它们无跨组件复用语义，或收敛必须改变布局；逐条原因见 `docs/verification/2026-11-05/ui-css-token-audit.md` §9.3。新增代码不得再写死。
 
 ### 8.9 布局与栅格
@@ -256,7 +256,7 @@
 
 - 默认行高 `--lh` 1.5；标题 1.4；指标 1.33。不得用 1.2 以下行高压缩中文。
 - 字重只用 400 / 500 / 600；不得用 700 或 `bold`。
-- 数字（指标、百分比、计数）用 `font-variant-numeric: tabular-nums`；IP、端口、版本、密钥指纹、命令用 `--mono`。
+- 全站统一使用系统默认字体（`--font`），**不使用任何等宽字体**（`--mono` 指向 `var(--font)`，`code/pre/kbd/samp` 继承正文字体）；数字列用 `font-variant-numeric: tabular-nums` 保持对齐。
 - 中文正文不做 `text-transform: uppercase`，字距只在指标大数字用 `-0.01em~-0.02em`。
 - 移动端输入框字号 16px（防 iOS 自动缩放），桌面 14px；这是同一 `--fs-lg`/`--fs-md` 的断点取值，不新增字号。
 
@@ -273,7 +273,7 @@
 | **HelpTip 悬停说明** | 卡片标题、选项与字段旁的静默解释 | 使用 `Card.help` 或 `<HelpTip>`（`16px` `info` 图标），支持悬停/聚焦展示与点击固定（Esc/外部点击关闭），兼容移动端触控 | 把多行静态解释直接平铺在卡片正文或灰色 Banner 中挤占首屏 |
 | **EmptyState / Skeleton** | 空态与加载态 | EmptyState = 图标 + 标题 + 描述 + 唯一引导按钮；Skeleton 用于 Stat 与表格首屏（3–5 行） | 空态放多个主按钮；加载时显示空态；骨架尺寸与真实内容差异过大 |
 | **Segmented / Tabs** | 同层对象分组 | Segmented 用于页内互斥分段（≤5 项）；Tabs 用于单对象详情（≤4 项）；当前项唯一高亮 | 用 Segmented 做导航层级；Tabs 超过 4 个；两种切换器混用 |
-| **KeyValue / CodeBlock** | 只读详情与命令 | Key 用 `--text-3`，Value 用 `--text`；命令/密钥用 `--mono` + 复制按钮 | 长文本撑破抽屉；密钥明文常驻 |
+| **KeyValue / CodeBlock** | 只读详情与命令 | Key 用 `--text-3`，Value 用 `--text`；命令/密钥配复制按钮，字体统一使用 `--font` | 长文本撑破抽屉；密钥明文常驻 |
 | **Field / SecretField** | 表单字段 | Label 12px；输入框/选择器桌面 32px（`--h-control`）、≤639 40px（`--h-control-lg`），L3 确认框与机密/只读字段同高；错误红字在字段下方；不因校验失败清空输入 | 用 placeholder 代替 label；错误集中弹窗 |
 | **Badge / StatusDot** | 状态与分类 | 每行最多 2 个徽标；状态列用 Badge；导航/列表用 6–7px 圆点 | 状态列之外叠徽标；用颜色当唯一信息载体 |
 

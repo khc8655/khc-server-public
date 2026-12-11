@@ -2,6 +2,10 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.3] - 2026-12-11
+### Changed
+- 全站界面取消等宽字体，代码块、命令、日志、IP/端口与所有正文统一使用系统默认字体（保留数字 `tabular-nums` 对齐）。
+
 ## [0.64.2] - 2026-12-10
 ### Changed
 - 优化 `agent/khc/` 核心路径（#229，Agent `0.23.0` / `khc-host` `1.12.5`）：适配器 `status()` 加 2.5s 短缓存，`/state` 接入统一 `SystemdView`（稳态 ≤ 2 子进程，2s 内 `/snapshot` 0 子进程）。
