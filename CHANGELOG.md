@@ -2,6 +2,10 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.5] - 2026-12-11
+### Fixed
+- 清理移除字体栈后残留的无对应样式类名 `ui-conn-row-channel`。
+
 ## [0.64.4] - 2026-12-11
 ### Changed
 - 移除全站所有自定义字体栈配置（`--font` / `--mono`），界面完全使用浏览器默认字体。

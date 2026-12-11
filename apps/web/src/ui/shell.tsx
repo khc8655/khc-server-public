@@ -550,7 +550,7 @@ export function HubBar({ activeHub, items, subItems = [], right, connection }: H
                   {connection.rows.map((row) => (
                     <div className="ui-conn-row" key={row.name}>
                       <span className="ui-conn-row-name">{row.name}</span>
-                      <span className="ui-conn-row-channel ui-muted">{row.channel}</span>
+                      <span className="ui-muted">{row.channel}</span>
                     </div>
                   ))}
                 </div>
