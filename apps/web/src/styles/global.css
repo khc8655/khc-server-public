@@ -24,7 +24,6 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: var(--font);
   font-size: var(--fs-md);
   line-height: var(--lh);
   -webkit-font-smoothing: antialiased;
@@ -67,7 +66,6 @@ samp {
 }
 
 .mono {
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 

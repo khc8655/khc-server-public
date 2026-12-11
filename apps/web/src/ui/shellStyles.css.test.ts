@@ -87,15 +87,18 @@ describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
     }
   });
 
-  it('全站禁用等宽字体，--mono 复用系统默认字体 --font 且重置 code/pre/kbd/samp', async () => {
+  it('不配置任何自定义字体族（含等宽字体），全部使用浏览器默认字体并继承 code/pre/kbd/samp', async () => {
     const fsModule = 'node:fs';
     const fs = (await import(/* @vite-ignore */ fsModule)) as {
       readFileSync: (path: URL, encoding: 'utf8') => string;
     };
     const tokensCss = fs.readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
     const globalCss = fs.readFileSync(new URL('../styles/global.css', import.meta.url), 'utf8');
-    expect(tokensCss).toContain('--mono: var(--font);');
-    expect(tokensCss).not.toMatch(/monospace|JetBrains Mono|SFMono/i);
+    expect(tokensCss).not.toMatch(/--font:|--mono:|monospace|JetBrains Mono|SFMono|Segoe UI|PingFang|Noto Sans|Microsoft YaHei/i);
+    for (const source of [tokensCss, globalCss, css]) {
+      const families = [...source.matchAll(/font-family\s*:\s*([^;]+);/gi)].map((m) => m[1]?.trim());
+      expect(families.every((value) => value === 'inherit')).toBe(true);
+    }
     expect(globalCss).toMatch(/code,\s*pre,\s*kbd,\s*samp\s*\{\s*font-family:\s*inherit;/);
   });
 });

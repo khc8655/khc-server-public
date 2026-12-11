@@ -34,7 +34,6 @@
 }
 
 .ui-text-mono {
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 
@@ -551,7 +550,6 @@
 .ui-stat-value.ui-stat-value-sm {
   margin-top: var(--s15);
   font-size: var(--fs-xs);
-  font-family: var(--mono);
   font-weight: var(--fw-medium);
   letter-spacing: 0;
   line-height: var(--lh);
@@ -1176,7 +1174,6 @@
 }
 
 .ui-input-wrap.is-mono .ui-input {
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 
@@ -1244,7 +1241,6 @@
   border: 0;
   background: transparent;
   color: var(--text-3);
-  font-family: var(--mono);
   font-size: var(--fs-mono);
   cursor: pointer;
   outline: none;
@@ -1290,7 +1286,6 @@
 }
 
 .ui-textarea.is-mono {
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 
@@ -1541,7 +1536,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 
@@ -1617,7 +1611,6 @@
   border-radius: var(--r-md);
   background: var(--surface-2);
   color: var(--text);
-  font-family: var(--mono);
   font-size: var(--fs-mono);
   line-height: 1.7;
   white-space: pre-wrap;
@@ -1660,7 +1653,6 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface-2);
-  font-family: var(--mono);
   font-size: var(--fs-xs);
   line-height: 1.7;
   color: var(--text-2);
@@ -1708,7 +1700,6 @@
   color: var(--text);
   font-size: var(--fs-xs);
   cursor: pointer;
-  font-family: var(--font);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -2476,7 +2467,6 @@
   margin: var(--s1) 0 0;
   max-height: 160px;
   overflow: auto;
-  font-family: var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2599,7 +2589,6 @@
   margin: var(--s1) 0 0;
   max-height: 120px;
   overflow: auto;
-  font-family: var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2777,7 +2766,6 @@
   border-radius: var(--r-xs);
   background: var(--surface);
   color: var(--text-3);
-  font-family: var(--mono);
   font-size: var(--fs-2xs);
   line-height: 18px;
 }
@@ -4279,7 +4267,6 @@
 .ui-access-host {
   min-width: 0;
   color: var(--fg-muted);
-  font-family: var(--mono);
   font-size: var(--fs-xs);
 }
 
@@ -4310,7 +4297,6 @@
 
 .ui-access-trailing {
   color: var(--text-3);
-  font-family: var(--mono);
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
@@ -4527,7 +4513,6 @@
 }
 
 .ui-app-facts .mono {
-  font-family: var(--mono);
   font-size: var(--fs-xs);
 }
 
@@ -4621,7 +4606,6 @@
   border-radius: var(--r-xs);
   background: var(--surface-2);
   border: 1px solid var(--border);
-  font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--text-2);
 }
@@ -4661,7 +4645,6 @@
 }
 
 .ui-hub-load-val {
-  font-family: var(--mono);
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--fg);
@@ -5234,9 +5217,6 @@
   color: var(--fg);
 }
 
-.ui-conn-row-channel {
-  font-family: var(--mono);
-}
 
 .ui-hubbar-tab {
   display: inline-flex;
@@ -5628,7 +5608,6 @@ button.ui-statusbar-tile:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mono);
   font-size: var(--fs-sm);
   color: var(--text);
 }
@@ -5641,7 +5620,6 @@ button.ui-statusbar-tile:focus-visible {
 .ui-record-content {
   margin-top: var(--s05);
   overflow-wrap: anywhere;
-  font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--text-3);
 }
@@ -5760,7 +5738,6 @@ button.ui-statusbar-tile:focus-visible {
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
-  font-family: var(--font);
   font-size: var(--fs-md);
   text-align: left;
   cursor: pointer;
@@ -5787,7 +5764,6 @@ button.ui-statusbar-tile:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mono);
   font-size: var(--fs-mono);
 }
 
