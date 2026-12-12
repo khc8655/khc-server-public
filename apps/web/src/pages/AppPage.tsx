@@ -118,7 +118,7 @@ export default function AppPage() {
   };
 
   const invalidate = () => {
-    void refreshHubRuntime(queryClient, hubId);
+    void refreshHubRuntime(queryClient, hubId, { force: true, apps: [app] });
   };
 
   const withBusy = async (key: string, work: () => Promise<void>) => {

@@ -7,18 +7,13 @@ import {
 } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Node, NodeProbeItem } from '@khc/contracts';
-import { appManifestsQueryOptions } from './appManifests';
-import { certificatesQueryOptions } from './certs';
 import {
   HUB_PROBE_CACHE_KEY,
   appConfigQueryOptions,
   hubOverviewQueryOptions,
 } from './queries';
-import { sshKeysQueryOptions } from './sshKeys';
-import { tunnelsQueryOptions } from './tunnels';
 
 export const INTENT_PRELOAD_DELAY_MS = 65;
-const PROBE_FRESH_SKIP_OVERVIEW_MS = 30_000;
 
 export interface IntentPreloadOptions {
   preloadRoute?: (opts: { href: string }) => Promise<unknown>;
@@ -39,12 +34,8 @@ function shouldPrefetchLiveHub(
   }>(HUB_PROBE_CACHE_KEY);
   const probed = probeCache?.itemsById?.[hubId];
   if (probed) {
-    if (!probed.reachable) return false;
-    // 首页探活 30s 内新鲜时悬停只预载路由代码，不再重复发 /overview 打一次 Agent /state（#227）
-    if (typeof probeCache?.at === 'number' && Date.now() - probeCache.at < PROBE_FRESH_SKIP_OVERVIEW_MS) {
-      return false;
-    }
-    return true;
+    // #232 R1：首页卡片可达时恢复悬停预取 /overview（30s staleTime 自然去重，点击进工作区可立即可用并复用为首帧快照）
+    return Boolean(probed.reachable);
   }
 
   const hubs = queryClient.getQueryData<Node[]>(['hubs']);
@@ -134,13 +125,21 @@ export function preloadHrefIntent(
   if (parsed.pathname === '/settings') {
     const tab = parsed.searchParams.get('tab');
     if (tab === 'certs' || tab === 'system') {
-      void queryClient.prefetchQuery(certificatesQueryOptions()).catch(() => undefined);
+      void import('./certs')
+        .then(({ certificatesQueryOptions }) => queryClient.prefetchQuery(certificatesQueryOptions()))
+        .catch(() => undefined);
     } else if (tab === 'keys') {
-      void queryClient.prefetchQuery(sshKeysQueryOptions()).catch(() => undefined);
+      void import('./sshKeys')
+        .then(({ sshKeysQueryOptions }) => queryClient.prefetchQuery(sshKeysQueryOptions()))
+        .catch(() => undefined);
     } else if (tab === 'tunnels') {
-      void queryClient.prefetchQuery(tunnelsQueryOptions()).catch(() => undefined);
+      void import('./tunnels')
+        .then(({ tunnelsQueryOptions }) => queryClient.prefetchQuery(tunnelsQueryOptions()))
+        .catch(() => undefined);
     } else if (tab === 'manifests' || tab === 'catalog') {
-      void queryClient.prefetchQuery(appManifestsQueryOptions()).catch(() => undefined);
+      void import('./appManifests')
+        .then(({ appManifestsQueryOptions }) => queryClient.prefetchQuery(appManifestsQueryOptions()))
+        .catch(() => undefined);
     }
   }
 }

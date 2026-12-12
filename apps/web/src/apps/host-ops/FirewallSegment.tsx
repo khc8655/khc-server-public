@@ -855,7 +855,10 @@ export function FirewallSegment({
       type: 'mono',
       width: '176px',
       header: zh.hostOps.firewallRules.source,
-      value: (rule) => rule.source,
+      value: (rule) =>
+        rule.source === '0.0.0.0/0' || rule.source === '::/0' || rule.source === '*'
+          ? zh.hostOps.firewallRules.anySource
+          : rule.source,
     },
     {
       key: 'note',

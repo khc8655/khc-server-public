@@ -152,14 +152,10 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   }, [hubId]);
 
   const refreshComponentState = async () => {
-    await Promise.all([
-      refreshHubRuntime(queryClient, hubId),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', WIREGUARD_APP] }),
-      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', PORT_FORWARD_APP] }),
-    ]);
+    await refreshHubRuntime(queryClient, hubId, {
+      force: true,
+      apps: [WIREGUARD_APP, PORT_FORWARD_APP],
+    });
   };
 
   const cleanupPanelConfig = async (key: ComponentKey) => {

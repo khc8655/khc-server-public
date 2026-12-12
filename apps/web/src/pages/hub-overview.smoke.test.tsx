@@ -162,7 +162,7 @@ function buildOverviewResponse() {
     state: reachable
       ? {
           host: { hostname: 'hub-x86', os: 'Debian 12', kernel: '6.1.0', uptime: 86400 },
-          agent: { version: '0.6.3', serverTime: NOW },
+          agent: { version: overview.host?.agentVersion ?? '0.6.3', serverTime: NOW },
           ops: {
             cpu: { usagePercent: 12.4, load: [0.52] },
             mem: { total: 8_000_000_000, used: 2_000_000_000, percent: 25 },

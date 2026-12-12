@@ -36,6 +36,10 @@ interface HubChannelsContextValue {
   runtimePending: boolean;
   runtimeError: Error | null;
   refreshRuntime: (opts?: { force?: boolean }) => Promise<void>;
+  /** 动作返回 taskId 时主动开启 10s 快照任务轮询（#232 B2）。 */
+  notifyTaskStarted: () => void;
+  /** 当前页面是否处于自动轮询模式（区分非指标页「最近 hh:mm」与停表「自动刷新已暂停」，#232 B3）。 */
+  autoPollEnabled: boolean;
   live: SnapshotObservation;
   channels: HubChannels;
 }
@@ -83,21 +87,53 @@ export function HubChannelsProvider({
 
   const pathname =
     pathnameProp ?? (typeof window !== 'undefined' ? window.location.pathname : '');
-  // 10s 快照轮询仅在节点概况页、主机运维页或存在运行中任务时开启（#227）
+  // 10s 快照轮询仅在节点概况页、主机运维页或存在运行中任务时开启（#227/#232 R1/B2）
   const isMetricsRoute = (() => {
     const parts = pathname.split('/').filter(Boolean);
     if (parts[0] !== 'hubs' || !parts[1]) return true;
     return parts.length === 2 || parts[2] === 'ops';
   })();
+  // B2：动作在非指标页返回 taskId 时主动开启轮询，直到快照回报无运行中任务后自动收敛停止
+  const [taskWatchActive, setTaskWatchActive] = useState(false);
+  const [liveHasRunningTasks, setLiveHasRunningTasks] = useState<boolean | null>(null);
+  useEffect(() => {
+    setTaskWatchActive(false);
+    setLiveHasRunningTasks(null);
+  }, [hubId]);
+
   const overviewHasRunningTasks = Boolean(
     overviewQuery.data?.state?.tasks?.items?.some(
       (task) => task.state === 'pending' || task.state === 'running',
     ),
   );
+  // 优先采用更实时快照里的任务状态判断，避免任务在快照里已结束却仍空转到 60 次上限（#232 B2）
+  const hasRunningTasks =
+    taskWatchActive || (liveHasRunningTasks !== null ? liveHasRunningTasks : overviewHasRunningTasks);
+  const autoPollEnabled = isMetricsRoute || hasRunningTasks;
+  // #232 R1：等待 /overview 返回后再启用 /snapshot，任何冷入口都能复用首帧、彻底消除 t=0 重复 /snapshot
   const live = useHubSnapshot(hubId, {
-    pollActive: isMetricsRoute || overviewHasRunningTasks,
+    pollActive: autoPollEnabled && !overviewQuery.isPending,
     seedState: overviewLive ? overviewQuery.data?.state : undefined,
   });
+
+  useEffect(() => {
+    const snapTasks = live.snapshot?.tasks;
+    if (!snapTasks) return;
+    const running = Boolean(
+      snapTasks.items?.some((task) => task.state === 'pending' || task.state === 'running'),
+    );
+    setLiveHasRunningTasks(running);
+    // 收到最新一帧真实轮询快照且不再有运行中任务时，关闭手动任务监视开关
+    if (!running && live.pollCount > 0) {
+      setTaskWatchActive(false);
+    }
+  }, [live.pollCount, live.snapshot?.tasks]);
+
+  const notifyTaskStarted = useCallback(() => {
+    setTaskWatchActive(true);
+    setLiveHasRunningTasks(true);
+    live.restart();
+  }, [live]);
   useMarkHubReachable(hubId, overviewLive ? overviewQuery.data?.reachable : undefined);
 
   const listHubStatus =
@@ -200,6 +236,8 @@ export function HubChannelsProvider({
         runtimePending: overviewQuery.isPending,
         runtimeError: overviewQuery.error,
         refreshRuntime,
+        notifyTaskStarted,
+        autoPollEnabled,
         live,
         channels,
       }}
@@ -233,7 +271,7 @@ export function useConnectionIndicator(): {
  * （含 Peer 在线状态、站点与服务）并重置 10s 自动快照预算。
  */
 export function HubBarRefreshControl() {
-  const { live, overviewQuery, refreshRuntime } = useHubChannelsContext();
+  const { autoPollEnabled, live, overviewQuery, refreshRuntime } = useHubChannelsContext();
   const [pending, setPending] = useState(false);
 
   const snapshotAt = live.receivedAt ?? 0;
@@ -242,7 +280,8 @@ export function HubBarRefreshControl() {
   const timeText = latestMs > 0 ? formatStamp(latestMs) : null;
 
   let statusText: string;
-  if (live.mode === 'none') {
+  if (live.mode === 'none' || !autoPollEnabled) {
+    // #232 B3：非指标页不开启 10s 轮询，顶栏显示「最近 hh:mm」而非误报「自动刷新已暂停」或「10s 快照」
     statusText = timeText ? fmt(zh.snapshot.updatedAt, { time: timeText }) : zh.snapshot.noData;
   } else if (live.status === 'stopped') {
     statusText = timeText ? `${zh.snapshot.stoppedShort} · ${timeText}` : zh.snapshot.stoppedShort;

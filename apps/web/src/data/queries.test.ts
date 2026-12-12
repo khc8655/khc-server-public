@@ -2,9 +2,10 @@ import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fetchHubOverview = vi.fn();
+const fetchHubApps = vi.fn();
 vi.mock('./hubs', () => ({
   fetchHub: vi.fn(),
-  fetchHubApps: vi.fn(),
+  fetchHubApps: (...args: unknown[]) => fetchHubApps(...args),
   fetchHubOverview: (...args: unknown[]) => fetchHubOverview(...args),
   fetchHubState: vi.fn(),
   fetchHubs: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock('./hubs', () => ({
 
 import {
   HUB_PROBE_CACHE_KEY,
+  hubAppsQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
   removeHubFromCache,
@@ -177,5 +179,54 @@ describe('refreshHubRuntime（ui-audit A-01）', () => {
     expect(client.getQueryData(['hubs'])).toEqual([]);
     expect(client.getQueryData(['hubs', 'h1'])).toBeUndefined();
     expect(client.getQueryData<{ itemsById: Record<string, unknown> }>(HUB_PROBE_CACHE_KEY)?.itemsById).toEqual({});
+  });
+
+  it('#232 B1：/apps 列表回填按 rev 单调写入，不覆盖更新的本地配置缓存', async () => {
+    const client = new QueryClient();
+    client.setQueryData(['hubs', 'h1', 'apps', 'caddy-site'], {
+      app: 'caddy-site',
+      schemaVersion: 1,
+      config: { sites: [{ name: 'new' }] },
+      rev: 5,
+      appliedRev: 4,
+      updatedAt: 500,
+    });
+    fetchHubApps.mockResolvedValue({
+      apps: [
+        { app: 'caddy-site', schemaVersion: 1, config: { sites: [{ name: 'stale' }] }, rev: 4, appliedRev: 4, updatedAt: 400 },
+        { app: 'wireguard', schemaVersion: 1, config: { enabled: true }, rev: 2, appliedRev: 2, updatedAt: 200 },
+      ],
+      adapters: [],
+      adaptersError: null,
+    });
+    await client.fetchQuery(hubAppsQueryOptions('h1'));
+    expect(client.getQueryData<{ rev: number }>(['hubs', 'h1', 'apps', 'caddy-site'])?.rev).toBe(5);
+    expect(client.getQueryData<{ rev: number }>(['hubs', 'h1', 'apps', 'wireguard'])?.rev).toBe(2);
+  });
+
+  it('#232 B5：并发 force refreshHubRuntime 合并在途请求，只发 1 次 /overview?force=1', async () => {
+    const client = new QueryClient();
+    seed(client);
+    let resolveOverview!: (value: unknown) => void;
+    fetchHubOverview.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveOverview = resolve;
+        }),
+    );
+    const p1 = refreshHubRuntime(client, 'h1', { force: true, apps: [] });
+    const p2 = refreshHubRuntime(client, 'h1', { force: true, apps: [] });
+    await vi.waitFor(() => expect(fetchHubOverview).toHaveBeenCalledTimes(1));
+    resolveOverview({
+      node: { id: 'h1', fresh: true },
+      reachable: true,
+      route: 'direct',
+      via: null,
+      error: null,
+      tls: null,
+      state: null,
+    });
+    await Promise.all([p1, p2]);
+    expect(fetchHubOverview).toHaveBeenCalledTimes(1);
   });
 });

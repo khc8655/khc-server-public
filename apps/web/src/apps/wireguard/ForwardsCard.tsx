@@ -208,7 +208,7 @@ export function ForwardsCard({
       if (envelope.taskId) {
         setSocatTask({ hubId, response: await fetchTask(hubId, envelope.taskId) });
       } else {
-        await refreshHubRuntime(queryClient, hubId);
+        await refreshHubRuntime(queryClient, hubId, { force: true, apps: [PORT_FORWARD_APP] });
       }
       toast.show({ message: zh.forwards.installSocatSubmitted });
     } catch (error) {
@@ -293,11 +293,7 @@ export function ForwardsCard({
 
     void (async () => {
       setSocatTask(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
-        queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', PORT_FORWARD_APP] }),
-        refreshHubRuntime(queryClient, hubId),
-      ]);
+      await refreshHubRuntime(queryClient, hubId, { force: true, apps: [PORT_FORWARD_APP] });
       toast.show({ message: zh.forwards.installSocatDoneToast });
     })();
   }, [activeSocatTaskId, activeSocatTaskState, hubId, queryClient, socatTask, toast]);
@@ -329,7 +325,7 @@ export function ForwardsCard({
   };
 
   const invalidateState = async () => {
-    await refreshHubRuntime(queryClient, hubId);
+    await refreshHubRuntime(queryClient, hubId, { force: true, apps: [PORT_FORWARD_APP] });
   };
 
   const applyConfig = async (nextConfig?: ForwardConfig) => {
@@ -339,12 +335,7 @@ export function ForwardsCard({
         const saved = await saveForwardConfig(hubId, nextConfig);
         writeBackAppConfig(queryClient, hubId, saved);
       }
-      const plan = await runForwardAction(hubId, 'plan');
-      const planError = forwardEnvelopeError(plan, zh.forwards.applyFailed);
-      if (planError) {
-        failure = planError;
-        throw new Error(planError.message);
-      }
+      // #233 O9：port-forward apply 经 Agent 内核在落盘前执行 render + validate，去掉冗余前置 plan（省 1 次 Worker+Agent 往返）
       const apply = await runForwardAction(hubId, 'apply');
       const applyFailure = forwardEnvelopeError(apply, zh.forwards.applyFailed);
       if (applyFailure) {

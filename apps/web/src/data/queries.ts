@@ -50,9 +50,11 @@ export const hubAppsQueryOptions = (hubId: string) =>
     queryKey: ['hubs', hubId, 'apps'],
     queryFn: async ({ client }) => {
       const list = await fetchHubApps(hubId);
-      // 列表已含全部 app_configs，同步回填单应用缓存消除 /apps -> /apps/<app> 串行瀑布（#227）
+      // 列表已含全部 app_configs，按 rev 单调回填单应用缓存，防止旧响应覆盖刚保存的配置导致偶发 409（#227/#232 B1）
       for (const app of list.apps) {
-        client.setQueryData(['hubs', hubId, 'apps', app.app], app);
+        client.setQueryData<AppConfig | undefined>(['hubs', hubId, 'apps', app.app], (old) =>
+          old && old.rev > app.rev ? old : app,
+        );
       }
       return list;
     },
@@ -103,14 +105,41 @@ export function fillHubOverviewCaches(
   }
 }
 
-/** 强制重拉一次 `/overview` 并回填共享缓存（只读刷新，不失效其它查询）。 */
+/** 每个节点的 force overview 单调代际计数与在途合并，防止并发先发后到覆盖新结果（#232 B5）。 */
+const overviewForceSeq = new Map<string, number>();
+const overviewForceInflight = new Map<string, Promise<NodeOverviewResponse>>();
+
+async function fetchHubOverviewForceCoalesced(
+  queryClient: Pick<QueryClient, 'setQueryData'> & Partial<Pick<QueryClient, 'cancelQueries'>>,
+  hubId: string,
+): Promise<NodeOverviewResponse> {
+  const existing = overviewForceInflight.get(hubId);
+  if (existing) return existing;
+  const seq = (overviewForceSeq.get(hubId) ?? 0) + 1;
+  overviewForceSeq.set(hubId, seq);
+  const run = (async () => {
+    await queryClient.cancelQueries?.({ queryKey: ['hubs', hubId, 'overview'], exact: true });
+    const fresh = await fetchHubOverview(hubId, { force: true });
+    if (overviewForceSeq.get(hubId) === seq) {
+      queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
+      fillHubOverviewCaches(queryClient, hubId, fresh);
+    }
+    return fresh;
+  })().finally(() => {
+    if (overviewForceInflight.get(hubId) === run) {
+      overviewForceInflight.delete(hubId);
+    }
+  });
+  overviewForceInflight.set(hubId, run);
+  return run;
+}
+
+/** 强制重拉一次 `/overview` 并回填共享缓存（只读刷新，合并并发在途请求）。 */
 export async function refetchHubOverview(
-  queryClient: Pick<QueryClient, 'setQueryData'>,
+  queryClient: Pick<QueryClient, 'setQueryData'> & Partial<Pick<QueryClient, 'cancelQueries'>>,
   hubId: string,
 ): Promise<void> {
-  const fresh = await fetchHubOverview(hubId, { force: true });
-  queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
-  fillHubOverviewCaches(queryClient, hubId, fresh);
+  await fetchHubOverviewForceCoalesced(queryClient, hubId);
 }
 
 /** 首页批量探测结果的缓存键（`useHubProbe` 读写；写操作后由 `refreshHubRuntime` 清除）。 */
@@ -220,7 +249,8 @@ function isHubStateSubKey(query: { queryKey: readonly unknown[] }): boolean {
  * - 支持通过 `scope.apps` 精确收窄应用配置失效范围，`invalidateHubsList: false` 跳过整表 `/nodes` 重拉。
  */
 export async function refreshHubRuntime(
-  queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData' | 'removeQueries'>,
+  queryClient: Pick<QueryClient, 'invalidateQueries' | 'setQueryData' | 'removeQueries'> &
+    Partial<Pick<QueryClient, 'cancelQueries'>>,
   hubId: string,
   opts?: { force?: boolean; apps?: string[]; invalidateHubsList?: boolean },
 ): Promise<void> {
@@ -240,9 +270,7 @@ export async function refreshHubRuntime(
   let filled = false;
   if (opts?.force) {
     try {
-      const fresh = await fetchHubOverview(hubId, { force: true });
-      queryClient.setQueryData(['hubs', hubId, 'overview'], fresh);
-      fillHubOverviewCaches(queryClient, hubId, fresh);
+      await fetchHubOverviewForceCoalesced(queryClient, hubId);
       filled = true;
     } catch {
       // force 直拉失败时退回失效，由挂载中的 Provider 重试。

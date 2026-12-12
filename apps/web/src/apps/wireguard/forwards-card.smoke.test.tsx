@@ -257,7 +257,7 @@ function mockApi() {
         }
         return json({ app: currentApp });
       }
-      if (url.endsWith('/apps/port-forward/plan')) {
+      if (url.endsWith('/apps/port-forward/apply')) {
         if (applyFails) {
           return json({
             ok: false,
@@ -268,9 +268,6 @@ function mockApi() {
             },
           });
         }
-        return json({ ok: true, rev: currentApp.rev });
-      }
-      if (url.endsWith('/apps/port-forward/apply')) {
         return json({ ok: true, rev: currentApp.rev, appliedRev: currentApp.rev });
       }
       if (url.endsWith('/apps/port-forward/install')) {
@@ -354,7 +351,7 @@ describe('网络页 · 端口转发卡', () => {
     expect((await screen.findAllByRole('button', { name: '添加转发' })).length).toBeGreaterThan(0);
   });
 
-  it('添加转发并保存生效：PUT 后 plan/apply', async () => {
+  it('添加转发并保存生效：PUT 后直接 apply（不再冗余前置 plan，#233 O9）', async () => {
     await renderWireGuard();
     await userEvent.click((await screen.findAllByRole('button', { name: '添加转发' }))[0] as HTMLElement);
 
@@ -372,9 +369,9 @@ describe('网络页 · 端口转发卡', () => {
     await userEvent.click(within(confirm).getByRole('button', { name: '保存并生效' }));
 
     await waitFor(() => {
-      expect(requests.some((item) => item.url.endsWith('/plan'))).toBe(true);
       expect(requests.some((item) => item.url.endsWith('/apply'))).toBe(true);
     });
+    expect(requests.some((item) => item.url.endsWith('/plan'))).toBe(false);
     const put = requests.find(
       (item) => item.url === '/api/v1/nodes/tyo-1/apps/port-forward' && item.init?.method === 'PUT',
     );

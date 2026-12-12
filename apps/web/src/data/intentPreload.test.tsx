@@ -72,7 +72,7 @@ describe('intentPreload 悬停/聚焦意图预热', () => {
     expect(trigger).toHaveBeenCalledTimes(1);
   });
 
-  it('preloadHrefIntent 预加载路由 chunk 与只读数据，并跳过离线/待接入及 30s 新鲜探活节点的 /overview 预取', async () => {
+  it('preloadHrefIntent 预加载路由 chunk 与只读数据，跳过离线/待接入节点，并为可达节点预取 /overview（#232 R1）', async () => {
     const qc = new QueryClient();
     const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockResolvedValue(undefined);
     qc.setQueryData(
@@ -136,32 +136,33 @@ describe('intentPreload 悬停/聚焦意图预热', () => {
     expect(prefetchSpy).toHaveBeenCalledTimes(1);
     expect(prefetchSpy.mock.calls[0]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'overview']);
 
-    // #227：首页探活 30s 内新鲜时，悬停只预载路由 chunk，不再重复预取 /overview
+    // #232 R1：首页探活可达节点恢复悬停预取 /overview（依靠 30s staleTime 自然去重，点击进工作区复用首帧）
     qc.setQueryData(['hub-probe'], {
       itemsById: { 'nd-online': { id: 'nd-online', reachable: true } },
       at: Date.now(),
     });
     preloadHrefIntent('/hubs/nd-online', { preloadRoute, queryClient: qc });
-    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledTimes(2);
 
     preloadHrefIntent('/hubs/nd-offline', { preloadRoute, queryClient: qc });
     preloadHrefIntent('/hubs/nd-pending', { preloadRoute, queryClient: qc });
     expect(preloadRoute).toHaveBeenCalledTimes(4);
-    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledTimes(2);
 
     preloadHrefIntent('/hubs/nd-online/sites', { preloadRoute, queryClient: qc });
-    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(2));
-    expect(prefetchSpy.mock.calls[1]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'caddy-site']);
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(3));
+    expect(prefetchSpy.mock.calls[2]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'caddy-site']);
 
     preloadHrefIntent('/hubs/nd-online/wireguard', { preloadRoute, queryClient: qc });
-    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(3));
-    expect(prefetchSpy.mock.calls[2]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'wireguard']);
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(4));
+    expect(prefetchSpy.mock.calls[3]?.[0].queryKey).toEqual(['hubs', 'nd-online', 'apps', 'wireguard']);
 
     preloadHrefIntent('/settings?tab=certs', { preloadRoute, queryClient: qc });
-    expect(prefetchSpy.mock.calls[3]?.[0].queryKey).toEqual(['certs']);
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(5));
+    expect(prefetchSpy.mock.calls[4]?.[0].queryKey).toEqual(['certs']);
   });
 
-  it('Link 在无 QueryClientProvider 环境下安全降级不报错，有上下文时悬停触发路由预加载', () => {
+  it('Link 在无 QueryClientProvider 环境下安全降级不报错，有上下文时悬停触发路由预加载', async () => {
     render(<Link to="/hubs/nd-online" label="在线节点" />);
     const bareLink = screen.getByRole('link', { name: '在线节点' });
     fireEvent.pointerEnter(bareLink, { pointerType: 'mouse' });
@@ -181,7 +182,7 @@ describe('intentPreload 悬停/聚焦意图预热', () => {
     fireEvent.pointerEnter(screen.getByRole('link', { name: '密钥' }), { pointerType: 'mouse' });
     vi.advanceTimersByTime(80);
     expect(preloadRouteMock).toHaveBeenCalledWith({ href: '/settings?tab=keys' });
-    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(prefetchSpy).toHaveBeenCalledTimes(1));
     expect(prefetchSpy.mock.calls[0]?.[0].queryKey).toEqual(['sshKeys']);
   });
 });

@@ -429,10 +429,7 @@ export function PeerOpsPanel({
       setReOnboarding(false);
       setProbe(null);
       toast.show({ message: zh.hostOps.onboardSuccess });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] }),
-        refreshHubRuntime(queryClient, hubId),
-      ]);
+      await refreshHubRuntime(queryClient, hubId, { force: true, apps: ['host-ops'] });
       // 接入后 onboarded 变真，状态查询自动拉一次；这里不再手动重复请求。
       void configQuery.refetch();
     } finally {

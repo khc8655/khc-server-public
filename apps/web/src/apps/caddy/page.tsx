@@ -900,7 +900,7 @@ export default function SitesPage() {
   };
 
   const invalidateState = async () => {
-    await refreshHubRuntime(queryClient, hubId);
+    await refreshHubRuntime(queryClient, hubId, { force: true, apps: [CADDY_SITE_APP] });
   };
 
   const applyActionOnly = async (showPageError = true) => {
@@ -942,9 +942,10 @@ export default function SitesPage() {
       return;
     }
     await refreshHubRuntime(queryClient, hubId, { force: true, apps: [CADDY_SITE_APP] });
-    await runPostApplyRefreshes(
+    // #232 O4：后台延迟补刷不再阻塞 applyNow / 接管流程，且延后 1.2s 避免与首次 force 重叠
+    void runPostApplyRefreshes(
       () => refreshHubRuntime(queryClient, hubId, { force: true, apps: [], invalidateHubsList: false }),
-      { repeats: 1 },
+      { repeats: 1, delayMs: 1_200 },
     );
   };
 
@@ -1106,7 +1107,7 @@ export default function SitesPage() {
       toast.show({ message: zh.sites.appliedToast });
       void invalidateState();
     } else {
-      invalidateConfig();
+      // #232 O2：纯保存已通过 writeBackAppConfig 回写单应用与列表缓存，不再触发整页 /apps 重拉
       toast.show({ message: zh.sites.savedToast });
     }
   };

@@ -496,7 +496,8 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await renderApp('/hubs/tyo-1/ops');
     await vi.advanceTimersByTimeAsync(100);
     expect(screen.getAllByText('caddy.service').length).toBeGreaterThan(0);
-    expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/snapshot')).toBe(1);
+    // #232 R1：进入运维页首帧复用 /overview，不再在 t=0 并发重复请求 /snapshot
+    expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/snapshot')).toBe(0);
 
     const caddyRow = screen
       .getAllByText('caddy.service')

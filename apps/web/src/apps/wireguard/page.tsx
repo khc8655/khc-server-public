@@ -4,7 +4,7 @@ import type { AgentState, AppConfig, Node, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
 import { createBootstrapCommand } from '../../data/agent';
-import { fetchAppConfig, fetchTask, hostFwMessages, pollNodeTask, runPostApplyRefreshes } from '../../data/apps';
+import { fetchAppConfig, fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import { nodeModeQueryOptions, saveWireGuardEnabled } from '../../data/mode';
 import {
   CADDY_SITE_APP,
@@ -358,7 +358,7 @@ export default function WireGuardPage() {
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
-  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
+  const { channels, stateQuery, overviewQuery, notifyTaskStarted } = useHubChannelsContext();
   const probedPublicIp = overviewQuery.data?.overview.publicIp ?? null;
   const modeQuery = useQuery({
     ...nodeModeQueryOptions(hubId),
@@ -483,12 +483,8 @@ export default function WireGuardPage() {
     // 回显主机 iptables 自动放行结果（“已自动放行 …”，批次 S）。
     hostFwMessages(envelope).forEach((message) => toast.show({ message }));
     markAppConfigApplied(queryClient, hubId, WIREGUARD_APP);
+    // #232 O4：只做一次带范围的 force 刷新，去掉并发重叠的第二次 force /overview
     void invalidateState();
-    // 后台补刷只强刷 /overview（不重复失效 apps/mode/snapshot/nodes，#227）
-    void runPostApplyRefreshes(
-      () => refreshHubRuntime(queryClient, hubId, { force: true, apps: [], invalidateHubsList: false }),
-      { repeats: 1 },
-    );
   };
 
   const submitInstall = async () => {
@@ -501,6 +497,7 @@ export default function WireGuardPage() {
         throw new Error(envelopeErrorText(envelope) ?? envelope.error?.message ?? zh.wireguard.installFailed);
       }
       if (envelope.taskId) {
+        notifyTaskStarted();
         const task = await fetchTask(hubId, envelope.taskId);
         setLifecycleTask({ hubId, kind: 'install', response: task });
         toast.show({ message: zh.wireguard.installSubmitted });

@@ -2,6 +2,13 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.8] - 2026-12-12
+### Changed
+- 收敛前端请求路径（#232）：恢复可达节点悬停预取 `/overview`，进入工作区等 `/overview` 返回后再启 `/snapshot` 消除首帧重复；冷启动在 `requireSession` 并行预取 `/nodes` 与路由 chunk。
+- 站点、转发、Peer、组件等主保存路径补齐 `refreshHubRuntime` 精准范围，纯保存不触发整页重拉，去掉网络页重叠补刷与转发前置 `plan`（#233 O9），`appManifests`/设置数据模块移出首屏入口。
+### Fixed
+- 修复列表回填偶发覆盖新配置（按 `rev` 单调写入）、并发 force overview 竞态、非指标页任务轮询开关及顶栏误显示「自动刷新已暂停」，合成首帧保留 Agent 版本与采集时间，防火墙 `0.0.0.0/0` 展示为「任意来源（含 IPv6）」。
+
 ## [0.64.7] - 2026-12-12
 ### Changed
 - 优化 Worker/D1 写路径与缓存（#233）：`/adapters` 缓存随 Agent 版本与升级失效；`PUT` 与 `apply` 合并为单批 `db.batch`（含原子 `baseRev` 与审计）。

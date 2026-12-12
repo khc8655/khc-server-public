@@ -78,7 +78,12 @@ export function FirewallRulesEditor({
                         }
                       />
                       <span className="mono">{target}</span>
-                      <span className="ui-muted mono">← {rule.source}</span>
+                      <span className="ui-muted mono">
+                        ←{' '}
+                        {rule.source === '0.0.0.0/0' || rule.source === '::/0' || rule.source === '*'
+                          ? zh.hostOps.firewallRules.anySource
+                          : rule.source}
+                      </span>
                     </div>
                     <Badge tone="neutral" label={zh.hostOps.firewallRules.locked} />
                   </div>

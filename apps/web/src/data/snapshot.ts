@@ -95,10 +95,18 @@ async function forwardSnapshot(hubId: string): Promise<AgentSnapshot> {
 
 function synthesizeSnapshotFromState(state: AgentState | null | undefined): AgentSnapshot | null {
   if (!state?.ops) return null;
+  // #232 B3：保留 agent 版本信息与真实数据采集时间戳，避免 TaskCenter 缺版本号或时间失真
+  const ts =
+    typeof state.ops.collectedAt === 'number' && state.ops.collectedAt > 0
+      ? state.ops.collectedAt
+      : typeof state.agent?.serverTime === 'number' && state.agent.serverTime > 0
+        ? state.agent.serverTime
+        : Math.floor(Date.now() / 1000);
   return {
-    ts: Math.floor(Date.now() / 1000),
+    ts,
     host: state.host,
     ops: state.ops,
+    ...(state.agent ? { agent: state.agent } : {}),
     ...(state.tasks ? { tasks: state.tasks } : {}),
   };
 }

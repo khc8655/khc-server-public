@@ -9,7 +9,7 @@ import {
   useRouterState,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { meQueryOptions } from '../data/queries';
+import { hubsQueryOptions, meQueryOptions } from '../data/queries';
 import { clearPersistedQueryCache } from '../data/queryPersistence';
 import { ApiError } from '../data/client';
 import { safeRedirectTarget, setSessionExpiredHandler } from '../data/session';
@@ -62,6 +62,37 @@ const loginRoute = createRoute({
   }),
 });
 
+/** 按目标路径预加载路由 chunk，与 `/auth/me` 及 `/nodes` 并行消除冷启动串行瀑布（#232 R2）。 */
+function preloadRouteChunkForPath(href: string): void {
+  const pathname = href.split('?')[0]?.split('#')[0] ?? '/';
+  if (pathname === '/') {
+    void import('../pages/OverviewPage').catch(() => undefined);
+    return;
+  }
+  if (pathname === '/hubs') {
+    void import('../pages/HubsPage').catch(() => undefined);
+    return;
+  }
+  if (pathname === '/settings') {
+    void import('../pages/SettingsPage').catch(() => undefined);
+    return;
+  }
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts[0] === 'hubs' && parts[1]) {
+    if (parts.length === 2) {
+      void import('../pages/HubOverviewPage').catch(() => undefined);
+    } else if (parts[2] === 'sites' || parts[2] === 'services' || parts[2] === 'certs') {
+      void import('../apps/caddy/page').catch(() => undefined);
+    } else if (parts[2] === 'wireguard' || parts[2] === 'peers' || parts[2] === 'forwards') {
+      void import('../apps/wireguard/page').catch(() => undefined);
+    } else if (parts[2] === 'ops') {
+      void import('../pages/HubOpsPage').catch(() => undefined);
+    } else if (parts[2] === 'settings') {
+      void import('../apps/node-settings/page').catch(() => undefined);
+    }
+  }
+}
+
 async function requireSession({
   context,
   location,
@@ -69,6 +100,11 @@ async function requireSession({
   context: RouterContext;
   location: { href: string };
 }) {
+  // #232 R2：在等待 /auth/me 前并行发出 /nodes 预取与路由 chunk 预载（401 时由下方 catch 统一取消并清缓存）
+  if (location?.href) {
+    preloadRouteChunkForPath(location.href);
+  }
+  void context.queryClient.prefetchQuery(hubsQueryOptions()).catch(() => undefined);
   try {
     // 缓存过期时后台复核：会话已失效会走 apiRequest 的 401 统一出口跳回登录页（S-01）。
     await context.queryClient.ensureQueryData({ ...meQueryOptions(), revalidateIfStale: true });
