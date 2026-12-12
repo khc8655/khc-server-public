@@ -234,7 +234,8 @@ class Issue228EfficiencyTests(unittest.TestCase):
         res = adapter.action_call(ctx, {"params": {"target": "self", "verb": "version", "params": {}}})
         self.assertTrue(res["ok"])
         self.assertEqual(len(seen_cmds), 1)
-        self.assertEqual(seen_cmds[0][1], adapter.pyc_path(ctx))
+        self.assertEqual(seen_cmds[0][1:3], ["-I", "-S"])
+        self.assertEqual(seen_cmds[0][3], adapter.pyc_path(ctx))
 
     def test_on_ports_changed_fingerprint_short_circuit_and_failure_reset(self) -> None:
         adapter = HostOps()

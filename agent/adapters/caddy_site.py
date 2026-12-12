@@ -1499,6 +1499,8 @@ class CaddySite(Adapter):
         self._validate_cache: Optional[
             tuple[tuple[tuple[str, int, int], ...], dict[str, Any]]
         ] = None
+        # 按文件 stat 签名缓存片段内引用的 tls 证书路径，避免每次 /state 重读全部片段文本（#234）
+        self._tls_parse_cache: dict[str, tuple[tuple[str, int, int], tuple[str, ...]]] = {}
 
     # ------------------------------------------------------------------
     # 路径
@@ -2583,23 +2585,37 @@ class CaddySite(Adapter):
                             paths.append(full)
         except OSError:
             pass
-        # 把配置片段里 `tls <cert> <key>` 引用的证书/私钥文件纳入签名，证书删除或轮换时自动失效缓存（#228/B8）
+        # 把配置片段里 `tls <cert> <key>` 引用的证书/私钥文件纳入签名，证书删除或轮换时自动失效缓存（#228/B8/#234）
+        base_sigs: list[tuple[str, int, int]] = []
         extra_tls: list[str] = []
         for cfg_path in list(paths):
-            text = read_text(cfg_path)
-            if not text:
+            sig = self._file_sig(cfg_path)
+            base_sigs.append(sig)
+            if sig[1] < 0:
                 continue
-            for raw_line in text.splitlines():
-                stripped = raw_line.strip()
-                if not stripped.startswith("tls "):
-                    continue
-                tokens = stripped.split()
-                for token in tokens[1:3]:
-                    cleaned = token.strip("\"'")
-                    if cleaned.startswith("/") and cleaned not in extra_tls and cleaned not in paths:
-                        extra_tls.append(cleaned)
-        paths.extend(sorted(extra_tls))
-        return tuple(self._file_sig(p) for p in paths)
+            with self._meta_lock:
+                cached_entry = self._tls_parse_cache.get(cfg_path)
+            if cached_entry is not None and cached_entry[0] == sig:
+                found_tls = cached_entry[1]
+            else:
+                text = read_text(cfg_path) or ""
+                parsed: list[str] = []
+                for raw_line in text.splitlines():
+                    stripped = raw_line.strip()
+                    if not stripped.startswith("tls "):
+                        continue
+                    tokens = stripped.split()
+                    for token in tokens[1:3]:
+                        cleaned = token.strip("\"'")
+                        if cleaned.startswith("/") and cleaned not in parsed:
+                            parsed.append(cleaned)
+                found_tls = tuple(parsed)
+                with self._meta_lock:
+                    self._tls_parse_cache[cfg_path] = (sig, found_tls)
+            for item in found_tls:
+                if item not in extra_tls and item not in paths:
+                    extra_tls.append(item)
+        return tuple([*base_sigs, *(self._file_sig(p) for p in sorted(extra_tls))])
 
     def _status(self, ctx: Ctx) -> dict[str, Any]:
         caddyfile = ctx.paths.caddyfile

@@ -2,6 +2,13 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.6] - 2026-12-12
+### Fixed
+- 修复 Agent 正确性缺陷（#231，Agent `0.23.1` / `khc-host` `1.12.6`）：`Ctx.systemctl` 写操作实时失效 `SystemdView`；修正 WG 卸载防锁死检查路径；内核与视图防在途竞态及失败路径统一失效。
+- 补齐防火墙同步指纹（纳入 WG/sshd 配置）、`.pyc` 魔数校验与 `-I -S` 隔离执行、读/写/同步信号量拆分与 6s 读超时、双锁域与 `fw.state` 文件锁、双栈 `publicIp` 冷启动保护及卸载清理 `khc-auto` 规则。
+### Changed
+- 落地 Agent 剩余高收益效率优化（#234）：进程内只读复用 `SystemdView`/ops 缓存、`/state` 并行采集、公网 IP 改 SWR、`/snapshot` 失败单元轻量 10s 缓存、幂等按需清理及 Caddy TLS 片段解析缓存。
+
 ## [0.64.5] - 2026-12-11
 ### Fixed
 - 清理移除字体栈后残留的无对应样式类名 `ui-conn-row-channel`。

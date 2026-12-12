@@ -136,6 +136,21 @@ def _default_public_ip_fetcher() -> Optional[str]:
     return _probe_endpoints(_PUBLIC_IP_V4_ENDPOINTS, expect_version=4)
 
 
+def _has_ipv4_default_route(proc_route: str = "/proc/net/route") -> bool:
+    """检查 Linux 是否有 IPv4 默认路由（Destination=00000000），用于双栈冷启动判定（#231/N9）。"""
+
+    try:
+        with open(proc_route, "r", encoding="ascii", errors="replace") as handle:
+            next(handle, None)  # skip header
+            for line in handle:
+                parts = line.split()
+                if len(parts) >= 4 and parts[1] == "00000000":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def _default_public_ipv6_fetcher() -> Optional[str]:
     """当主机具备公网 IPv6 地址时尝试外部只读 IPv6 探测端点；失败返回 None。"""
 
@@ -149,8 +164,9 @@ def probe_public_ips(
     *,
     force: bool = False,
     wait_timeout: Optional[float] = None,
+    swr: bool = False,
 ) -> tuple[Optional[str], Optional[str]]:
-    """带 1 小时进程内缓存的双栈公网 IP 探测（primary, ipv6）；不阻塞 ``/state``。"""
+    """带 1 小时进程内缓存的双栈公网 IP 探测（primary, ipv6）；支持 SWR 后台刷新（#231/#234）。"""
 
     fetcher_attr = getattr(kernel, "public_ip_fetcher", _UNSET)
     fetcher6_attr = getattr(kernel, "public_ipv6_fetcher", _UNSET)
@@ -256,20 +272,23 @@ def probe_public_ips(
                     done_at = clock()
                     with lock:
                         prev_value = state["value"]
+                        prev_ipv6 = state["ipv6"]
                         prev_is_v4 = isinstance(prev_value, str) and "." in prev_value and ":" not in prev_value
                         if detected_v4 is not None:
                             state["value"] = detected_v4
-                            state["ipv6"] = detected_v6
+                            # #231/N9：IPv6 偶发失败时保留旧 IPv6，不清空并缓存 1h
+                            state["ipv6"] = detected_v6 if detected_v6 is not None else prev_ipv6
                             state["last_ok"] = True
                         elif detected_v6 is not None:
-                            # #229：双栈主机 IPv4 探测偶发失败时保留已有 IPv4 主值，
-                            # 避免 publicIp 被 IPv6 污染并缓存 1 小时；同时走短退避重试 IPv4。
+                            # #229/#231 N9：双栈主机 IPv4 探测偶发失败时保留已有 IPv4 主值；
+                            # 冷启动若存在 IPv4 默认路由且配置了 v4 探测，同样走短退避重试 IPv4 而非缓存 1h。
                             state["ipv6"] = detected_v6
+                            v4_expected = (fetcher_attr is _UNSET or callable(fetcher_attr)) and _has_ipv4_default_route()
                             if prev_is_v4:
                                 state["last_ok"] = False
                             else:
                                 state["value"] = detected_v6
-                                state["last_ok"] = True
+                                state["last_ok"] = not v4_expected
                         else:
                             state["last_ok"] = False
                         state["probed_at"] = done_at
@@ -278,6 +297,12 @@ def probe_public_ips(
 
             thread = threading.Thread(target=_run_probe, daemon=True, name="khc-public-ip")
             thread.start()
+
+    # #234：SWR 模式且已有缓存值时立刻返回旧值、后台静默刷新，消除 TTL 到期时的 0.8s 同步等待
+    if swr and not force:
+        with lock:
+            if state["value"] is not None or state["ipv6"] is not None:
+                return state["value"], state["ipv6"]
 
     timeout = PUBLIC_IP_WAIT_TIMEOUT if wait_timeout is None else wait_timeout
     if event is not None:
@@ -435,19 +460,33 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
 
-    host = host_info(kernel.paths)
-    public_ip, public_ipv6 = probe_public_ips(kernel, force=force)
-    if public_ip:
-        host["publicIp"] = public_ip
-    if public_ipv6:
-        host["publicIpv6"] = public_ipv6
+    # #234：host_info / 公网 IP / collect_ops 与适配器状态探测并行执行，降低 /state 串行尾延迟
+    side: dict[str, Any] = {}
+
+    def _collect_host_and_ops() -> None:
+        host_val = host_info(kernel.paths)
+        public_ip, public_ipv6 = probe_public_ips(kernel, force=force, swr=not force)
+        if public_ip:
+            host_val["publicIp"] = public_ip
+        if public_ipv6:
+            host_val["publicIpv6"] = public_ipv6
+        side["host"] = host_val
+        side["ops"] = collect_ops(kernel.paths, force=force, systemd_view=systemd_view)
+
+    side_thread = threading.Thread(target=_collect_host_and_ops, daemon=True, name="khc-state-host-ops")
+    side_thread.start()
+    adapters = kernel.adapter_state_entries(force=force)
+    side_thread.join()
+
+    host = side.get("host") or host_info(kernel.paths)
+    ops_payload = side.get("ops") or collect_ops(kernel.paths, force=force, systemd_view=systemd_view)
 
     return {
         "ok": True,
         "host": host,
-        "adapters": kernel.adapter_state_entries(force=force),
+        "adapters": adapters,
         "ports": kernel.ports.entries(),
-        "ops": collect_ops(kernel.paths, force=force, systemd_view=systemd_view),
+        "ops": ops_payload,
         "agent": agent_info(kernel),
         "tasks": tasks_summary(kernel),
     }

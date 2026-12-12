@@ -335,8 +335,11 @@ class HostOps(Adapter):
         self._security_cache_at = 0.0
         self._script_lock = threading.Lock()
         self._script_cache: Optional[tuple[tuple[tuple[str, int, int], ...], str]] = None
-        # 限制本机 khc-host 并发解释器数量，避免高并发触发 cgroup MemoryHigh / TasksMax（#228）
-        self._self_sem = threading.BoundedSemaphore(3)
+        # 拆分读 / 写 / fw 同步信号量并带 acquire 超时，避免慢读阻塞写动词或拉长 net 锁（#228/#231 N6/#234）
+        self._read_sem = threading.BoundedSemaphore(4)
+        self._write_sem = threading.BoundedSemaphore(2)
+        self._fw_sem = threading.BoundedSemaphore(1)
+        self._self_sem = self._write_sem  # 兼容旧引用
         self._fw_sync_lock = threading.Lock()
         self._fw_sync_fp: dict[str, str] = {}
 
@@ -767,14 +770,25 @@ class HostOps(Adapter):
     def pyc_path(self, ctx: Ctx) -> str:
         return os.path.join(self.data_dir(ctx), "khc-host.pyc")
 
+    @staticmethod
+    def _pyc_magic_ok(pyc_path: str) -> bool:
+        """校验 .pyc 头部魔数与当前解释器一致，避免 Python 小版本升级后报 Bad magic number（#231/N5）。"""
+
+        try:
+            with open(pyc_path, "rb") as handle:
+                header = handle.read(len(importlib.util.MAGIC_NUMBER))
+            return header == importlib.util.MAGIC_NUMBER
+        except OSError:
+            return False
+
     def _exec_script_path(self, ctx: Ctx) -> str:
         pyc = self.pyc_path(ctx)
-        if os.path.isfile(pyc):
+        if os.path.isfile(pyc) and self._pyc_magic_ok(pyc):
             return pyc
         return self.script_path(ctx)
 
     def _cleanup_host_firewall(self, ctx: Ctx) -> dict[str, Any]:
-        """purge 卸载前先收尾本机 khc-fw.service 与 table inet khc_fw，防止状态被删而规则残留（#228/B1）。"""
+        """purge 卸载前先收尾本机 khc-fw.service、回滚定时器与 table inet khc_fw，防止状态被删而规则残留（#228/B1/#231）。"""
 
         cleaned: list[str] = []
         fw_unit = os.path.join(ctx.paths.unit_dir, "khc-fw.service")
@@ -791,6 +805,21 @@ class HostOps(Adapter):
                 ctx.systemctl("daemon-reload", check=False)
             except Exception:  # noqa: BLE001
                 pass
+        # #225 补齐：同时停掉残留的 khc-fw-rollback-* 瞬态定时器
+        try:
+            listed = ctx.systemctl(
+                "list-units", "--all", "--plain", "--no-legend", "--no-pager", "khc-fw-rollback-*", check=False
+            )
+            if listed.rc == 0 and listed.stdout:
+                for line in listed.stdout.splitlines():
+                    parts = line.strip().split()
+                    if parts and parts[0] in ("●", "*", "×", "○"):
+                        parts = parts[1:]
+                    if parts and parts[0].startswith("khc-fw-rollback-"):
+                        ctx.systemctl("stop", parts[0], check=False)
+                        cleaned.append(parts[0])
+        except Exception:  # noqa: BLE001
+            pass
         state_file = os.path.join(self.self_state_dir(ctx), "fw.state.json")
         if had_unit or os.path.isfile(state_file):
             try:
@@ -940,7 +969,13 @@ class HostOps(Adapter):
         path = self.script_path(ctx)
         pyc = self.pyc_path(ctx)
         ops_path, host_path = self._script_source_paths()
+        py_tag = (
+            f"py:{sys.version_info[0]}.{sys.version_info[1]}:{importlib.util.MAGIC_NUMBER.hex()}",
+            sys.version_info[0],
+            sys.version_info[1],
+        )
         sig = (
+            py_tag,
             self._file_sig(ops_path),
             self._file_sig(host_path),
             self._file_sig(path),
@@ -950,8 +985,9 @@ class HostOps(Adapter):
             if (
                 self._script_cache is not None
                 and self._script_cache[0] == sig
-                and sig[2][1] >= 0
                 and sig[3][1] >= 0
+                and sig[4][1] >= 0
+                and self._pyc_magic_ok(pyc)
             ):
                 return False
 
@@ -961,7 +997,7 @@ class HostOps(Adapter):
         if existing != content:
             atomic_write(path, content, mode=0o755)
             written = True
-        need_pyc = written or not os.path.isfile(pyc)
+        need_pyc = written or not os.path.isfile(pyc) or not self._pyc_magic_ok(pyc)
         if not need_pyc:
             try:
                 need_pyc = os.stat(pyc).st_mtime_ns < os.stat(path).st_mtime_ns
@@ -971,6 +1007,7 @@ class HostOps(Adapter):
             self._compile_local_pyc(path, pyc)
 
         final_sig = (
+            py_tag,
             self._file_sig(ops_path),
             self._file_sig(host_path),
             self._file_sig(path),
@@ -1475,16 +1512,31 @@ class HostOps(Adapter):
         except Exception:  # noqa: BLE001 - 参数畸形时保守按写处理
             return True
 
-    def lock_domain(self, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
-        """区分写锁域（#229）：防火墙与 nft 安装归 ``net`` 域，其余主机运维写动作（tune.swap/keys/svc/cron）归 ``host`` 域。"""
+    @staticmethod
+    def _is_net_unit(unit: str) -> bool:
+        name = _text(unit)
+        return (
+            name in ("caddy", "caddy.service")
+            or name.startswith("wg-quick@")
+            or name.startswith("khc-forward-")
+        )
 
-        if action == "install_nftables":
+    def lock_domain(self, action: str, body: Mapping[str, Any], meta: Mapping[str, Any]) -> str:
+        """区分写锁域（#229/#231 N7）：安装/卸载、防火墙、nft 安装及网络核心 unit 的 svc.* 归 ``net`` 域，其余归 ``host`` 域。"""
+
+        if action in ("install", "uninstall", "install_nftables"):
             return "net"
         if action in ("call", "call_task"):
             params = action_params(body)
             verb = _text(params.get("verb"))
             if verb.startswith("fw.") or verb == "__fw_sync_apps":
                 return "net"
+            if verb.startswith("svc."):
+                verb_params = params.get("params")
+                if isinstance(verb_params, Mapping):
+                    target_unit = _text(verb_params.get("unit") or verb_params.get("name"))
+                    if self._is_net_unit(target_unit):
+                        return "net"
             return "host"
         return "host"
 
@@ -1638,16 +1690,53 @@ class HostOps(Adapter):
         started = _monotonic()
 
         if target == "self":
-            # #229：本机只读动词在 Agent 进程内执行（免 Python 解释器启动 ~80ms / 23MB）；
-            # 写动词保持预编译 .pyc 子进程隔离；注入了假 runner 的单测仍走子进程通道。
+            # #229/#231 N6/#234：本机只读动词在 Agent 进程内执行，独立读信号量 + 6s 软超时 + 复用 SystemdView/ops 缓存；
+            # 写动词保持预编译 .pyc 子进程隔离（-I -S）+ 独立写信号量；注入假 runner 的单测仍走子进程通道。
             if not write and getattr(ctx, "_runner", None) is default_command_runner:
-                with self._self_sem:
-                    envelope = module.run_inproc_read(
-                        verb,
-                        verb_params,
-                        state_dir=self.self_state_dir(ctx),
-                        data_dir=ctx.data,
+                read_timeout = float(_verb_timeout(verb))
+                remaining = ctx.remaining() if callable(getattr(ctx, "remaining", None)) else None
+                if remaining is not None:
+                    read_timeout = min(read_timeout, max(0.5, remaining))
+                sem_wait = min(2.0, read_timeout)
+                if not self._read_sem.acquire(timeout=sem_wait):
+                    return self._err(
+                        "E_BUSY",
+                        "本机运维只读通道繁忙，请稍后重试",
+                        target=target,
+                        verb=verb,
+                        write=write,
+                        audit=audit,
                     )
+                done_event = threading.Event()
+                box: dict[str, Any] = {}
+
+                def _run_read() -> None:
+                    try:
+                        box["envelope"] = module.run_inproc_read(
+                            verb,
+                            verb_params,
+                            state_dir=self.self_state_dir(ctx),
+                            data_dir=ctx.data,
+                            systemd_view=getattr(ctx, "systemd_view", None),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        box["envelope"] = module.fail("E_BAD_REQUEST", f"执行失败: {exc.__class__.__name__}")
+                    finally:
+                        self._read_sem.release()
+                        done_event.set()
+
+                worker = threading.Thread(target=_run_read, name=f"khc-inproc-{verb}", daemon=True)
+                worker.start()
+                if not done_event.wait(timeout=read_timeout):
+                    return self._err(
+                        "E_TIMEOUT",
+                        f"本机运维命令 {verb} 超时（>{int(read_timeout)}s）",
+                        target=target,
+                        verb=verb,
+                        write=write,
+                        audit=audit,
+                    )
+                envelope = box.get("envelope") or module.fail("E_BAD_REQUEST", "本机运维返回为空")
                 inproc_result = RunResult(
                     cmd=["khc-host-inproc", verb],
                     rc=0,
@@ -1660,10 +1749,20 @@ class HostOps(Adapter):
             except CommandFailed as exc:
                 return self._err("E_SCRIPT_MISSING", exc.message, target=target, verb=verb, write=write, audit=audit)
             # hub self 在 agent systemd 沙箱内运行（/etc 只读），khc-host 的可写
-            # 状态目录指到 agent 数据目录；统一走子进程隔离（优先执行预编译 .pyc 并受并发信号量保护）。
-            with self._self_sem:
+            # 状态目录指到 agent 数据目录；写动词走独立信号量 + 隔离模式 (-I -S) 子进程。
+            sem = self._write_sem if write else self._read_sem
+            if not sem.acquire(timeout=2.0):
+                return self._err(
+                    "E_BUSY",
+                    "本机运维通道繁忙，请稍后重试",
+                    target=target,
+                    verb=verb,
+                    write=write,
+                    audit=audit,
+                )
+            try:
                 result = ctx.run(
-                    [sys.executable, self._exec_script_path(ctx), verb],
+                    [sys.executable, "-I", "-S", self._exec_script_path(ctx), verb],
                     input=payload,
                     timeout=_verb_timeout(verb),
                     check=False,
@@ -1672,6 +1771,8 @@ class HostOps(Adapter):
                         "KHC_DATA_DIR": ctx.data,
                     },
                 )
+            finally:
+                sem.release()
             return self._interpret_call(result, target, verb, write, audit, started)
 
         merged = self._config_from_body(body)
@@ -1822,7 +1923,7 @@ class HostOps(Adapter):
         return "E_BAD_REQUEST"
 
     def _fw_sync_fingerprint(self, ctx: Ctx, state: Mapping[str, Any]) -> str:
-        """计算防火墙自动同步输入指纹（ports.json + 清单记录 + fw.state 核心字段，#228）。"""
+        """计算防火墙自动同步输入指纹（ports.json + 清单 + WG/sshd 配置 + fw.state 核心字段，#228/#231 N4）。"""
 
         hasher = hashlib.sha256()
         ports_raw = read_text(ctx.paths.ports_file) or ""
@@ -1836,6 +1937,22 @@ class HostOps(Adapter):
                 sig = self._file_sig(record_path)
                 hasher.update(f"{dirname}/{os.path.basename(record_path)}:{sig[1]}:{sig[2]}\n".encode("utf-8"))
         hasher.update(b"\0")
+        # N4：纳入 /etc/wireguard/*.conf 与 sshd 配置签名，避免 WG 接口改名或 sshd 改端口后指纹漏检
+        wg_dir = os.path.join(ctx.etc, "wireguard")
+        if os.path.isdir(wg_dir):
+            for conf_path in sorted(glob.glob(os.path.join(wg_dir, "*.conf"))):
+                sig = self._file_sig(conf_path)
+                hasher.update(f"wg/{os.path.basename(conf_path)}:{sig[1]}:{sig[2]}\n".encode("utf-8"))
+        sshd_main = os.path.join(ctx.etc, "ssh", "sshd_config")
+        if os.path.isfile(sshd_main):
+            sig = self._file_sig(sshd_main)
+            hasher.update(f"ssh/sshd_config:{sig[1]}:{sig[2]}\n".encode("utf-8"))
+        sshd_drop = os.path.join(ctx.etc, "ssh", "sshd_config.d")
+        if os.path.isdir(sshd_drop):
+            for conf_path in sorted(glob.glob(os.path.join(sshd_drop, "*.conf"))):
+                sig = self._file_sig(conf_path)
+                hasher.update(f"ssh/d/{os.path.basename(conf_path)}:{sig[1]}:{sig[2]}\n".encode("utf-8"))
+        hasher.update(b"\0")
         state_summary = {
             "mode": state.get("mode"),
             "rev": state.get("rev"),
@@ -1846,7 +1963,7 @@ class HostOps(Adapter):
         return hasher.hexdigest()
 
     def on_ports_changed(self, ctx: Ctx) -> Optional[dict[str, Any]]:
-        """通用端口变更钩子：若本机处于已确认的白名单（allowlist）模式，自动同步应用放行端口。"""
+        """通用端口变更钩子：若本机处于已确认的白名单（allowlist）模式，自动同步应用放行端口（继承 deadline，#231/N8）。"""
 
         state_dir = self.self_state_dir(ctx)
         state_file = os.path.join(state_dir, "fw.state.json")
@@ -1872,17 +1989,33 @@ class HostOps(Adapter):
                 "degraded": True,
                 "messages": [f"主机防火墙白名单自动同步跳过：{exc}"],
             }
-        with self._self_sem:
+        sync_timeout = 60.0
+        remaining = ctx.remaining() if callable(getattr(ctx, "remaining", None)) else None
+        if remaining is not None:
+            if remaining <= 0.0:
+                return {
+                    "degraded": True,
+                    "messages": ["主机防火墙白名单自动同步跳过：同步窗口已耗尽，请稍后前往主机防火墙核对"],
+                }
+            sync_timeout = min(sync_timeout, max(1.0, remaining))
+        if not self._fw_sem.acquire(timeout=min(2.0, sync_timeout)):
+            return {
+                "degraded": True,
+                "messages": ["主机防火墙白名单自动同步跳过：已有防火墙同步正在进行"],
+            }
+        try:
             result = ctx.run(
-                [sys.executable, self._exec_script_path(ctx), "__fw_sync_apps"],
+                [sys.executable, "-I", "-S", self._exec_script_path(ctx), "__fw_sync_apps"],
                 input="{}",
-                timeout=60.0,
+                timeout=sync_timeout,
                 check=False,
                 env={
                     "KHC_HOST_STATE_DIR": state_dir,
                     "KHC_DATA_DIR": ctx.data,
                 },
             )
+        finally:
+            self._fw_sem.release()
         stdout = str(getattr(result, "stdout", "") or "").strip()
         try:
             envelope = json.loads(stdout) if stdout else None

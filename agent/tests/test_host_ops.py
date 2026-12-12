@@ -1988,13 +1988,18 @@ class AdapterRunner(FakeRunner):
                 rc=0,
                 stdout=json.dumps({"ok": True, "v": self.script_version, "data": {"verb": cmd[-1]}}),
             )
-        if len(cmd) >= 3 and str(cmd[1]).endswith(("khc-host", "khc-host.pyc")):
+        # 兼容带隔离参数 [python, -I, -S, khc-host(.pyc), verb] 或 [python, khc-host(.pyc), verb]
+        script_idx = next(
+            (i for i, arg in enumerate(cmd[1:], start=1) if str(arg).endswith(("khc-host", "khc-host.pyc"))),
+            None,
+        )
+        if script_idx is not None and script_idx + 1 < len(cmd):
             if self.self_result is not None:
                 return RunResult(cmd=cmd, rc=0, stdout=json.dumps(self.self_result))
             return RunResult(
                 cmd=cmd,
                 rc=0,
-                stdout=json.dumps({"ok": True, "v": self.script_version, "data": {"verb": cmd[2]}}),
+                stdout=json.dumps({"ok": True, "v": self.script_version, "data": {"verb": cmd[script_idx + 1]}}),
             )
         return super()._default(cmd, input)
 
@@ -2768,12 +2773,13 @@ class AdapterCallTests(AdapterTestBase):
         self.assertEqual(result["data"], {"hostname": "hub"})
         self.assertEqual(result["v"], HOST_SCRIPT.SCRIPT_VERSION)
         self.assertFalse(result["updateRequired"])
-        # Hub self 统一走子进程执行本地 khc-host（优先预编译 .pyc），无进程内全局可变状态竞争
+        # Hub self 写/假 runner 通道走子进程隔离模式 (-I -S) 执行本地 khc-host（优先预编译 .pyc）
         py_bin = os.path.basename(sys.executable)
         py_calls = self.runner.commands(py_bin)
         self.assertEqual(len(py_calls), 1)
-        self.assertTrue(str(py_calls[0][1]).endswith(("khc-host", "khc-host.pyc")))
-        self.assertEqual(py_calls[0][2], "status")
+        self.assertEqual(py_calls[0][1:3], ["-I", "-S"])
+        self.assertTrue(str(py_calls[0][3]).endswith(("khc-host", "khc-host.pyc")))
+        self.assertEqual(py_calls[0][4], "status")
         self.assertEqual(json.loads(self.runner.last_input()), {})
 
     def test_call_self_generates_missing_script(self) -> None:

@@ -270,7 +270,7 @@ def _systemctl_stdout(args: list[str]) -> Optional[str]:
 FAILED_UNITS_LIMIT = 10
 
 
-def _failed_units() -> Optional[list[str]]:
+def _failed_units(*, user_mode: bool = False) -> Optional[list[str]]:
     """当前处于 failed 状态的单元名（最多 ``FAILED_UNITS_LIMIT`` 条）。
 
     ``/state`` 与 ``/snapshot`` 共用这一份采集，避免两处逻辑漂移。
@@ -279,27 +279,31 @@ def _failed_units() -> Optional[list[str]]:
     「不知道」与「确实没有失败单元」—— 两者在页面上是完全不同的文案。
     """
 
-    stdout = _systemctl_stdout(["systemctl", "list-units", "--state=failed", "--no-legend", "--plain"])
+    prefix = ["systemctl", "--user"] if user_mode else ["systemctl"]
+    stdout = _systemctl_stdout([*prefix, "list-units", "--state=failed", "--no-legend", "--plain"])
     if stdout is None:
         return None
     units: list[str] = []
     for line in stdout.splitlines():
         parts = line.split()
+        if parts and parts[0] in ("●", "*", "×", "○"):
+            parts = parts[1:]
         if parts:
             units.append(parts[0])
     return units[:FAILED_UNITS_LIMIT]
 
 
-def _systemd() -> dict[str, Any]:
-    # 一次调用查两个受管单元，避免每次 /state 起两个 systemctl 子进程。
-    states = (_systemctl_stdout(["systemctl", "is-active", "khc-agent", "caddy"]) or "").splitlines()
+def _systemd(*, user_mode: bool = False) -> dict[str, Any]:
+    # 一次调用查两个受管单元，避免每次 /state 起两个 systemctl 子进程（B10：支持 --user）。
+    prefix = ["systemctl", "--user"] if user_mode else ["systemctl"]
+    states = (_systemctl_stdout([*prefix, "is-active", "khc-agent", "caddy"]) or "").splitlines()
     services = [
         {"name": name, "state": (states[index] if index < len(states) else "").strip() or "unknown"}
         for index, name in enumerate(("khc-agent", "caddy"))
     ]
     payload: dict[str, Any] = {"services": services}
     # 与 collect_snapshot 口径对齐：systemctl 不可用/超时时省略 failedUnits 表示「未知」（#228/B4）
-    failed = _failed_units()
+    failed = _failed_units(user_mode=user_mode)
     if failed is not None:
         payload["failedUnits"] = failed
     return payload
@@ -455,6 +459,15 @@ def _systemd_from_view(systemd_view: Any, *, force: bool = False) -> Optional[di
     return {"services": services, "failedUnits": failed}
 
 
+def invalidate_ops_cache() -> None:
+    """写动作完成后失效 5s ops 短缓存并递增 generation 防止在途回填（#231/#234）。"""
+
+    with _lock:
+        _cache["gen"] = int(_cache.get("gen", 0)) + 1
+        _cache["at"] = 0.0
+        _cache["value"] = None
+
+
 def collect_ops(
     paths: Any,
     *,
@@ -467,17 +480,19 @@ def collect_ops(
     """采集 VM 运维状态；短缓存避免 live 1s 推送反复读 /proc。"""
 
     moment = now if now is not None else time.time()
+    user_mode = bool(getattr(paths, "systemctl_user", False))
     with _lock:
         cached = _cache.get("value")
         if not force and cached is not None and moment - float(_cache.get("at", 0)) < ttl:
             return cached  # type: ignore[return-value]
+        start_gen = int(_cache.get("gen", 0))
     try:
         oom = _oom(paths, proc_root, moment)
         memory_pressure = _memory_pressure(proc_root)
         # 优先复用内核统一 SystemdView（0 额外 systemctl 子进程，#229）；不可用时回退 _systemd()
         services_section = _systemd_from_view(systemd_view, force=False)
         if services_section is None:
-            services_section = _systemd()
+            services_section = _systemd(user_mode=user_mode)
         payload = {
             "cpu": cpu(proc_root, now=moment),
             **memory(proc_root),
@@ -499,8 +514,9 @@ def collect_ops(
     except Exception:  # noqa: BLE001 - 运维状态失败不能拖垮 /state
         payload = {"collectedAt": int(moment), "error": "ops_collect_failed"}
     with _lock:
-        _cache["at"] = moment
-        _cache["value"] = payload
+        if int(_cache.get("gen", 0)) == start_gen:
+            _cache["at"] = moment
+            _cache["value"] = payload
     return payload
 
 
@@ -621,7 +637,7 @@ def collect_snapshot(
             except Exception:  # noqa: BLE001
                 failed = None
         if failed is None and systemd_view is None:
-            failed = _failed_units()
+            failed = _failed_units(user_mode=bool(getattr(paths, "systemctl_user", False)))
         if failed is not None:
             payload["failedUnits"] = failed
         return payload
@@ -632,6 +648,7 @@ def collect_snapshot(
 __all__ = [
     "collect_ops",
     "collect_snapshot",
+    "invalidate_ops_cache",
     "cpu",
     "memory",
     "disks",

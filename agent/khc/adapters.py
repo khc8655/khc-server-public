@@ -367,6 +367,7 @@ class Ctx:
         sleep: Callable[[float], None] = time.sleep,
         deadline: Optional[float] = None,
         systemd_view: Optional[Any] = None,
+        on_invalidate: Optional[Callable[[], None]] = None,
     ) -> None:
         self.paths = paths
         self.log = log or (lambda message: None)
@@ -382,6 +383,28 @@ class Ctx:
         self.deadline = deadline
         # 请求级统一 systemd 视图（仅默认 runner 生效；自定义假 runner 走原命令通道，#229）
         self.systemd_view = systemd_view
+        self._on_invalidate = on_invalidate
+
+    def remaining(self) -> Optional[float]:
+        """若存在 deadline，返回剩余秒数（下限 0.0）；否则返回 None。"""
+
+        if self.deadline is None:
+            return None
+        return max(0.0, self.deadline - time.monotonic())
+
+    def invalidate_cache(self) -> None:
+        """通知内核与 systemd 视图失效短缓存（用于写动作内部或后台看守线程，#231/N1/N3）。"""
+
+        if self.systemd_view is not None and callable(getattr(self.systemd_view, "invalidate", None)):
+            try:
+                self.systemd_view.invalidate()
+            except Exception:  # noqa: BLE001
+                pass
+        if callable(self._on_invalidate):
+            try:
+                self._on_invalidate()
+            except Exception:  # noqa: BLE001
+                pass
 
     # -- 路径便捷属性 -------------------------------------------------------
     @property
@@ -551,6 +574,25 @@ class Ctx:
         return result
 
     # -- systemd ------------------------------------------------------------
+    _SYSTEMCTL_MUTATING_SUBCOMMANDS = frozenset(
+        {
+            "start",
+            "stop",
+            "restart",
+            "reload",
+            "try-restart",
+            "reload-or-restart",
+            "try-reload-or-restart",
+            "enable",
+            "disable",
+            "mask",
+            "unmask",
+            "reset-failed",
+            "daemon-reload",
+            "daemon-reexec",
+        }
+    )
+
     def _systemctl_argv(self, *args: str) -> list[str]:
         prefix = ["systemctl"]
         if self.paths.systemctl_user:
@@ -558,7 +600,18 @@ class Ctx:
         return prefix + list(args)
 
     def systemctl(self, *args: str, check: bool = True) -> RunResult:
-        return self.run(self._systemctl_argv(*args), check=check)
+        subcmd = next((str(part) for part in args if not str(part).startswith("-")), "")
+        mutates = subcmd in self._SYSTEMCTL_MUTATING_SUBCOMMANDS
+        try:
+            return self.run(self._systemctl_argv(*args), check=check)
+        finally:
+            # #231/N1：start/stop/restart 等写操作后立即失效 SystemdView，
+            # 防止同一写动作内紧邻的 unit_active() 读到 2s 旧快照。
+            if mutates and self.systemd_view is not None and callable(getattr(self.systemd_view, "invalidate", None)):
+                try:
+                    self.systemd_view.invalidate()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def daemon_reload(self, *, check: bool = True) -> RunResult:
         return self.systemctl("daemon-reload", check=check)

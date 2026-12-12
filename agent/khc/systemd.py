@@ -13,9 +13,10 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
-from typing import Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 DEFAULT_VIEW_TTL = 2.0
+DEFAULT_FAILED_TTL = 10.0
 SYSTEMCTL_TIMEOUT = 2.5
 ACTIVE_STATES = frozenset({"active", "activating", "reloading"})
 
@@ -73,17 +74,24 @@ class SystemdView:
         *,
         user_mode: bool = False,
         ttl: float = DEFAULT_VIEW_TTL,
+        failed_ttl: float = DEFAULT_FAILED_TTL,
         clock: Callable[[], float] = time.monotonic,
         runner: Optional[Callable[[list[str], float], Optional[str]]] = None,
     ) -> None:
         self.user_mode = bool(user_mode)
         self.ttl = max(0.0, float(ttl))
+        self.failed_ttl = max(0.0, float(failed_ttl))
         self._clock = clock
         self._runner = runner or self._default_run
         self._lock = threading.Lock()
+        self._gen: int = 0
         self._cached_at: float = 0.0
         self._has_cache: bool = False
         self._units: Optional[dict[str, tuple[str, str, str]]] = None
+        self._inflight: Optional[tuple[int, threading.Event, dict[str, Any]]] = None
+        self._failed_at: float = 0.0
+        self._has_failed_cache: bool = False
+        self._failed_list: Optional[list[str]] = None
 
     @staticmethod
     def _default_run(argv: list[str], timeout: float) -> Optional[str]:
@@ -106,27 +114,69 @@ class SystemdView:
 
     def invalidate(self) -> None:
         with self._lock:
+            self._gen += 1
             self._has_cache = False
             self._units = None
             self._cached_at = 0.0
+            self._has_failed_cache = False
+            self._failed_list = None
+            self._failed_at = 0.0
 
     def snapshot(self, *, force: bool = False) -> Optional[dict[str, tuple[str, str, str]]]:
         now = float(self._clock())
+        wait_event: Optional[threading.Event] = None
+        wait_box: Optional[dict[str, Any]] = None
+        is_owner = False
+        start_gen = 0
+        own_event: Optional[threading.Event] = None
+        own_box: Optional[dict[str, Any]] = None
+
         with self._lock:
             if not force and self._has_cache and self.ttl > 0 and (now - self._cached_at) < self.ttl:
                 return dict(self._units) if self._units is not None else None
+            if not force and self._inflight is not None and self._inflight[0] == self._gen:
+                wait_event = self._inflight[1]
+                wait_box = self._inflight[2]
+            else:
+                start_gen = self._gen
+                own_event = threading.Event()
+                own_box = {"units": None}
+                self._inflight = (start_gen, own_event, own_box)
+                is_owner = True
 
-        stdout = self._runner(
-            [*self._prefix(), "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
-            SYSTEMCTL_TIMEOUT,
-        )
-        parsed = parse_list_units_output(stdout) if stdout is not None else None
-        captured_at = float(self._clock())
-        with self._lock:
-            self._has_cache = True
-            self._units = parsed
-            self._cached_at = captured_at
+        if not is_owner and wait_event is not None and wait_box is not None:
+            wait_event.wait(timeout=SYSTEMCTL_TIMEOUT + 1.0)
+            units = wait_box.get("units")
+            return dict(units) if isinstance(units, dict) else None
+
+        assert own_event is not None and own_box is not None
+        parsed: Optional[dict[str, tuple[str, str, str]]] = None
+        try:
+            stdout = self._runner(
+                [*self._prefix(), "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
+                SYSTEMCTL_TIMEOUT,
+            )
+            parsed = parse_list_units_output(stdout) if stdout is not None else None
+            own_box["units"] = parsed
+            captured_at = float(self._clock())
+            with self._lock:
+                # 仅在探测期间未发生 invalidate（generation 未变化）时回填缓存（#231/N3）
+                if self._gen == start_gen:
+                    self._has_cache = True
+                    self._units = parsed
+                    self._cached_at = captured_at
+                    if parsed is not None:
+                        self._has_failed_cache = True
+                        self._failed_list = sorted(
+                            name for name, (_load, active, _sub) in parsed.items() if active == "failed"
+                        )
+                        self._failed_at = captured_at
             return dict(parsed) if parsed is not None else None
+        finally:
+            with self._lock:
+                if self._inflight is not None and self._inflight[1] is own_event:
+                    self._inflight = None
+            own_event.set()
 
     @staticmethod
     def _normalize_unit(name: str) -> str:
@@ -173,11 +223,47 @@ class SystemdView:
         return sorted(matched)
 
     def failed_units(self, limit: int = 50, *, force: bool = False) -> Optional[list[str]]:
-        units = self.snapshot(force=force)
-        if units is None:
-            return None
-        failed = sorted(name for name, (_load, active, _sub) in units.items() if active == "failed")
-        return failed[: max(0, int(limit))]
+        """返回失败单元列表：优先命中全量视图或 10s 失败缓存，未命中时仅跑轻量 ``--state=failed``（#234）。"""
+
+        cap = max(0, int(limit))
+        now = float(self._clock())
+        with self._lock:
+            if not force and self._has_cache and self.ttl > 0 and (now - self._cached_at) < self.ttl:
+                if self._units is None:
+                    return None
+                failed = sorted(name for name, (_load, active, _sub) in self._units.items() if active == "failed")
+                return failed[:cap]
+            if (
+                not force
+                and self._has_failed_cache
+                and self.failed_ttl > 0
+                and (now - self._failed_at) < self.failed_ttl
+            ):
+                return None if self._failed_list is None else list(self._failed_list[:cap])
+            start_gen = self._gen
+
+        stdout = self._runner(
+            [*self._prefix(), "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"],
+            SYSTEMCTL_TIMEOUT,
+        )
+        if stdout is None:
+            parsed_failed: Optional[list[str]] = None
+        else:
+            units: list[str] = []
+            for raw_line in stdout.splitlines():
+                parts = raw_line.strip().split()
+                if parts and parts[0] in ("●", "*", "×", "○"):
+                    parts = parts[1:]
+                if parts:
+                    units.append(parts[0])
+            parsed_failed = sorted(set(units))
+        captured_at = float(self._clock())
+        with self._lock:
+            if self._gen == start_gen:
+                self._has_failed_cache = True
+                self._failed_list = parsed_failed
+                self._failed_at = captured_at
+        return None if parsed_failed is None else list(parsed_failed[:cap])
 
     def batch_show(
         self,

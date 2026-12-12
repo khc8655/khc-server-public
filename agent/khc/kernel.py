@@ -38,7 +38,7 @@ from .adapters import (
     unit_journal_tail,
     validate_config,
 )
-from . import hostfw
+from . import hostfw, ops
 from .systemd import SystemdView
 from .tasks import Task, TaskManager
 from .util import (
@@ -475,11 +475,10 @@ class IdempotencyStore:
     def put(self, scope: tuple[str, str, str], payload: Mapping[str, Any]) -> None:
         now = self._clock()
         with self._lock:
+            expired = [key for key, (deadline, _, _) in self._entries.items() if deadline <= now]
+            for key in expired:
+                self._entries.pop(key, None)
             self._entries[scope] = (now + self.ttl, copy.deepcopy(dict(payload)), False)
-            if len(self._entries) > 256:
-                expired = [key for key, (deadline, _, _) in self._entries.items() if deadline <= now]
-                for key in expired:
-                    self._entries.pop(key, None)
             self._save()
 
     def abort(self, scope: tuple[str, str, str]) -> None:
@@ -544,6 +543,7 @@ class Backup:
 @dataclass
 class _StatusJob:
     event: threading.Event = field(default_factory=threading.Event)
+    gen: int = 0
     ok: bool = False
     status: Optional[dict[str, Any]] = None
     error: Optional[str] = None
@@ -598,6 +598,7 @@ class Kernel:
         self.status_ttl = max(0.0, float(status_ttl))
 
         self._status_lock = threading.Lock()
+        self._status_gen: int = 0
         self._status_cache: dict[str, tuple[dict[str, Any], float]] = {}
         self._status_inflight: dict[str, _StatusJob] = {}
 
@@ -687,10 +688,12 @@ class Kernel:
     def _start_status_job(self, adapter: Adapter) -> _StatusJob:
         name = adapter.name
         with self._status_lock:
+            current_gen = self._status_gen
             existing = self._status_inflight.get(name)
-            if existing is not None:
+            # #231/N3：仅复用同一 generation 的在途探测，写后绝不复用写前发起的旧探测
+            if existing is not None and existing.gen == current_gen:
                 return existing
-            job = _StatusJob()
+            job = _StatusJob(gen=current_gen)
             self._status_inflight[name] = job
 
         def _worker() -> None:
@@ -700,7 +703,9 @@ class Kernel:
                 stored = copy.deepcopy(status)
                 captured_at = float(self.clock())
                 with self._status_lock:
-                    self._status_cache[name] = (stored, captured_at)
+                    # 仅在探测期间未发生 invalidate 时写入短缓存，杜绝在途旧值回填（#231/N3）
+                    if self._status_gen == job.gen:
+                        self._status_cache[name] = (stored, captured_at)
                     job.ok = True
                     job.status = stored
             except Exception as exc:  # noqa: BLE001 - 单个应用状态失败不能影响 /state
@@ -724,15 +729,17 @@ class Kernel:
         return job
 
     def invalidate_status_cache(self, app: Optional[str] = None) -> None:
-        """写动作完成后立即失效适配器状态短缓存与 systemd 视图（#229）。"""
+        """写动作完成后立即失效适配器状态短缓存、systemd 视图与 ops 缓存（#229/#231/#234）。"""
 
         with self._status_lock:
+            self._status_gen += 1
             if app is None:
                 self._status_cache.clear()
             else:
                 self._status_cache.pop(app, None)
         if self.systemd_view is not None:
             self.systemd_view.invalidate()
+        ops.invalidate_ops_cache()
 
     def adapter_state_entries(self, *, force: bool = False) -> list[dict[str, Any]]:
         adapters = self.adapters()
@@ -744,9 +751,11 @@ class Kernel:
         to_probe: list[Adapter] = []
         if not force and self.status_ttl > 0:
             with self._status_lock:
+                current_gen = self._status_gen
                 for adapter in adapters:
                     name = adapter.name
-                    if name in self._status_inflight:
+                    inflight = self._status_inflight.get(name)
+                    if inflight is not None and inflight.gen == current_gen:
                         to_probe.append(adapter)
                         continue
                     cached = self._status_cache.get(name)
@@ -857,11 +866,14 @@ class Kernel:
                         action,
                         body,
                         deadline=time.monotonic() + SYNC_DEADLINE_SECONDS,
+                        lock_domain=domain,
                     )
                 finally:
+                    # 无论成功或部分生效后抛错，写后统一失效缓存（#231/N3）
+                    self.invalidate_status_cache()
                     lock.release()
             else:
-                payload = self._run_sync(adapter, action, body)
+                payload = self._run_sync(adapter, action, body, lock_domain=domain)
 
             if scope is not None:
                 self.idem.put(scope, payload)
@@ -894,6 +906,7 @@ class Kernel:
         body: Mapping[str, Any],
         *,
         deadline: Optional[float] = None,
+        lock_domain: str = "net",
     ) -> dict[str, Any]:
         if action == "apply":
             return self._apply(adapter, body, deadline=deadline)
@@ -909,7 +922,8 @@ class Kernel:
         if not callable(handler):
             raise BadRequest(f"适配器没有实现动作 {action}", code="invalid_action")
         is_write_action = self._is_write(adapter, action, body, self._action_meta(adapter, action))
-        ports_before = self._ports_and_manifests_sig() if is_write_action else None
+        should_notify_ports = is_write_action and lock_domain == "net"
+        ports_before = self._ports_and_manifests_sig() if should_notify_ports else None
         ctx = self._ctx(deadline=deadline)
         try:
             result = handler(ctx, body)
@@ -925,9 +939,9 @@ class Kernel:
         result.setdefault("ok", True)
         if is_write_action:
             self.invalidate_status_cache()
-            # 仅在端口登记或应用清单确实变化时才通知 on_ports_changed（#229）
-            if self._ports_and_manifests_sig() != ports_before:
-                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            # 仅在 net 域且端口登记/应用清单/WG 配置确实变化时才通知 on_ports_changed（#229/#231 N4/N7/N8）
+            if should_notify_ports and self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name, deadline=deadline)
                 if sync_msgs:
                     result["warnings"] = [*(result.get("warnings") or []), *sync_msgs]
         return result
@@ -963,8 +977,10 @@ class Kernel:
                         progress=task.set_progress,
                         cancel_event=task.cancel_event,
                     )
-                    return self._run_task(adapter, action, body, ctx, task)
+                    return self._run_task(adapter, action, body, ctx, task, lock_domain=lock_domain)
                 finally:
+                    if write:
+                        self.invalidate_status_cache()
                     release_once()
 
             task_id = self.tasks.submit(adapter.name, action, runner, on_abort=release_once)
@@ -985,6 +1001,8 @@ class Kernel:
         body: Mapping[str, Any],
         ctx: Ctx,
         task: Task,
+        *,
+        lock_domain: str = "net",
     ) -> dict[str, Any]:
         ctx.log(f"{action} {adapter.name} 开始")
         ctx.set_progress(1)
@@ -1003,6 +1021,7 @@ class Kernel:
         if action == "uninstall":
             import inspect
 
+            ports_before = self._ports_and_manifests_sig()
             params = body.get("params")
             params = params if isinstance(params, Mapping) else {}
             purge = bool(body.get("purge", params.get("purge", False)))
@@ -1012,7 +1031,7 @@ class Kernel:
                 result = adapter.uninstall(ctx, purge=purge, purge_packages=purge_packages)
             else:
                 result = adapter.uninstall(ctx, purge=purge)
-            self._cleanup_app(adapter.name, ctx, purge=purge)
+            self._cleanup_app(adapter.name, ctx, purge=purge, ports_before=ports_before)
             ctx.set_progress(100)
             return self._normalize_task_result(result)
 
@@ -1026,14 +1045,15 @@ class Kernel:
         if not callable(handler):
             raise BadRequest(f"适配器没有实现动作 {action}", code="invalid_action")
         is_write_action = self._is_write(adapter, action, body, self._action_meta(adapter, action))
-        ports_before = self._ports_and_manifests_sig() if is_write_action else None
+        should_notify_ports = is_write_action and lock_domain == "net"
+        ports_before = self._ports_and_manifests_sig() if should_notify_ports else None
         result = handler(ctx, body)
         normalized = self._normalize_task_result(result)
         if is_write_action:
             self.invalidate_status_cache()
-            # 仅在端口登记或应用清单确实变化时才通知 on_ports_changed（#229）
-            if self._ports_and_manifests_sig() != ports_before:
-                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            # 仅在 net 域且端口登记/清单/WG 确实变化时才通知 on_ports_changed（#229/#231 N4/N7）
+            if should_notify_ports and self._ports_and_manifests_sig() != ports_before:
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name, deadline=ctx.deadline)
                 if sync_msgs:
                     normalized["warnings"] = [*(normalized.get("warnings") or []), *sync_msgs]
         ctx.set_progress(100)
@@ -1133,6 +1153,10 @@ class Kernel:
             else:
                 ports.append({"proto": item["proto"], "port": item["port"]})
 
+        # N4：在修改配置文件（如 /etc/wireguard/*.conf）与 ports.json 前采样签名，
+        # 确保 WG 接口变更、启用/停用或端口调整都能触发 on_ports_changed。
+        ports_before = self._ports_and_manifests_sig()
+
         # 可选前置钩子：文件渲染与 write 前置就绪（仅 apply 调用，plan 不触达）。
         self._before_apply(adapter, ctx, config=config, previous=previous_config)
 
@@ -1152,7 +1176,6 @@ class Kernel:
                 config=config,
                 previous=previous_config,
             )
-            ports_before = self._ports_and_manifests_sig()
             self.ports.register(adapter.name, rendered.ports)
             self.store.set_applied(adapter.name, new_rev, config)
             self.invalidate_status_cache()
@@ -1160,7 +1183,7 @@ class Kernel:
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
             if self._ports_and_manifests_sig() != ports_before:
-                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name, deadline=deadline)
                 if sync_msgs:
                     warnings = [*warnings, *sync_msgs]
             return {
@@ -1255,7 +1278,6 @@ class Kernel:
                 ) from exc
 
             # 成功提交
-            ports_before = self._ports_and_manifests_sig()
             self.ports.register(adapter.name, rendered.ports)
             self.store.set_applied(adapter.name, new_rev, config)
             self.invalidate_status_cache()
@@ -1264,7 +1286,7 @@ class Kernel:
             if fw_report is not None:
                 warnings = [*warnings, *fw_report.get("messages", [])]
             if self._ports_and_manifests_sig() != ports_before:
-                sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+                sync_msgs = self._notify_ports_changed(source_app=adapter.name, deadline=deadline)
                 if sync_msgs:
                     warnings = [*warnings, *sync_msgs]
             return {
@@ -1463,8 +1485,9 @@ class Kernel:
         manifest = target.manifest
         ctx = self._ctx(deadline=deadline)
         changes = self._backup_changes(target)
-        # 回滚前先记下当前配置的 release 声明（回滚后据此收敛自动放行规则）。
+        # 回滚前先记下当前配置的 release 声明与端口/网络配置签名。
         rolled_from_config = self.store.applied_config(adapter.name)
+        ports_before = self._ports_and_manifests_sig()
 
         try:
             self._restore_backup(
@@ -1487,7 +1510,6 @@ class Kernel:
         else:
             self.store.set_applied(adapter.name, int(prev_rev), prev_config if isinstance(prev_config, dict) else None)
 
-        ports_before = self._ports_and_manifests_sig()
         self.ports.release(adapter.name)
         if isinstance(prev_config, dict):
             try:
@@ -1506,7 +1528,7 @@ class Kernel:
         )
         fw_messages = fw_report.get("messages", []) if fw_report is not None else []
         if self._ports_and_manifests_sig() != ports_before:
-            sync_msgs = self._notify_ports_changed(source_app=adapter.name)
+            sync_msgs = self._notify_ports_changed(source_app=adapter.name, deadline=deadline)
             if sync_msgs:
                 fw_messages = [*fw_messages, *sync_msgs]
 
@@ -1531,8 +1553,16 @@ class Kernel:
     # ------------------------------------------------------------------
     # install / uninstall 的通用清理
     # ------------------------------------------------------------------
-    def _cleanup_app(self, app: str, ctx: Ctx, *, purge: bool = False) -> None:
-        ports_before = self._ports_and_manifests_sig()
+    def _cleanup_app(
+        self,
+        app: str,
+        ctx: Ctx,
+        *,
+        purge: bool = False,
+        ports_before: Optional[tuple[Any, ...]] = None,
+    ) -> None:
+        if ports_before is None:
+            ports_before = self._ports_and_manifests_sig()
         prev_config = self.store.applied_config(app)
         adapter = self._adapters.get(app)
         had_release = (
@@ -1557,7 +1587,7 @@ class Kernel:
             except Exception as exc:  # noqa: BLE001 - 清理失败只记录
                 LOG.warning("hostfw remove_release for %s failed: %s", app, exc)
         if self._ports_and_manifests_sig() != ports_before:
-            self._notify_ports_changed(source_app=app)
+            self._notify_ports_changed(source_app=app, deadline=ctx.deadline)
         if removed_snippet:
             try:
                 self._reload_caddy(ctx, required=False)
@@ -1594,6 +1624,7 @@ class Kernel:
             downloader=self.downloader,
             deadline=deadline,
             systemd_view=self.systemd_view,
+            on_invalidate=self.invalidate_status_cache,
         )
 
     def _config(
@@ -1978,7 +2009,7 @@ class Kernel:
             }
 
     def _ports_and_manifests_sig(self) -> tuple[Any, ...]:
-        """端口登记表与应用清单安装记录的轻量指纹，用于判断 on_ports_changed 是否需要触发（#229）。"""
+        """端口登记表、应用清单与主机网络配置（WG/sshd）的轻量指纹，用于判断 on_ports_changed（#229/#231 N4）。"""
 
         port_items = tuple(
             (item["proto"], item["port"], item["app"]) for item in self.ports.entries()
@@ -1999,10 +2030,49 @@ class Kernel:
                     manifest_items.append((f"{dirname}/{name}", int(st.st_mtime_ns), int(st.st_size)))
                 except OSError:
                     continue
-        return (port_items, tuple(manifest_items))
+        # N4：白名单防火墙规则还依赖 /etc/wireguard/*.conf（接口名与内网网段）及 sshd 监听端口
+        net_cfg_items: list[tuple[str, int, int]] = []
+        wg_dir = os.path.join(self.paths.etc_dir, "wireguard")
+        if os.path.isdir(wg_dir):
+            try:
+                wg_names = sorted(name for name in os.listdir(wg_dir) if name.endswith(".conf"))
+            except OSError:
+                wg_names = []
+            for name in wg_names:
+                full = os.path.join(wg_dir, name)
+                try:
+                    st = os.stat(full)
+                    net_cfg_items.append((f"wg/{name}", int(st.st_mtime_ns), int(st.st_size)))
+                except OSError:
+                    continue
+        sshd_main = os.path.join(self.paths.etc_dir, "ssh", "sshd_config")
+        try:
+            st = os.stat(sshd_main)
+            net_cfg_items.append(("ssh/sshd_config", int(st.st_mtime_ns), int(st.st_size)))
+        except OSError:
+            pass
+        sshd_drop = os.path.join(self.paths.etc_dir, "ssh", "sshd_config.d")
+        if os.path.isdir(sshd_drop):
+            try:
+                drop_names = sorted(name for name in os.listdir(sshd_drop) if name.endswith(".conf"))
+            except OSError:
+                drop_names = []
+            for name in drop_names:
+                full = os.path.join(sshd_drop, name)
+                try:
+                    st = os.stat(full)
+                    net_cfg_items.append((f"ssh/d/{name}", int(st.st_mtime_ns), int(st.st_size)))
+                except OSError:
+                    continue
+        return (port_items, tuple(manifest_items), tuple(net_cfg_items))
 
-    def _notify_ports_changed(self, *, source_app: str = "") -> list[str]:
-        """端口登记/清单应用变动后，通知实现了 ``on_ports_changed`` 钩子的适配器（内核不引用具体应用名）。"""
+    def _notify_ports_changed(
+        self,
+        *,
+        source_app: str = "",
+        deadline: Optional[float] = None,
+    ) -> list[str]:
+        """端口登记/清单应用变动后，通知实现了 ``on_ports_changed`` 钩子的适配器（继承调用方 deadline，#231/N8）。"""
 
         warnings: list[str] = []
         for candidate in self.adapters():
@@ -2012,7 +2082,7 @@ class Kernel:
             if not callable(hook):
                 continue
             try:
-                report = hook(self._ctx())
+                report = hook(self._ctx(deadline=deadline))
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("adapter %s on_ports_changed failed: %s", candidate.name, exc)
                 continue

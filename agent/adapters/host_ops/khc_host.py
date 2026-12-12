@@ -72,7 +72,12 @@ import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
 
-SCRIPT_VERSION = "1.12.5"
+try:  # pragma: no cover - 非 Unix 平台没有 fcntl
+    import fcntl  # type: ignore
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
+
+SCRIPT_VERSION = "1.12.6"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -469,6 +474,49 @@ def _fw_state_path() -> str:
     return os.path.join(_state_dir(), "fw.state.json")
 
 
+@contextlib.contextmanager
+def _fw_state_lock() -> Iterable[None]:
+    """串行化 fw.state.json 读改写的进程间文件锁（避免 fw.apply 与 __fw_sync_apps 竞态覆盖 pending，#231/N7c）。"""
+
+    if fcntl is None:
+        yield
+        return
+    state_dir = _state_dir()
+    try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    except OSError:
+        yield
+        return
+    lock_path = os.path.join(state_dir, ".fw.lock")
+    handle = None
+    try:
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
 def _fw_state_backup_path() -> str:
     return os.path.join(_state_dir(), "fw.state.backup.json")
 
@@ -631,12 +679,16 @@ class _OpsPaths:
 
 def _collect_ops_payload() -> dict[str, Any]:
     paths = _OpsPaths(_data_dir())
+    inproc = bool(getattr(_INPROC_CTX, "inproc", False))
+    systemd_view = getattr(_INPROC_CTX, "systemd_view", None) if inproc else None
+    # #234：进程内只读调用复用 Agent 的 SystemdView 与 5s ops 缓存，不再 force=True 触发额外 systemctl 与全量 fd 扫描
+    force = not inproc
     if _ops is not None:
-        return dict(_ops.collect_ops(paths, force=True))
+        return dict(_ops.collect_ops(paths, force=force, systemd_view=systemd_view))
     collector = globals().get("collect_ops")
     if not callable(collector):  # pragma: no cover - 打包不完整
         raise HostError("E_UNSUPPORTED", "采集函数缺失（脚本打包不完整）")
-    return dict(collector(paths, force=True))
+    return dict(collector(paths, force=force, systemd_view=systemd_view))
 
 
 def status_verb(
@@ -688,7 +740,7 @@ def _onboard_shell_state() -> Optional[dict[str, Any]]:
     if not user:
         return None
     record = ""
-    for line in _read_text(os.path.join(STATE_DIR, "original-shell")).splitlines():
+    for line in _read_text(os.path.join(_state_dir(), "original-shell")).splitlines():
         if line.startswith(user + ":"):
             record = line[len(user) + 1:]
             break
@@ -5483,27 +5535,37 @@ _VERB_HANDLERS = {
 }
 
 
+_FW_LOCK_VERBS = frozenset({"fw.apply", "fw.confirm", "__fw_rollback", "__fw_sync_apps"})
+
+
 def run_inproc_read(
     verb: str,
     params: Optional[Mapping[str, Any]] = None,
     *,
     state_dir: str,
     data_dir: str,
+    systemd_view: Any = None,
 ) -> dict[str, Any]:
-    """线程安全的 Agent 进程内只读动词入口（免子进程解释器启动，#229）。"""
+    """线程安全的 Agent 进程内只读动词入口（免子进程解释器启动，复用 SystemdView/ops 缓存，#229/#234）。"""
 
     clean = _as_text(verb)
     if clean not in PUBLIC_VERBS or clean in WRITE_VERBS:
         return fail("E_BAD_REQUEST", f"进程内通道仅允许只读动词: {clean}")
     prev_state = getattr(_INPROC_CTX, "state_dir", None)
     prev_data = getattr(_INPROC_CTX, "data_dir", None)
+    prev_inproc = getattr(_INPROC_CTX, "inproc", False)
+    prev_view = getattr(_INPROC_CTX, "systemd_view", None)
     _INPROC_CTX.state_dir = state_dir
     _INPROC_CTX.data_dir = data_dir
+    _INPROC_CTX.inproc = True
+    _INPROC_CTX.systemd_view = systemd_view
     try:
         return run_verb(clean, params)
     finally:
         _INPROC_CTX.state_dir = prev_state
         _INPROC_CTX.data_dir = prev_data
+        _INPROC_CTX.inproc = prev_inproc
+        _INPROC_CTX.systemd_view = prev_view
 
 
 def run_verb(verb: str, params: Optional[Mapping[str, Any]] = None, args: Optional[list[str]] = None) -> dict[str, Any]:
@@ -5517,6 +5579,9 @@ def run_verb(verb: str, params: Optional[Mapping[str, Any]] = None, args: Option
         return fail("E_NO_PRIV", "写操作需要 root（Peer 上通过 sudo 执行 khc-host）")
     try:
         payload = params if isinstance(params, Mapping) else {}
+        if clean in _FW_LOCK_VERBS:
+            with _fw_state_lock():
+                return handler(dict(payload), list(args or []))
         return handler(dict(payload), list(args or []))
     except HostError as exc:
         return fail(exc.code, exc.message)

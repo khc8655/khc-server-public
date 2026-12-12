@@ -1694,7 +1694,7 @@ class WireGuard(Adapter):
         if _config_needs_iptables(merged) and not _iptables_present(ctx):
             needed.append("iptables")
         if needed:
-            # 同步 apply 内补装系统包需控制在 Worker 60s 窗口内，超时时提示走异步安装任务
+            # 同步 apply 受 SYNC_DEADLINE_SECONDS（12s）预算约束，Ctx.run 会按剩余窗口截断超时；超时时提示走异步安装任务
             ensure_packages(ctx, needed, update_timeout=20.0, install_timeout=35.0)
 
     def render(self, ctx: Ctx, config: Mapping[str, Any]) -> list[File | Unit]:
@@ -2776,9 +2776,23 @@ class WireGuard(Adapter):
                 names.append(iface)
         return names
 
+    @staticmethod
+    def _load_host_fw_state(ctx: Ctx) -> Optional[Mapping[str, Any]]:
+        """读取主机防火墙状态文件：与 HostOps.self_state_dir(ctx) 保持一致，并兼容 /etc/khc-host（#231/N2）。"""
+
+        candidates = (
+            os.path.join(ctx.data, "host-ops", "fw-state", "fw.state.json"),
+            os.path.join(ctx.etc, "khc-host", "fw.state.json"),
+        )
+        for path in candidates:
+            state = load_json(path, default=None)
+            if isinstance(state, Mapping):
+                return state
+        return None
+
     def uninstall(self, ctx: Ctx, purge: bool = False, purge_packages: bool = False) -> dict[str, Any]:
-        # P1-2：白名单 + 关闭公网 SSH 时卸载 WireGuard 会导致自动同步防火墙后彻底锁死 SSH
-        fw_state = load_json(os.path.join(ctx.data, "host-ops", "fw.state.json"), default=None)
+        # P1-2 / #231 N2：白名单 + 关闭公网 SSH 时卸载 WireGuard 会导致自动同步防火墙后彻底锁死 SSH
+        fw_state = self._load_host_fw_state(ctx)
         if (
             isinstance(fw_state, Mapping)
             and fw_state.get("mode") == "allowlist"
@@ -3308,6 +3322,9 @@ class WireGuard(Adapter):
                     self._persist_rotations(active_ctx, iface)
                 except Exception as exc:  # noqa: BLE001 - tick 不能炸
                     LOG.warning("wireguard rotation persist failed: %s", exc)
+            # #231/N3：后台看守线程完成换钥/切换后通知内核失效状态短缓存
+            if callable(getattr(active_ctx, "invalidate_cache", None)):
+                active_ctx.invalidate_cache()
         return transitions
 
     def _latest_handshakes(self, ctx: Ctx, iface: str) -> dict[str, int]:

@@ -109,6 +109,17 @@ if [ "$PROFILE" = "system" ]; then
       log "已放开并删除 nftables 表: inet khc_fw"
     fi
   fi
+  # #225/#231：清理 KHC 自动放行写入的 iptables / ip6tables khc-auto:* 规则
+  for ipt in iptables ip6tables; do
+    if command -v "$ipt" >/dev/null 2>&1; then
+      while IFS= read -r rule_line; do
+        [ -n "$rule_line" ] || continue
+        del_args="${rule_line#-A }"
+        # shellcheck disable=SC2086
+        "$ipt" -D $del_args 2>/dev/null || true
+      done < <("$ipt" -S INPUT 2>/dev/null | grep 'khc-auto:' || true)
+    fi
+  done
   # ACME 续期 timer（install.sh --acme / --acme-dns 创建）：连同 service 一起清掉。
   # 证书文件本身保留——它可能还被 Caddy 或其它反代使用，删除属于破坏性动作。
   for unit in khc-acme-renew.timer khc-acme-renew.service; do

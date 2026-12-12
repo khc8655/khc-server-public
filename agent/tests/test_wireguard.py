@@ -2445,9 +2445,9 @@ class InstallUninstallTests(WireGuardTestBase):
         self.assertEqual(result["removedPackages"], ["wireguard-tools"])
 
     def test_uninstall_blocks_when_fw_allowlist_closes_public_ssh(self) -> None:
-        # P1-2：白名单 + 关闭公网 SSH 时禁止卸载 WireGuard，防止 SSH 锁死
+        # P1-2 / #231 N2：白名单 + 关闭公网 SSH 时禁止卸载 WireGuard（使用与 HostOps 一致的 fw-state 目录）
         self.apply()
-        fw_dir = os.path.join(self.ctx().data, "host-ops")
+        fw_dir = os.path.join(self.ctx().data, "host-ops", "fw-state")
         os.makedirs(fw_dir, exist_ok=True)
         with open(os.path.join(fw_dir, "fw.state.json"), "w", encoding="utf-8") as fh:
             json.dump({"mode": "allowlist", "closePublicSsh": True, "rules": []}, fh)
