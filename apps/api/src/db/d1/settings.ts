@@ -43,6 +43,29 @@ export class D1SettingsRepo implements SettingsRepo {
     ) as unknown;
   }
 
+  async getValues(keys: string[]): Promise<Map<string, unknown>> {
+    const unique = [...new Set(keys)];
+    const map = new Map<string, unknown>();
+    if (unique.length === 0) return map;
+    const placeholders = unique.map(() => '?').join(', ');
+    const result = await this.db
+      .prepare(`SELECT key, value_enc, updated_at FROM settings WHERE key IN (${placeholders})`)
+      .bind(...unique)
+      .all<SettingRow>();
+    const encKey = this.key();
+    const previousKey = this.enc?.previousKey;
+    await Promise.all(
+      (result.results ?? []).map(async (row) => {
+        const plain = await decryptSecret(encKey, row.value_enc, {
+          previousKey,
+          aad: `settings.value_enc|${row.key}`,
+        });
+        map.set(row.key, JSON.parse(plain) as unknown);
+      }),
+    );
+    return map;
+  }
+
   async put(key: string, value: unknown): Promise<Setting> {
     const now = nowSec();
     const encrypted = await encryptSecret(this.key(), JSON.stringify(value), {

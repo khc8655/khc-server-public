@@ -4,6 +4,7 @@ import { misconfigured, unauthorized } from '../lib/errors';
 import { timingSafeEqualString, verifyPassword } from '../lib/password';
 import {
   SESSION_COOKIE,
+  TOTP_SECRET_KEY,
   parseCookie,
   readSessionEpoch,
   verifySession,
@@ -35,7 +36,20 @@ export const requireAuth = createMiddleware<AppBindings>(async (c, next) => {
     const token = parseCookie(c.req.header('cookie'), SESSION_COOKIE);
     if (!token) throw unauthorized();
     const settings = c.get('settings');
-    const epoch = settings ? await runWithPrimaryD1(() => readSessionEpoch(settings)) : 0;
+    let epoch = 0;
+    if (settings) {
+      if (c.req.path === '/api/v1/auth/me') {
+        // #232 R2 / #233：/auth/me 冷启动时并行读取 epoch 与 TOTP 开关，消除两次串行 D1 往返
+        const [resolvedEpoch, totpSecret] = await Promise.all([
+          runWithPrimaryD1(() => readSessionEpoch(settings)),
+          settings.getValue(TOTP_SECRET_KEY),
+        ]);
+        epoch = resolvedEpoch;
+        c.set('totpEnabled', typeof totpSecret === 'string' && totpSecret.length > 0);
+      } else {
+        epoch = await runWithPrimaryD1(() => readSessionEpoch(settings));
+      }
+    }
     const session = await verifySession(secret, token, epoch);
     if (!session) throw unauthorized('会话已过期，请重新登录');
     c.set('user', { name: session.sub });

@@ -77,18 +77,30 @@ function createQueryRunner(
     },
     batch: async <T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> => {
       onExecuted?.();
-      // D1 batch 是隐式事务：任一语句失败，整批回滚
+      // D1 batch 是隐式事务：任一语句失败，整批回滚；支持 SELECT / RETURNING 返回 results 与 meta.changes
       raw.exec('BEGIN');
+      const out: D1Result<T>[] = [];
       try {
         for (const statement of statements as unknown as BoundStatement[]) {
-          raw.prepare(statement.__sql).run(...statement.__params);
+          const prepared = raw.prepare(statement.__sql);
+          if (/^\s*SELECT\b|\bRETURNING\b/i.test(statement.__sql)) {
+            const rows = prepared.all(...statement.__params) as T[];
+            out.push({ success: true, results: rows, meta: { changes: rows.length } } as unknown as D1Result<T>);
+          } else {
+            const info = prepared.run(...statement.__params);
+            out.push({
+              success: true,
+              results: [],
+              meta: { changes: Number(info?.changes ?? 0) },
+            } as unknown as D1Result<T>);
+          }
         }
         raw.exec('COMMIT');
       } catch (error) {
         raw.exec('ROLLBACK');
         throw error;
       }
-      return statements.map(() => ({ success: true }) as unknown as D1Result<T>);
+      return out;
     },
     exec: async (sql: string): Promise<D1ExecResult> => {
       onExecuted?.();

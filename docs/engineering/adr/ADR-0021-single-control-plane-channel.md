@@ -1,6 +1,6 @@
 # ADR-0021: 统一单控制面通道，下线浏览器直连 Agent
 
-- 状态：已接受
+- 状态：已接受（#227 补充：移除过时的 `BroadcastChannel` 协调，10s 快照仅在概况页、运维页或存在运行中任务时开启，其余页复用 `/overview` 首帧）
 - 日期：2026-11-18
 - 决策者：主人
 - 关联：`docs/design-v3.md`、`docs/data-layering.md`、ADR-0001、ADR-0012

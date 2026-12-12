@@ -31,7 +31,7 @@ import { assertSecureChannelForRawSecrets } from '../lib/secure-channel';
 import { HubUnreachableError } from '../lib/node-client';
 import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
-import { nodeToken, requireNode } from './helpers';
+import { invalidateCertsCache, nodeToken, requireNode } from './helpers';
 import { throwAgentError } from './nodes';
 
 /** 安装证书是同步写动作（写入 Agent TLS 目录 + SIGHUP），给足热重载时间 */
@@ -282,6 +282,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
           }
         : null,
     });
+    invalidateCertsCache(deps);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cert.create',
@@ -319,6 +320,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
         keyType: 'ec',
       },
     });
+    invalidateCertsCache(deps);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cert.issue_dns01',
@@ -369,6 +371,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
       issuer: 'acme',
     });
     if (!certificate) throw notFound('证书不存在');
+    invalidateCertsCache(deps);
     const syncResults = certificate.autoSync
       ? await syncCertificateToNodes(deps, c.env, certificate)
       : undefined;
@@ -403,6 +406,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     const body = await parseJsonBody(c, patchCertificateRequestSchema);
     const certificate = await deps.certs.setAutoSync(id, body.autoSync);
     if (!certificate) throw notFound('证书不存在');
+    invalidateCertsCache(deps);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cert.update_auto_sync',
@@ -442,6 +446,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
       ...(body.issuer === undefined ? {} : { issuer: body.issuer }),
     });
     if (!certificate) throw notFound('证书不存在');
+    invalidateCertsCache(deps);
     const syncResults = certificate.autoSync
       ? await syncCertificateToNodes(deps, c.env, certificate)
       : undefined;
@@ -493,6 +498,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const removed = await deps.certs.remove(id);
     if (!removed) throw notFound('证书不存在');
+    invalidateCertsCache(deps);
     await deps.audit.log({ actor: c.get('user').name, action: 'cert.delete', detail: { id } });
     return c.json({ ok: true });
   });

@@ -63,7 +63,7 @@ function substituteSecretRefs(
  * 配置/参数中的密钥引用（对适配器透明）：
  *   { "$cert": "cert_xxx" }   -> { domains, certPem, keyPem }
  *   { "$dnsCred": "dns.cf" }  -> 解密后的凭据对象
- * 先去重收集全部引用并并发查询一次，消除多站点引用同一证书时的 N+1 串行解密（#227）；缺失时 400。
+ * 先去重收集全部引用并通过单次 IN 查询批量取回（#227/#233）；缺失时 400。
  */
 export async function resolveSecretRefs(deps: AppDeps, value: unknown): Promise<unknown> {
   const certIds = new Set<string>();
@@ -74,22 +74,71 @@ export async function resolveSecretRefs(deps: AppDeps, value: unknown): Promise<
   const certMap = new Map<string, { domains: string[]; certPem: string; keyPem: string }>();
   const credMap = new Map<string, unknown>();
 
-  await Promise.all([
-    ...[...certIds].map(async (id) => {
-      const material = await deps.certs.material(id);
-      if (!material) throw badRequest('引用的证书不存在', { cert: id });
-      certMap.set(id, {
-        domains: material.domains,
-        certPem: material.certPem,
-        keyPem: material.keyPem,
-      });
-    }),
-    ...[...dnsCredKeys].map(async (key) => {
-      const credential = await deps.settings.getValue(key);
-      if (credential === null) throw badRequest('引用的凭据不存在', { setting: key });
-      credMap.set(key, credential);
-    }),
-  ]);
+  const certList = [...certIds];
+  const credList = [...dnsCredKeys];
 
+  const loadCerts = async (): Promise<void> => {
+    if (certList.length === 0) return;
+    if (deps.certs.materialsByIds) {
+      const fetched = await deps.certs.materialsByIds(certList);
+      for (const id of certList) {
+        const material = fetched.get(id);
+        if (!material) throw badRequest('引用的证书不存在', { cert: id });
+        certMap.set(id, {
+          domains: material.domains,
+          certPem: material.certPem,
+          keyPem: material.keyPem,
+        });
+      }
+      return;
+    }
+    await Promise.all(
+      certList.map(async (id) => {
+        const material = await deps.certs.material(id);
+        if (!material) throw badRequest('引用的证书不存在', { cert: id });
+        certMap.set(id, {
+          domains: material.domains,
+          certPem: material.certPem,
+          keyPem: material.keyPem,
+        });
+      }),
+    );
+  };
+
+  const loadCreds = async (): Promise<void> => {
+    if (credList.length === 0) return;
+    if (deps.settings.getValues) {
+      const fetched = await deps.settings.getValues(credList);
+      for (const key of credList) {
+        if (!fetched.has(key) || fetched.get(key) === null) {
+          throw badRequest('引用的凭据不存在', { setting: key });
+        }
+        credMap.set(key, fetched.get(key));
+      }
+      return;
+    }
+    await Promise.all(
+      credList.map(async (key) => {
+        const credential = await deps.settings.getValue(key);
+        if (credential === null) throw badRequest('引用的凭据不存在', { setting: key });
+        credMap.set(key, credential);
+      }),
+    );
+  };
+
+  await Promise.all([loadCerts(), loadCreds()]);
   return substituteSecretRefs(value, certMap, credMap);
+}
+
+/** 合并两份对象（如 params 与 config）的密钥引用，在一轮 IN 查询内统一解析（#233 O6）。 */
+export async function resolveSecretRefsPair(
+  deps: AppDeps,
+  first: unknown,
+  second: unknown,
+): Promise<[unknown, unknown]> {
+  const [resolvedFirst, resolvedSecond] = (await resolveSecretRefs(deps, [first, second])) as [
+    unknown,
+    unknown,
+  ];
+  return [resolvedFirst, resolvedSecond];
 }

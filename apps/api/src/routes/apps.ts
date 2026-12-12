@@ -21,7 +21,7 @@ import { nowSec } from '../lib/ids';
 import { parseJsonBody } from '../lib/validate';
 import { requireAuth } from '../middleware/auth';
 import { HubUnreachableError } from '../lib/node-client';
-import { resolveSecretRefs } from '../lib/secret-refs';
+import { resolveSecretRefs, resolveSecretRefsPair } from '../lib/secret-refs';
 import {
   assertSecureChannelForRawSecrets,
   assertSecureChannelForSecrets,
@@ -36,6 +36,7 @@ import {
   type PreparedManifestAction,
 } from '../lib/manifest-lifecycle';
 import {
+  forgetNode,
   getCachedAdapters,
   getNodeCached,
   nodeToken,
@@ -190,17 +191,39 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
   });
 
   router.get('/nodes/:id/apps/:app', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
-    const record = await deps.apps.get(node.id, c.req.param('app'));
-    if (!record) throw notFound('该应用尚未配置');
+    const nodeId = c.req.param('id');
+    // #233 O11：先直查 app_configs，命中即隐含节点存在（省 1 次往返）；仅未命中时查节点区分 404 语义
+    const record = await deps.apps.get(nodeId, c.req.param('app'));
+    if (!record) {
+      await getNodeCached(deps, nodeId);
+      throw notFound('该应用尚未配置');
+    }
     return c.json(appConfigResponseSchema.parse({ app: toPublicApp(record) }));
   });
 
   // 只写 D1 + revisions，不碰 Hub
   router.put('/nodes/:id/apps/:app', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
+    const node = await getNodeCached(deps, c.req.param('id'));
     const app = c.req.param('app');
     const body = await parseJsonBody(c, putAppConfigRequestSchema);
+    const actor = c.get('user').name;
+    const auditEntry = {
+      actor,
+      nodeId: node.id,
+      app,
+      action: 'app.config.put',
+    };
+    if (deps.apps.supportsAtomicPutAudit) {
+      const record = await deps.apps.put(node.id, app, {
+        config: body.config,
+        schemaVersion: body.schemaVersion,
+        note: body.note,
+        actor,
+        baseRev: body.baseRev,
+        audit: auditEntry,
+      });
+      return c.json(appConfigResponseSchema.parse({ app: toPublicApp(record) }));
+    }
     if (body.baseRev !== undefined) {
       const existing = await deps.apps.get(node.id, app);
       const currentRev = existing?.rev ?? 0;
@@ -212,13 +235,10 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
       config: body.config,
       schemaVersion: body.schemaVersion,
       note: body.note,
-      actor: c.get('user').name,
+      actor,
     });
     await deps.audit.log({
-      actor: c.get('user').name,
-      nodeId: node.id,
-      app,
-      action: 'app.config.put',
+      ...auditEntry,
       detail: { rev: record.rev },
     });
     return c.json(appConfigResponseSchema.parse({ app: toPublicApp(record) }));
@@ -242,12 +262,15 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
 
   // 转发给 Agent：plan/apply 同步；install/uninstall 返回 taskId
   router.post('/nodes/:id/apps/:app/:action', async (c) => {
-    const node = await requireNode(deps, c.req.param('id'));
+    const nodeId = c.req.param('id');
     const app = c.req.param('app');
     const action = c.req.param('action');
     if (!ACTION_PATTERN.test(action)) throw badRequest(`不支持的动作：${action}`);
 
-    const record = await deps.apps.get(node.id, app);
+    const [node, record] = await Promise.all([
+      getNodeCached(deps, nodeId),
+      deps.apps.get(nodeId, app),
+    ]);
     // plan/apply/rollback 需要已保存的配置；install/uninstall 及自定义动作允许无配置调用
     // （以便只装运行环境或清理节点上的残留服务/配置）。
     const needsConfig = ['plan', 'apply', 'rollback'].includes(action);
@@ -263,10 +286,13 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     } else {
       assertSecureChannelForSecrets(c.env, node, forwardConfig, body.params);
     }
-    // 转发前解析 $cert / $dnsCred 占位符（只发生在内存；缺失即 400，不调用 Agent）
-    // V2：app-catalog + manifestId 走声明式编排（预检 / 控制面步骤 / 版本协商）；v1 recipe 保持原样。
-    const resolvedParams = (await resolveSecretRefs(deps, body.params)) as Record<string, unknown>;
-    const token = await nodeToken(c.env, node);
+    // #233 O6：params 与 config 的 $cert / $dnsCred 占位符合并为一轮 IN 查询同时解析，同时并行解节点 token
+    const [[resolvedParams, resolvedConfig], token] = await Promise.all([
+      resolveSecretRefsPair(deps, body.params, forwardConfig) as Promise<
+        [Record<string, unknown>, Record<string, unknown>]
+      >,
+      nodeToken(c.env, node),
+    ]);
     let prepared: PreparedManifestAction | null = null;
     let actionParams: Record<string, unknown>;
     if (isManifestLifecycleAction(app, action, resolvedParams)) {
@@ -289,7 +315,7 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
       actionParams = await resolveManifestParams(deps, resolvedParams);
     }
     const payload = {
-      config: (await resolveSecretRefs(deps, forwardConfig)) as Record<string, unknown>,
+      config: resolvedConfig,
       expectRev: record?.rev ?? 0,
       // D-2/T2.2：携带节点当前纪元；Agent 发现与已存纪元不一致即判定旧纪元，
       // 清除 appliedRev 基线，让节点重建/恢复后的低 rev 重新下发不再 409。
@@ -387,23 +413,28 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
         });
       } else {
         const appliedRev = envelope.appliedRev ?? envelope.rev ?? payload.expectRev;
-        if (deps.apps.markApplied) {
-          await deps.apps.markApplied(node.id, app, appliedRev);
-        } else {
-          await deps.apps.setAppliedRev(node.id, app, appliedRev);
-          try {
-            await deps.apps.setLastApplyError(node.id, app, null);
-          } catch (writeError) {
-            console.warn('[apps] failed to clear last_apply_error', writeError);
-          }
-        }
-        await deps.audit.log({
+        const applyAudit = {
           actor: c.get('user').name,
           nodeId: node.id,
           app,
           action: 'app.apply',
           detail: { rev: appliedRev, route: response.route },
-        });
+        };
+        if (deps.apps.markAppliedWithAudit) {
+          await deps.apps.markAppliedWithAudit(node.id, app, appliedRev, applyAudit);
+        } else {
+          if (deps.apps.markApplied) {
+            await deps.apps.markApplied(node.id, app, appliedRev);
+          } else {
+            await deps.apps.setAppliedRev(node.id, app, appliedRev);
+            try {
+              await deps.apps.setLastApplyError(node.id, app, null);
+            } catch (writeError) {
+              console.warn('[apps] failed to clear last_apply_error', writeError);
+            }
+          }
+          await deps.audit.log(applyAudit);
+        }
       }
     } else if (action === 'uninstall' && envelope.ok) {
       // task 模式仅受理不代表卸载已完成：等 GET /tasks/:id 返回 done 时再清 appliedRev 并落审计
@@ -450,6 +481,9 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
     if (response.status >= 400) throwAgentError(response.status, response.body);
     const parsed = taskResponseSchema.parse(response.body);
     const taskApp = typeof parsed.task.app === 'string' ? parsed.task.app : '';
+    if (parsed.task.state === 'done' && (parsed.task.action === 'upgrade' || taskApp === 'agent')) {
+      forgetNode(deps, node.id);
+    }
     if (parsed.task.state === 'done' && parsed.task.action === 'uninstall' && taskApp) {
       const stored = await deps.apps.get(node.id, taskApp);
       if (stored && (stored.appliedRev !== null || stored.lastApplyError !== null)) {

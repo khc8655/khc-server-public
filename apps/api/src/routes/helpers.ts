@@ -1,12 +1,13 @@
-import type { Node } from '@khc/contracts';
+import type { Certificate, Node } from '@khc/contracts';
 import type { AppDeps, Env } from '../types';
-import type { NodeRepo, StoredNode } from '../domain/repos';
+import type { CertificateRepo, NodeRepo, StoredNode } from '../domain/repos';
 import { decryptSecret } from '../lib/crypto';
 import { misconfigured, notFound } from '../lib/errors';
 import { nowSec } from '../lib/ids';
 
 const NODE_CACHE_TTL_MS = 15_000;
 const ADAPTERS_CACHE_TTL_MS = 10 * 60_000;
+const CERTS_LIST_CACHE_TTL_MS = 5_000;
 
 interface NodeCacheEntry {
   node: StoredNode;
@@ -15,13 +16,44 @@ interface NodeCacheEntry {
 
 interface AdaptersCacheEntry {
   adapters: unknown[];
+  agentVersion: string | null;
+  at: number;
+}
+
+interface CertsCacheEntry {
+  certs: Certificate[];
   at: number;
 }
 
 const nodeReadCache = new WeakMap<NodeRepo, Map<string, NodeCacheEntry>>();
 const adaptersReadCache = new WeakMap<NodeRepo, Map<string, AdaptersCacheEntry>>();
+const observedAgentVersion = new WeakMap<NodeRepo, Map<string, string>>();
+const certsListCache = new WeakMap<CertificateRepo, CertsCacheEntry>();
 
-/** 获取 isolate 内 10 分钟 /adapters 缓存（Agent 版本未变时适配器清单静态不变，#227）。 */
+/** 记录节点最近观测到的 Agent 版本；版本变化时自动作废 /adapters 缓存（#233 R3）。 */
+export function observeNodeAgentVersion(
+  deps: AppDeps,
+  nodeId: string,
+  version: string | null | undefined,
+): void {
+  const clean = typeof version === 'string' ? version.trim() : '';
+  if (!clean) return;
+  let versions = observedAgentVersion.get(deps.nodes);
+  if (!versions) {
+    versions = new Map();
+    observedAgentVersion.set(deps.nodes, versions);
+  }
+  const prev = versions.get(nodeId);
+  if (prev !== clean) {
+    versions.set(nodeId, clean);
+    const cached = adaptersReadCache.get(deps.nodes)?.get(nodeId);
+    if (cached && cached.agentVersion !== clean) {
+      adaptersReadCache.get(deps.nodes)?.delete(nodeId);
+    }
+  }
+}
+
+/** 获取 isolate 内 10 分钟 /adapters 缓存（按 Agent 版本校验，升级后自动失效，#227/#233 R3）。 */
 export function getCachedAdapters(deps: AppDeps, nodeId: string): unknown[] | null {
   const entry = adaptersReadCache.get(deps.nodes)?.get(nodeId);
   if (!entry) return null;
@@ -29,16 +61,46 @@ export function getCachedAdapters(deps: AppDeps, nodeId: string): unknown[] | nu
     adaptersReadCache.get(deps.nodes)?.delete(nodeId);
     return null;
   }
+  const latestVersion = observedAgentVersion.get(deps.nodes)?.get(nodeId) ?? null;
+  if (latestVersion !== null && entry.agentVersion !== latestVersion) {
+    adaptersReadCache.get(deps.nodes)?.delete(nodeId);
+    return null;
+  }
   return entry.adapters;
 }
 
-export function setCachedAdapters(deps: AppDeps, nodeId: string, adapters: unknown[]): void {
+export function setCachedAdapters(
+  deps: AppDeps,
+  nodeId: string,
+  adapters: unknown[],
+  agentVersion?: string | null,
+): void {
   let map = adaptersReadCache.get(deps.nodes);
   if (!map) {
     map = new Map();
     adaptersReadCache.set(deps.nodes, map);
   }
-  map.set(nodeId, { adapters, at: Date.now() });
+  const version =
+    agentVersion !== undefined
+      ? agentVersion
+      : (observedAgentVersion.get(deps.nodes)?.get(nodeId) ?? null);
+  map.set(nodeId, { adapters, agentVersion: version, at: Date.now() });
+}
+
+/** isolate 内 5s 证书列表缓存（首页 N 节点并发 probe / overview 共享，避免重复全表读，#233 O10）。 */
+export async function getCertsCached(deps: AppDeps): Promise<Certificate[]> {
+  const now = Date.now();
+  const cached = certsListCache.get(deps.certs);
+  if (cached && now - cached.at < CERTS_LIST_CACHE_TTL_MS) {
+    return cached.certs;
+  }
+  const certs = await deps.certs.list();
+  certsListCache.set(deps.certs, { certs, at: now });
+  return certs;
+}
+
+export function invalidateCertsCache(deps: AppDeps): void {
+  certsListCache.delete(deps.certs);
 }
 
 /** 校验节点存在，返回内部记录（含 token 密文） */
@@ -72,6 +134,7 @@ export async function getNodeCached(deps: AppDeps, nodeId: string): Promise<Stor
 export function forgetNode(deps: AppDeps, nodeId: string): void {
   nodeReadCache.get(deps.nodes)?.delete(nodeId);
   adaptersReadCache.get(deps.nodes)?.delete(nodeId);
+  observedAgentVersion.get(deps.nodes)?.delete(nodeId);
 }
 
 /** 批量探活写回 lastSeenAt 后同步更新缓存对象，确保 60s 节流判断读取一致字段。 */

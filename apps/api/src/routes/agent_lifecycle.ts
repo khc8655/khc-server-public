@@ -494,6 +494,8 @@ export function agentLifecycleRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     if (response.status >= 400) throwAgentError(response.status, response.body);
     const parsed = agentUpgradeResponseSchema.parse(response.body);
+    // #233 R3：升级受理后立即清掉节点与 /adapters 缓存，避免重启后 10 分钟内读到旧适配器清单
+    forgetNode(deps, node.id);
 
     await deps.audit.log({
       actor: c.get('user').name,

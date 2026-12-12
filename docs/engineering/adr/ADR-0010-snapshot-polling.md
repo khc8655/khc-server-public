@@ -1,6 +1,6 @@
 # ADR-0010: 可见时 10s 快照轮询（收敛 SSE）
 
-- 状态：已接受（直连分支被 ADR-0021 取代：2026-11-18 起保留 10s 可见轮询与 60 次上限，统一经控制面 `/nodes/:id/snapshot` 转发）
+- 状态：已接受（直连与 `BroadcastChannel` 多标签协调已由 ADR-0021 与 #227 取代：保留 10s 可见轮询与 60 次上限，仅概况页/运维页或存在运行中任务时开启，统一经控制面 `/nodes/:id/snapshot` 转发）
 - 日期：2026-11-04
 - 决策者：主人
 - 关联：`docs/archive/2026-11/live-observation.md`、`docs/data-layering.md`、`docs/ui-redesign/page-specs.md`

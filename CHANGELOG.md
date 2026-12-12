@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.7] - 2026-12-12
+### Changed
+- 优化 Worker/D1 写路径与缓存（#233）：`/adapters` 缓存随 Agent 版本与升级失效；`PUT` 与 `apply` 合并为单批 `db.batch`（含原子 `baseRev` 与审计）。
+- `$cert`/`$dnsCred` 改为单次 `IN` 查询；`certs.list` 加 5s 缓存；单应用 GET 与 `/auth/me` 减少串行 D1 往返；同步 ADR 与测试文档。
+
 ## [0.64.6] - 2026-12-12
 ### Fixed
 - 修复 Agent 正确性缺陷（#231，Agent `0.23.1` / `khc-host` `1.12.6`）：`Ctx.systemctl` 写操作实时失效 `SystemdView`；修正 WG 卸载防锁死检查路径；内核与视图防在途竞态及失败路径统一失效。

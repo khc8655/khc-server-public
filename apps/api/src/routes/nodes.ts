@@ -6,7 +6,6 @@ import {
   nodeGeoIpResponseSchema,
   nodeListResponseSchema,
   nodeOverviewResponseSchema,
-  nodeProbeResponseSchema,
   nodeResponseSchema,
   nodeStateResponseSchema,
   nodeWithTokenResponseSchema,
@@ -43,8 +42,10 @@ import { HubUnreachableError, formatRouteErrors } from '../lib/node-client';
 import { classifyTlsProbe } from '../lib/tls-probe';
 import {
   forgetNode,
+  getCertsCached,
   getNodeCached,
   nodeToken,
+  observeNodeAgentVersion,
   requireNode,
   toPublicNode,
   touchNodeLastSeen,
@@ -366,6 +367,9 @@ async function fetchNodeState(
         // 拿到了响应 = TLS 握手已通过（https 时即证书有效）
         tls: classifyTlsProbe({ endpoint: probeEndpoint, reachable: true }),
       };
+    }
+    if (parsed.data.agent?.version) {
+      observeNodeAgentVersion(deps, node.id, parsed.data.agent.version);
     }
     if (parsed.data.agent?.capabilities?.appManifest) {
       recordNodeAppManifestCapabilities(
@@ -734,7 +738,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     const touchedNodeIds: string[] = [];
     const probedPublicIpByNode = new Map<string, string>();
     const configsPromise = deps.apps.listByNode(node.id);
-    const certsPromise = deps.certs.list();
+    const certsPromise = getCertsCached(deps);
     const item = await probeSingleNode(c.env, deps, node, {
       configs: configsPromise,
       certs: certsPromise,
@@ -799,7 +803,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
     const pendingBg: Promise<unknown>[] = [];
     const [configs, certs, stateResult] = await Promise.all([
       deps.apps.listByNode(node.id),
-      deps.certs.list(),
+      getCertsCached(deps),
       fetchNodeState(c.env, deps, node, {
         force: force === '1' || force === 'true',
         bypassCooldown: true,

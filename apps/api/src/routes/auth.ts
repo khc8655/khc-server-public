@@ -109,6 +109,10 @@ export function authRoutes(): Hono<AppBindings> {
   });
 
   router.get('/auth/me', requireAuth, async (c) => {
+    const preloaded = c.get('totpEnabled');
+    if (typeof preloaded === 'boolean') {
+      return c.json(meResponseSchema.parse({ user: c.get('user'), totpEnabled: preloaded }));
+    }
     const settings = c.get('settings');
     const stored = settings ? await settings.getValue(TOTP_SECRET_KEY) : null;
     const totpEnabled = typeof stored === 'string' && stored.length > 0;

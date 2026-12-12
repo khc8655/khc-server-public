@@ -79,5 +79,7 @@ export type AppBindings = {
     user: AuthUser;
     /** 由 createApp 注入，供会话版本校验与 TOTP 读写复用同一个 settings 仓库 */
     settings: SettingsRepo;
+    /** /auth/me 与 requireAuth 合并单次查询后回传的 TOTP 开关（#233/#232 R2） */
+    totpEnabled?: boolean;
   };
 };

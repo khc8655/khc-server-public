@@ -113,6 +113,10 @@ export interface PutAppConfigInput {
   schemaVersion: number;
   note?: string;
   actor: string;
+  /** 可选乐观锁：传入时由仓库在单次批处理内原子校验 rev，不符抛 409 Conflict（#233）。 */
+  baseRev?: number;
+  /** 可选审计条目：支持批处理的仓库（D1）与写入同批落库，减少一次串行往返（#233）。 */
+  audit?: AuditEntry;
 }
 
 export interface RevisionRecord extends Revision {
@@ -136,8 +140,12 @@ export interface AppConfigRepo {
   get(nodeId: string, app: string): Promise<AppConfigRecord | null>;
   /** 写入新配置：rev = 当前最大 rev + 1，同时落一条 revisions */
   put(nodeId: string, app: string, input: PutAppConfigInput): Promise<AppConfigRecord>;
+  /** 标记仓库的 put() 是否已原生支持在同批中处理 input.baseRev 与 input.audit。 */
+  readonly supportsAtomicPutAudit?: boolean;
   setAppliedRev(nodeId: string, app: string, rev: number | null): Promise<void>;
   markApplied?(nodeId: string, app: string, rev: number): Promise<void>;
+  /** 与审计日志合并为单次 db.batch 写入（#233）。 */
+  markAppliedWithAudit?(nodeId: string, app: string, rev: number, audit: AuditEntry): Promise<void>;
   /** 清空某个节点某应用的配置与修订历史（仅面板库，用于彻底重置）。 */
   delete(nodeId: string, app: string): Promise<boolean>;
   /** D6：写入/清除最近一次 apply 失败摘要 */
@@ -234,6 +242,8 @@ export interface CertificateRepo {
   setAutoSync(id: string, autoSync: boolean): Promise<Certificate | null>;
   /** 解密后的 PEM/KEY；供 Worker 解析 $cert 引用与管理员导出 */
   material(id: string): Promise<CertificateMaterial | null>;
+  /** 批量按 ID 查询并解密证书材料（单次 IN 查询，#233）。 */
+  materialsByIds?(ids: string[]): Promise<Map<string, CertificateMaterial>>;
   remove(id: string): Promise<boolean>;
 }
 
@@ -245,6 +255,8 @@ export interface SettingsRepo {
   list(): Promise<Setting[]>;
   /** 解密后的 JSON 值；不存在返回 null */
   getValue(key: string): Promise<unknown | null>;
+  /** 批量按 key 读取并解密设置（单次 IN 查询，#233）。 */
+  getValues?(keys: string[]): Promise<Map<string, unknown>>;
   put(key: string, value: unknown): Promise<Setting>;
   remove(key: string): Promise<boolean>;
 }

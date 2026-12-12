@@ -231,6 +231,36 @@ export class D1CertificateRepo implements CertificateRepo {
     };
   }
 
+  async materialsByIds(ids: string[]): Promise<Map<string, CertificateMaterial>> {
+    const unique = [...new Set(ids)];
+    const map = new Map<string, CertificateMaterial>();
+    if (unique.length === 0) return map;
+    const placeholders = unique.map(() => '?').join(', ');
+    const result = await this.db
+      .prepare(`SELECT ${COLUMNS} FROM certificates WHERE id IN (${placeholders})`)
+      .bind(...unique)
+      .all<CertificateRow>();
+    const options = { previousKey: this.enc?.previousKey };
+    const key = this.key();
+    await Promise.all(
+      (result.results ?? []).map(async (row) => {
+        const mapped = mapCertificate(row);
+        const [certPem, keyPem] = await Promise.all([
+          decryptSecret(key, row.cert_pem_enc, {
+            ...options,
+            aad: `certificates.cert_pem_enc|${row.id}`,
+          }),
+          decryptSecret(key, row.key_pem_enc, {
+            ...options,
+            aad: `certificates.key_pem_enc|${row.id}`,
+          }),
+        ]);
+        map.set(row.id, { id: row.id, domains: mapped.domains, certPem, keyPem });
+      }),
+    );
+    return map;
+  }
+
   async remove(id: string): Promise<boolean> {
     const existing = await this.get(id);
     if (!existing) return false;

@@ -161,8 +161,8 @@
 
 | 用例 | 期望 |
 |---|---|
-| 转发快照 | 经 Worker `/nodes/:id/snapshot` 转发，10s 一帧；非 force 并发请求在途去重并在完成后缓存 2s；浏览器超时 10s |
-| 多标签页 | BroadcastChannel 只允许 leader 发请求 |
+| 转发快照 | 经 Worker `/nodes/:id/snapshot` 转发，仅概况页、运维页或存在运行中任务时开启 10s 轮询（首帧复用 `/overview`）；非 force 并发请求在途去重并在完成后缓存 2s；浏览器超时 10s |
+| 作用域与可见性 | 页面隐藏即停、切回恢复；非指标页不轮询，仅展示最近采集时间 |
 | 停表与统一刷新 | 达到上限后 `HubBar` 显示「自动刷新已暂停 · 数据截至 …」，点击「刷新状态」同时强制重拉 `/overview?force=1` 并重启 10s 快照循环 |
 | 控制面探测失败但快照正常 | 显示“仅观测可达/未确认”，不误报永久离线；Agent HTTP 401/403/426 置 `reachable: false` |
 | `/state` 慢/超时 | 页面可重试，不把未返回当离线；其他节点不受影响 |
@@ -295,7 +295,7 @@
 | Cloudflare DNS/Tunnel 真实 API | 录制/回放 fixture + 可选 `CF_TOKEN` 的 opt-in 契约测试（权限不足/冲突/分页） |
 | WireGuard 换钥真实内核 | 真机 pending→cutover→confirm/cancel + 超时恢复 |
 | host-ops 全动作 E2E | 扩展现有脚本：文件/防火墙/cron/受保护单元负例 |
-| 多标签页/断网恢复 | BroadcastChannel leader、停表恢复、离线保存后回上线 |
+| 断网与停表恢复 | 停表恢复、隐藏切回恢复、离线保存后回上线 |
 | 限流跨 isolate | 基于 D1 的固定窗口并发测试 |
 | 浏览器交互自动化 | 关键路径（登录→建节点→发布站点→Peer→转发）用真实浏览器脚本回归 |
 | 性能预算 | `/state` P95、10s 快照请求量、首屏 bundle 大小阈值 |

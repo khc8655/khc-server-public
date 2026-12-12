@@ -3,13 +3,15 @@ import type {
   AppConfigRepo,
   AppConfigSummaryRow,
   AppSummaryRow,
+  AuditEntry,
   PutAppConfigInput,
   RevisionRecord,
 } from '../../domain/repos';
 import { decryptSecret, encryptSecret } from '../../lib/crypto';
-import { misconfigured } from '../../lib/errors';
+import { conflict, misconfigured } from '../../lib/errors';
 import { nowSec } from '../../lib/ids';
 import { summarizeAppConfig, type AppSummaryCounts } from '../../lib/node-summary';
+import { MAX_AUDIT_ROWS } from './audit';
 import { mapAppConfig, mapRevision, type AppConfigRow, type RevisionRow } from './rows';
 
 const CONFIG_COLUMNS =
@@ -24,6 +26,8 @@ export const MAX_REVISIONS_PER_APP = 50;
  * 读出时解密（兼容历史明文行）。Worker 本身不解析 config，只做搬运。
  */
 export class D1AppConfigRepo implements AppConfigRepo {
+  readonly supportsAtomicPutAudit = true;
+
   constructor(
     private readonly db: D1Database,
     private readonly encKey?: string,
@@ -177,53 +181,178 @@ export class D1AppConfigRepo implements AppConfigRepo {
     // 明文摘要只含模式与计数，供 GET /nodes 零解密派生；与 config 同一次写入落库。
     const summaryJson = JSON.stringify(summarizeAppConfig(app, input.config));
 
-    // B-3：rev 由 INSERT 语句内的子查询原子分配（SELECT MAX(rev)+1 与写入同一语句，
-    // 数据库级串行），RETURNING 拿回实际值——旧的"先读 MAX 再写"在读与写之间有真实
-    // 并发窗口（加密切割），两个并发保存会算出同一 rev，后者撞 revisions 主键整批失败。
-    const revRow = await this.db
-      .prepare(
-        `INSERT INTO revisions (node_id, app, rev, config_json, note, created_at)
-         VALUES (?, ?, (SELECT COALESCE(MAX(rev), 0) + 1 FROM revisions WHERE node_id = ? AND app = ?), ?, ?, ?)
-         RETURNING rev`,
-      )
-      .bind(nodeId, app, nodeId, app, configJson, input.note ?? null, now)
-      .first<{ rev: number }>();
-    const rev = revRow?.rev;
+    // #233 O5：带 baseRev 时在单次 db.batch 事务内完成乐观锁校验、app_configs 更新、revisions 写入、裁剪与审计，
+    // 消除旧的先 get 再 put 的竞态，并把 4–6 次串行 D1 往返压缩为 1 次。
+    if (input.baseRev !== undefined) {
+      const baseRev = input.baseRev;
+      const nextRev = baseRev + 1;
+      const upsertStmt =
+        baseRev === 0
+          ? this.db
+              .prepare(
+                `INSERT INTO app_configs (${CONFIG_COLUMNS}, summary_json)
+                 VALUES (?, ?, ?, ?, NULL, 1, NULL, NULL, ?, ?)
+                 ON CONFLICT(node_id, app) DO NOTHING
+                 RETURNING rev, applied_rev`,
+              )
+              .bind(nodeId, app, input.schemaVersion, configJson, now, summaryJson)
+          : this.db
+              .prepare(
+                `UPDATE app_configs
+                    SET schema_version = ?,
+                        config_json = ?,
+                        rev = ?,
+                        last_apply_error = NULL,
+                        updated_at = ?,
+                        summary_json = ?
+                  WHERE node_id = ? AND app = ? AND rev = ?
+                 RETURNING rev, applied_rev`,
+              )
+              .bind(input.schemaVersion, configJson, nextRev, now, summaryJson, nodeId, app, baseRev);
+
+      const stmts: D1PreparedStatement[] = [
+        upsertStmt,
+        // 仅当 app_configs 确实落成了本次唯一密文 (nextRev, configJson) 时才插入 revision（409 返回 0 行不落脏数据）
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO revisions (node_id, app, rev, config_json, note, created_at)
+             SELECT ?, ?, rev, ?, ?, ?
+               FROM app_configs
+              WHERE node_id = ? AND app = ? AND rev = ? AND config_json = ?`,
+          )
+          .bind(nodeId, app, configJson, input.note ?? null, now, nodeId, app, nextRev, configJson),
+      ];
+      if (nextRev > MAX_REVISIONS_PER_APP) {
+        stmts.push(
+          this.db
+            .prepare('DELETE FROM revisions WHERE node_id = ? AND app = ? AND rev <= ?')
+            .bind(nodeId, app, nextRev - MAX_REVISIONS_PER_APP),
+        );
+      }
+      if (input.audit) {
+        const auditDetail = JSON.stringify({ ...(input.audit.detail ?? {}), rev: nextRev });
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO audit (at, actor, node_id, app, action, detail_json)
+               SELECT ?, ?, ?, ?, ?, ?
+                 FROM app_configs
+                WHERE node_id = ? AND app = ? AND rev = ? AND config_json = ?`,
+            )
+            .bind(
+              now,
+              input.audit.actor,
+              input.audit.nodeId ?? nodeId,
+              input.audit.app ?? app,
+              input.audit.action,
+              auditDetail,
+              nodeId,
+              app,
+              nextRev,
+              configJson,
+            ),
+          this.db
+            .prepare(
+              'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
+            )
+            .bind(MAX_AUDIT_ROWS),
+        );
+      }
+
+      const results = await this.db.batch(stmts);
+      const rows = (results[0]?.results ?? []) as Array<{ rev: number; applied_rev: number | null }>;
+      const updated = rows[0];
+      if (!updated?.rev) {
+        const existing = await this.db
+          .prepare('SELECT rev FROM app_configs WHERE node_id = ? AND app = ?')
+          .bind(nodeId, app)
+          .first<{ rev: number }>();
+        const currentRev = existing?.rev ?? 0;
+        throw conflict(`配置版本已变更（期望 rev=${baseRev}，当前 rev=${currentRev}），请刷新后重试`);
+      }
+      return {
+        nodeId,
+        app,
+        schemaVersion: input.schemaVersion,
+        config: input.config,
+        secretsEnc: null,
+        rev: updated.rev,
+        appliedRev: updated.applied_rev ?? null,
+        lastApplyError: null,
+        updatedAt: now,
+      };
+    }
+
+    // 无 baseRev：单次 db.batch 事务完成 revisions 原子分配 rev + app_configs 单调 UPSERT + 裁剪 + 审计（#233 O5）
+    const stmts: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          `INSERT INTO revisions (node_id, app, rev, config_json, note, created_at)
+           VALUES (?, ?, (SELECT COALESCE(MAX(rev), 0) + 1 FROM revisions WHERE node_id = ? AND app = ?), ?, ?, ?)
+           RETURNING rev`,
+        )
+        .bind(nodeId, app, nodeId, app, configJson, input.note ?? null, now),
+      this.db
+        .prepare(
+          `INSERT INTO app_configs (${CONFIG_COLUMNS}, summary_json)
+           VALUES (?, ?, ?, ?, NULL, (SELECT MAX(rev) FROM revisions WHERE node_id = ? AND app = ?), NULL, NULL, ?, ?)
+           ON CONFLICT(node_id, app) DO UPDATE SET
+             schema_version = excluded.schema_version,
+             config_json = excluded.config_json,
+             rev = excluded.rev,
+             applied_rev = app_configs.applied_rev,
+             last_apply_error = NULL,
+             updated_at = excluded.updated_at,
+             summary_json = excluded.summary_json
+           WHERE excluded.rev > app_configs.rev
+           RETURNING rev, applied_rev`,
+        )
+        .bind(nodeId, app, input.schemaVersion, configJson, nodeId, app, now, summaryJson),
+      this.db
+        .prepare(
+          `DELETE FROM revisions
+            WHERE node_id = ? AND app = ?
+              AND rev <= COALESCE((SELECT MAX(rev) - ? FROM revisions WHERE node_id = ? AND app = ?), 0)`,
+        )
+        .bind(nodeId, app, MAX_REVISIONS_PER_APP, nodeId, app),
+    ];
+    if (input.audit) {
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO audit (at, actor, node_id, app, action, detail_json)
+             SELECT ?, ?, ?, ?, ?, json_object('rev', MAX(rev))
+               FROM revisions
+              WHERE node_id = ? AND app = ?`,
+          )
+          .bind(
+            now,
+            input.audit.actor,
+            input.audit.nodeId ?? nodeId,
+            input.audit.app ?? app,
+            input.audit.action,
+            nodeId,
+            app,
+          ),
+        this.db
+          .prepare(
+            'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
+          )
+          .bind(MAX_AUDIT_ROWS),
+      );
+    }
+
+    const results = await this.db.batch(stmts);
+    const revRows = (results[0]?.results ?? []) as Array<{ rev: number }>;
+    const rev = revRows[0]?.rev;
     if (!rev) throw new Error('rev 分配失败（revisions INSERT 未返回 rev）');
 
-    // app_configs 的 rev 只允许单调前进：并发保存时两条语句之间可能已有更大
-    // rev 落库，若无条件覆盖 config_json，就会出现"rev=6 但配置是 rev=5 的旧值"。
-    // WHERE + RETURNING 让数据库原子地判定是否写入；未写入则回读真实记录返回，
-    // 否则调用方会拿着落后于库里的 expectRev 去 apply，被 Agent 以 409 拒绝。
-    const upsert = await this.db
-      .prepare(
-        `INSERT INTO app_configs (${CONFIG_COLUMNS}, summary_json)
-         VALUES (?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?)
-         ON CONFLICT(node_id, app) DO UPDATE SET
-           schema_version = excluded.schema_version,
-           config_json = excluded.config_json,
-           rev = excluded.rev,
-           applied_rev = app_configs.applied_rev,
-           last_apply_error = NULL,
-           updated_at = excluded.updated_at,
-           summary_json = excluded.summary_json
-         WHERE excluded.rev > app_configs.rev
-         RETURNING rev, applied_rev`,
-      )
-      .bind(nodeId, app, input.schemaVersion, configJson, rev, now, summaryJson)
-      .first<{ rev: number; applied_rev: number | null }>();
-
+    const upsertRows = (results[1]?.results ?? []) as Array<{ rev: number; applied_rev: number | null }>;
+    const upsert = upsertRows[0];
     if (!upsert?.rev) {
       const current = await this.get(nodeId, app);
       if (!current) throw new Error('app_configs 写入后无法回读');
       return current;
-    }
-
-    if (rev > MAX_REVISIONS_PER_APP) {
-      await this.db
-        .prepare('DELETE FROM revisions WHERE node_id = ? AND app = ? AND rev <= ?')
-        .bind(nodeId, app, rev - MAX_REVISIONS_PER_APP)
-        .run();
     }
 
     return {
@@ -251,6 +380,31 @@ export class D1AppConfigRepo implements AppConfigRepo {
       .prepare('UPDATE app_configs SET applied_rev = ?, last_apply_error = NULL WHERE node_id = ? AND app = ?')
       .bind(rev, nodeId, app)
       .run();
+  }
+
+  async markAppliedWithAudit(nodeId: string, app: string, rev: number, audit: AuditEntry): Promise<void> {
+    await this.db.batch([
+      this.db
+        .prepare('UPDATE app_configs SET applied_rev = ?, last_apply_error = NULL WHERE node_id = ? AND app = ?')
+        .bind(rev, nodeId, app),
+      this.db
+        .prepare(
+          'INSERT INTO audit (at, actor, node_id, app, action, detail_json) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          nowSec(),
+          audit.actor,
+          audit.nodeId ?? nodeId,
+          audit.app ?? app,
+          audit.action,
+          audit.detail ? JSON.stringify(audit.detail) : null,
+        ),
+      this.db
+        .prepare(
+          'DELETE FROM audit WHERE id <= COALESCE((SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?), 0)',
+        )
+        .bind(MAX_AUDIT_ROWS),
+    ]);
   }
 
   async delete(nodeId: string, app: string): Promise<boolean> {
