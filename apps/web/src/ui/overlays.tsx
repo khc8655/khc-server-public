@@ -257,6 +257,7 @@ export interface DialogProps {
   footer: ReactNode;
   onClose: () => void;
   labelledBy?: string;
+  size?: 'default' | 'wide';
   /** 可选退出动画时长（毫秒）；默认生产 140ms、测试环境 0ms。 */
   exitDurationMs?: number;
 }
@@ -268,15 +269,16 @@ export function Dialog({
   footer,
   onClose,
   labelledBy,
+  size = 'default',
   exitDurationMs,
 }: DialogProps) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement | null>(null);
   const { present, closing, exitMs } = useOverlayPresence(open, exitDurationMs);
 
-  const snapshotRef = useRef({ title, children, footer, labelledBy });
+  const snapshotRef = useRef({ title, children, footer, labelledBy, size });
   if (open) {
-    snapshotRef.current = { title, children, footer, labelledBy };
+    snapshotRef.current = { title, children, footer, labelledBy, size };
   }
 
   const layer = useOverlayLayer(open, onClose);
@@ -293,7 +295,7 @@ export function Dialog({
 
   if (!present) return null;
 
-  const rendered = open ? { title, children, footer, labelledBy } : snapshotRef.current;
+  const rendered = open ? { title, children, footer, labelledBy, size } : snapshotRef.current;
   const durationStyle =
     closing && exitDurationMs !== undefined
       ? { animationDuration: `${Math.min(exitMs, DEFAULT_OVERLAY_EXIT_MS)}ms` }
@@ -310,6 +312,7 @@ export function Dialog({
       <div
         className={`ui-dialog${closing ? ' is-closing' : ''}`}
         style={durationStyle}
+        data-size={rendered.size}
         role={closing ? undefined : 'dialog'}
         aria-modal={closing ? undefined : true}
         aria-labelledby={closing ? undefined : (rendered.labelledBy ?? titleId)}
@@ -342,11 +345,11 @@ export interface ConfirmDialogProps {
   nameLabel?: string;
   /** 确认框内的额外选项（如“强制结束”勾选）；由调用方提供受控组件 */
   children?: ReactNode;
-  /**
-   * 确认按钮是否禁用。用于「必须勾选某项才能继续」的场景 ——
+  /** 确认按钮是否禁用。用于「必须勾选某项才能继续」的场景 ——
    * 光有一个确定按钮不够，用户会习惯性点过去（2026-11-16 U3）。
    */
   confirmDisabled?: boolean;
+  size?: 'default' | 'wide';
   onConfirm: () => Promise<void>;
   onCancel: () => void;
   exitDurationMs?: number;
@@ -364,6 +367,7 @@ export function ConfirmDialog({
   nameLabel,
   children,
   confirmDisabled = false,
+  size = 'default',
   onConfirm,
   onCancel,
   exitDurationMs,
@@ -391,6 +395,7 @@ export function ConfirmDialog({
     <Dialog
       open={open}
       title={title}
+      size={size}
       onClose={onCancel}
       exitDurationMs={exitDurationMs}
       footer={

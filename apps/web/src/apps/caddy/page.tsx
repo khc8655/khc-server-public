@@ -59,6 +59,7 @@ import {
   type CaddyValidateResult,
   type ExternalSiteBlock,
 } from '../../data/sites';
+import { findOrphanPeerSites } from '../../data/wireguardCleanup';
 import { paths } from '../../registry/routes';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
@@ -529,6 +530,21 @@ export default function SitesPage() {
   );
   const proxyRows = useMemo(() => rows.filter((row) => row.site.kind === 'proxy'), [rows]);
   const otherRows = useMemo(() => rows.filter((row) => row.site.kind !== 'proxy'), [rows]);
+  const orphanPeerSites = useMemo(
+    () =>
+      findOrphanPeerSites(
+        config,
+        wgQuery.data?.config ?? null,
+        wgRuntime ? wgRuntime.installed : wgQuery.data?.mode === 'caddy' ? false : null,
+      ),
+    [config, wgQuery.data?.config, wgQuery.data?.mode, wgRuntime],
+  );
+  const enabledOrphanPeerSites = useMemo(
+    () => orphanPeerSites.filter((site) => site.enabled),
+    [orphanPeerSites],
+  );
+  const [confirmDeleteOrphanSites, setConfirmDeleteOrphanSites] = useState(false);
+  const [orphanSitesBusy, setOrphanSitesBusy] = useState(false);
   const siteIssues = useMemo(
     () =>
       diagnoseSiteIssues({
@@ -1294,6 +1310,64 @@ export default function SitesPage() {
     }
   };
 
+  const removeOrphanPeerSites = async () => {
+    if (orphanPeerSites.length === 0) {
+      setConfirmDeleteOrphanSites(false);
+      return;
+    }
+    const dropSet = new Set(orphanPeerSites.map((site) => site.name));
+    const count = orphanPeerSites.length;
+    try {
+      const nextConfig: CaddyConfig = {
+        sites: config.sites.filter((site) => !dropSet.has(site.name)),
+      };
+      const saved = await saveCaddyConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
+      try {
+        await applyActionOnly();
+      } catch (err) {
+        try {
+          const rolledBack = await saveCaddyConfig(hubId, config);
+          writeBackAppConfig(queryClient, hubId, rolledBack);
+        } catch {
+          /* 回滚失败不掩盖原始错误 */
+        }
+        throw err;
+      }
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
+      setConfirmDeleteOrphanSites(false);
+      toast.show({ message: fmt(zh.sites.orphanPeerSitesDeletedToast, { count }) });
+      void invalidateState();
+    } catch (error) {
+      throw new Error(message(error, zh.sites.createFailed));
+    }
+  };
+
+  const disableOrphanPeerSites = async () => {
+    if (unreachable || orphanSitesBusy || enabledOrphanPeerSites.length === 0) return;
+    setPageError(null);
+    setOrphanSitesBusy(true);
+    const disableSet = new Set(enabledOrphanPeerSites.map((site) => site.name));
+    const count = enabledOrphanPeerSites.length;
+    try {
+      const nextConfig: CaddyConfig = {
+        sites: config.sites.map((site) =>
+          disableSet.has(site.name) ? { ...site, enabled: false } : site,
+        ),
+      };
+      const saved = await saveCaddyConfig(hubId, nextConfig);
+      writeBackAppConfig(queryClient, hubId, saved);
+      await applyActionOnly();
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
+      toast.show({ message: fmt(zh.sites.orphanPeerSitesDisabledToast, { count }) });
+      void invalidateState();
+    } catch (error) {
+      setPageError(message(error, zh.sites.actionFailed));
+    } finally {
+      setOrphanSitesBusy(false);
+    }
+  };
+
   const serviceFailure = (envelope: CaddyEnvelope, fallback: string): ServiceError => ({
     message: envelope.error?.message ?? fallback,
     details: envelope.error?.details
@@ -1963,6 +2037,43 @@ export default function SitesPage() {
       priority: 3,
     });
   }
+  if (orphanPeerSites.length > 0) {
+    banners.push({
+      key: 'orphan-peer-sites',
+      tone: 'warn',
+      title: fmt(zh.sites.orphanPeerSitesTitle, { count: orphanPeerSites.length }),
+      description: fmt(zh.sites.orphanPeerSitesDesc, {
+        list: orphanPeerSites
+          .map((site) =>
+            site.domains.length > 0 ? `${site.name} (${site.domains[0]})` : site.name,
+          )
+          .join('、'),
+      }),
+      action: (
+        <Row gap={2}>
+          <Button
+            label={zh.sites.orphanPeerSitesDeleteAction}
+            variant="danger"
+            size="sm"
+            disabled={unreachable || orphanSitesBusy}
+            disabledReason={writeDisabledReason}
+            onClick={() => setConfirmDeleteOrphanSites(true)}
+          />
+          {enabledOrphanPeerSites.length > 0 ? (
+            <Button
+              label={zh.sites.orphanPeerSitesDisableAction}
+              size="sm"
+              loading={orphanSitesBusy}
+              disabled={unreachable}
+              disabledReason={writeDisabledReason}
+              onClick={() => void disableOrphanPeerSites()}
+            />
+          ) : null}
+        </Row>
+      ),
+      priority: 3.5,
+    });
+  }
   if (unapplied) {
     banners.push({
       key: 'unapplied',
@@ -2546,6 +2657,24 @@ export default function SitesPage() {
             toast.show({ message: zh.sites.appliedToast });
             void refreshAfterApply(true);
           }}
+        />
+      ) : null}
+
+      {confirmDeleteOrphanSites ? (
+        <ConfirmAction
+          open
+          action={action('site.delete')}
+          title={fmt(zh.sites.orphanPeerSitesDeleteTitle, { count: orphanPeerSites.length })}
+          body={fmt(zh.sites.orphanPeerSitesDeleteBody, {
+            list: orphanPeerSites
+              .map((site) =>
+                site.domains.length > 0 ? `${site.name} (${site.domains[0]})` : site.name,
+              )
+              .join('、'),
+          })}
+          confirmLabel={zh.sites.orphanPeerSitesDeleteConfirm}
+          onCancel={() => setConfirmDeleteOrphanSites(false)}
+          onConfirm={removeOrphanPeerSites}
         />
       ) : null}
 

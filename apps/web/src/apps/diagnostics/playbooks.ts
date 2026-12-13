@@ -162,8 +162,15 @@ function buildPendingApplyPlaybook(
   if (errorCode === 'hub_unreachable' || /hub_unreachable|unreachable|不可达/.test(rawDetail)) {
     causes.push('控制面与节点之间的直连或隧道请求超时');
   }
-  if (errorCode === 'wireguard_dir_missing' || /wireguard_dir_missing|\/etc\/wireguard/.test(rawDetail)) {
-    causes.push('/etc/wireguard 目录缺失或权限异常，导致写入配置失败');
+  if (
+    errorCode === 'wireguard_dir_missing' ||
+    errorCode === 'wireguard_dir_readonly' ||
+    /wireguard_dir_missing|wireguard_dir_readonly|Read-only file system.*wireguard|\/etc\/wireguard/.test(rawDetail)
+  ) {
+    causes.push('/etc/wireguard 目录缺失或在 Agent 沙箱内为只读（常见于装完组件后未重启 khc-agent）');
+  }
+  if (isWg && /Permission denied|apparmor|wg-quick strip/i.test(rawDetail)) {
+    causes.push('系统 AppArmor（如 Ubuntu 26.04 的 wg-quick/wg 策略）拦截了非 /etc/wireguard 目录下的临时文件读取');
   }
   if (isWg) {
     causes.push(
@@ -255,8 +262,23 @@ const ADAPTER_PLAYBOOKS: Record<string, AdapterPlaybookBuilder> = {
     causes: ['/etc/wireguard 目录不存在或权限不正确', '系统未安装 WireGuard 基础包'],
     steps: [
       { text: '检查 /etc/wireguard 目录权限与内容', command: 'ls -ld /etc/wireguard' },
+      { text: '补建目录并重启 khc-agent 刷新沙箱挂载', command: 'sudo install -d -m 0700 /etc/wireguard && sudo systemctl restart khc-agent' },
     ],
     links: [{ label: '前往内网穿透页安装/修复', to: `/hubs/${enc}/wireguard` }],
+  }),
+
+  'khc.wireguard.wireguard_dir_readonly': (enc, check) => ({
+    rootCause: check.detail,
+    impact: 'Agent 沙箱对 /etc/wireguard 为只读挂载，下发 WireGuard 配置会触发 Read-only file system 失败。',
+    causes: [
+      'khc-agent 启动时 /etc/wireguard 尚不存在，systemd 跳过了 ReadWritePaths=-/etc/wireguard 挂载',
+      '通过组件安装 wireguard-tools 后尚未重启 khc-agent 刷新 mount namespace',
+    ],
+    steps: [
+      { text: '确认 unit 的 ReadWritePaths 包含 /etc/wireguard', command: 'grep ReadWritePaths /etc/systemd/system/khc-agent.service' },
+      { text: '重启 khc-agent 刷新沙箱只读挂载', command: 'sudo systemctl restart khc-agent' },
+    ],
+    links: [{ label: '前往内网穿透页自动修复', to: `/hubs/${enc}/wireguard` }],
   }),
 
   'khc.wireguard.port_conflict': (enc, check) => ({

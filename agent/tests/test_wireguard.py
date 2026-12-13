@@ -3178,3 +3178,96 @@ class IptablesAutoHealAndJournalTests(WireGuardTestBase):
         self.assertTrue(self.runner.called("systemctl", "stop", "wg-quick@khc0.service"))
         self.assertTrue(self.runner.called("systemctl", "disable", "wg-quick@khc0.service"))
         self.assertTrue(self.runner.called("systemctl", "reset-failed", "wg-quick@khc0.service"))
+
+    def test_status_reports_readonly_conf_dir_as_problem(self) -> None:
+        with mock.patch("adapters.wireguard._is_dir_writable", return_value=False):
+            status = self.adapter.status(self.ctx())
+        self.assertTrue(status["confDirPresent"])
+        self.assertFalse(status["confDirWritable"])
+        problems = {item["code"]: item for item in status.get("problems") or []}
+        self.assertIn("wireguard_dir_readonly", problems)
+        self.assertEqual(problems["wireguard_dir_readonly"]["severity"], "error")
+        self.assertEqual(problems["wireguard_dir_readonly"]["action"]["id"], "app.install")
+
+    def test_render_rejects_clearly_when_conf_dir_readonly(self) -> None:
+        with mock.patch("adapters.wireguard._is_dir_writable", return_value=False):
+            with self.assertRaises(ValidationFailed) as caught:
+                self.adapter.render(self.ctx(), self.config())
+        self.assertEqual(caught.exception.code, "wireguard_dir_readonly")
+        self.assertIn("systemctl restart khc-agent", caught.exception.message)
+
+    def test_validate_uses_conf_dir_hidden_subdir_for_apparmor_and_surfaces_stderr(self) -> None:
+        wg_dir = os.path.realpath(os.path.join(self.paths.etc_dir, "wireguard"))
+        seen_probes: list[str] = []
+
+        def inspect_strip(cmd: list[str]) -> RunResult | None:
+            if cmd[:2] == ["wg-quick", "strip"]:
+                seen_probes.append(os.path.realpath(cmd[2]))
+                return RunResult(cmd=cmd, rc=0, stdout="[Interface]\nPrivateKey = x\n")
+            return None
+
+        self.runner.overrides.append(inspect_strip)
+        self.apply()
+        self.assertEqual(len(seen_probes), 1)
+        self.assertTrue(seen_probes[0].startswith(wg_dir + os.sep))
+        self.assertIn(".khc-wg-validate-", seen_probes[0])
+        self.assertTrue(seen_probes[0].endswith(os.sep + "wg0.conf"))
+        # 校验临时目录用完必须清理，且不污染 /etc/wireguard 扫描
+        self.assertFalse(os.path.exists(os.path.dirname(seen_probes[0])))
+
+        # wg-quick strip 失败时应把 stderr 摘要透出到错误消息里
+        self.runner.overrides.clear()
+        self.runner.fail(
+            lambda cmd: cmd[:2] == ["wg-quick", "strip"],
+            rc=1,
+            stderr="/usr/bin/wg-quick: line 40: /etc/wireguard/wg0.conf: Permission denied\n",
+        )
+        with self.assertRaises(ValidationFailed) as caught:
+            self.apply(self.config(interface={"listenPort": 51821}), rev=2)
+        self.assertIn("Permission denied", caught.exception.message)
+
+    def test_sync_conf_uses_conf_dir_hidden_subdir_for_apparmor(self) -> None:
+        wg_dir = os.path.realpath(os.path.join(self.paths.etc_dir, "wireguard"))
+        self.apply()
+        seen_sync_paths: list[str] = []
+
+        def inspect_sync(cmd: list[str]) -> RunResult | None:
+            if cmd[:2] == ["wg", "syncconf"]:
+                seen_sync_paths.append(os.path.realpath(cmd[3]))
+                return RunResult(cmd=cmd, rc=0)
+            return None
+
+        self.runner.overrides.append(inspect_sync)
+        self.adapter._sync_conf(self.ctx(), "wg0")
+        self.assertEqual(len(seen_sync_paths), 1)
+        self.assertTrue(seen_sync_paths[0].startswith(wg_dir + os.sep))
+        self.assertIn(".khc-wg-syncconf-", seen_sync_paths[0])
+        self.assertFalse(os.path.exists(os.path.dirname(seen_sync_paths[0])))
+
+    def test_install_refreshes_readonly_sandbox_and_patches_unit(self) -> None:
+        unit_path = self.paths.unit_file("khc-agent.service")
+        os.makedirs(os.path.dirname(unit_path), exist_ok=True)
+        with open(unit_path, "w", encoding="utf-8") as handle:
+            handle.write("[Service]\nProtectSystem=full\nReadWritePaths=/etc/khc /etc/khc-agent\n")
+        wg_dir = os.path.join(self.paths.etc_dir, "wireguard")
+        with mock.patch("adapters.wireguard.which_wg_quick", return_value="/usr/bin/wg-quick"):
+            with mock.patch("adapters.wireguard._iptables_present", return_value=True):
+                with mock.patch("adapters.wireguard._is_dir_writable", return_value=False):
+                    result = self.adapter.install(self.ctx(), self.config())
+        self.assertTrue(result.get("sandboxRefreshScheduled"))
+        with open(unit_path, "r", encoding="utf-8") as handle:
+            unit_text = handle.read()
+        self.assertIn(f"-{wg_dir}", unit_text)
+        self.assertTrue(self.runner.called("systemctl", "daemon-reload"))
+        self.assertTrue(self.runner.called("systemd-run", "restart", "khc-agent.service"))
+
+    def test_uninstall_purge_packages_recreates_removed_conf_dir(self) -> None:
+        wg_dir = os.path.join(self.paths.etc_dir, "wireguard")
+
+        def fake_remove(_ctx: Ctx, _pkgs: list[str]) -> dict[str, str]:
+            shutil.rmtree(wg_dir, ignore_errors=True)
+            return {"wireguard-tools": "apt-get"}
+
+        with mock.patch("adapters.wireguard.remove_packages", side_effect=fake_remove):
+            self.adapter.uninstall(self.ctx(), purge=True, purge_packages=True)
+        self.assertTrue(os.path.isdir(wg_dir))
