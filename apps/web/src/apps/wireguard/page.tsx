@@ -95,6 +95,20 @@ import { toErrorText } from '../../i18n/errors';
 import { PeerOpsPanel } from '../host-ops/PeerOpsPanel';
 import { installTaskText } from '../installTaskText';
 import { ForwardsCard } from './ForwardsCard';
+import {
+  PeerDeleteConfirmDialog,
+  PeerUninstallResultDialog,
+  WgUninstallConfirmDialog,
+  type PeerUninstallResultState,
+} from './CleanupDialogs';
+import {
+  executeDependencyCleanup,
+  prefetchPeerUninstallItem,
+  prefetchWgUninstallPeerItems,
+  type CleanupOptions,
+  type PeerDeleteImpact,
+  type WgUninstallImpact,
+} from '../../data/wireguardCleanup';
 
 const EMPTY_CONFIG = normalizeWgConfig(null);
 const PEER_NAME_RE = /^[A-Za-z0-9_.@-]{1,32}$/;
@@ -170,6 +184,7 @@ interface LifecycleTaskState {
   kind: 'install' | 'uninstall';
   purge?: boolean;
   response: TaskResponse;
+  peerUninstallResult?: PeerUninstallResultState | null;
 }
 
 interface ExportState {
@@ -442,11 +457,15 @@ export default function WireGuardPage() {
   const [uninstallPurgePackages, setUninstallPurgePackages] = useState(true);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleTask, setLifecycleTask] = useState<LifecycleTaskState | null>(null);
+  const [uninstallResult, setUninstallResult] = useState<PeerUninstallResultState | null>(null);
+  const [uninstallResultOpen, setUninstallResultOpen] = useState(false);
   const handledTaskIdsRef = useRef<Set<string>>(new Set());
 
-  // 切换节点时清空上一节点的安装/卸载任务，防止旧 taskId 轮询新节点（#226）
+  // 切换节点时清空上一节点的安装/卸载任务与卸载结果，防止旧 taskId 轮询新节点（#226）
   useEffect(() => {
     setLifecycleTask((prev) => (prev && prev.hubId === hubId ? prev : null));
+    setUninstallResult((prev) => (prev && prev.hubId === hubId ? prev : null));
+    setUninstallResultOpen(false);
   }, [hubId]);
 
   const liveRotation = rotationState
@@ -517,20 +536,71 @@ export default function WireGuardPage() {
     }
   };
 
-  const submitUninstall = async () => {
+  const submitUninstall = async ({
+    impact,
+    options,
+  }: {
+    impact: WgUninstallImpact | null;
+    options: CleanupOptions;
+  }) => {
     const purge = uninstallPurge;
     const purgePackages = canPkgInstall && uninstallPurgePackages;
-    setUninstallConfirm(false);
     setActionError(null);
     setLifecycleBusy(true);
     try {
+      const targetPeers = impact?.peers ?? config.peers;
+      // 1) 卸载前先预取所有受影响 Peer 的一键卸载脚本（含 host-ops 合并）
+      const peerItems = await prefetchWgUninstallPeerItems(
+        hubId,
+        targetPeers,
+        impact?.hostOpsConfig ?? null,
+      );
+      // 2) 执行勾选的联动清理（端口转发、已发布应用/站点、host-ops）
+      const summary = impact
+        ? await executeDependencyCleanup(
+            hubId,
+            queryClient,
+            {
+              forwards: impact.forwards,
+              sites: impact.sites,
+              hostOpsPeerNames: impact.hostOpsPeers,
+              forwardConfig: impact.forwardConfig,
+              caddyConfig: impact.caddyConfig,
+              hostOpsConfig: impact.hostOpsConfig,
+            },
+            options,
+          )
+        : null;
+      summary?.fwMessages.forEach((message) => toast.show({ message }));
+
+      // 3) 卸载节点 WireGuard 服务
       const envelope = await runWireGuardAction(hubId, 'uninstall', { purge, purgePackages });
       if (!envelope.ok) {
-        throw new Error(envelopeErrorText(envelope) ?? envelope.error?.message ?? zh.wireguard.uninstallFailed);
+        throw new Error(
+          envelopeErrorText(envelope) ?? envelope.error?.message ?? zh.wireguard.uninstallFailed,
+        );
       }
+      const nextResult: PeerUninstallResultState | null =
+        peerItems.length > 0 || (summary && summary.errors.length > 0)
+          ? {
+              hubId,
+              kind: 'wireguard',
+              subjectName: hubName,
+              items: peerItems,
+              summary,
+            }
+          : null;
+
+      setUninstallConfirm(false);
       if (envelope.taskId) {
         const task = await fetchTask(hubId, envelope.taskId);
-        setLifecycleTask({ hubId, kind: 'uninstall', purge, response: task });
+        setLifecycleTask({
+          hubId,
+          kind: 'uninstall',
+          purge,
+          response: task,
+          peerUninstallResult: nextResult,
+        });
         toast.show({ message: zh.wireguard.uninstallSubmitted });
       } else {
         if (purge) {
@@ -549,9 +619,15 @@ export default function WireGuardPage() {
         toast.show({
           message: purge ? zh.wireguard.uninstalledPurgeToast : zh.wireguard.uninstalledToast,
         });
+        if (nextResult) {
+          setUninstallResult(nextResult);
+          setUninstallResultOpen(true);
+        }
       }
     } catch (error) {
-      setActionError(errorMessage(error, zh.wireguard.uninstallFailed));
+      const msg = errorMessage(error, zh.wireguard.uninstallFailed);
+      setActionError(msg);
+      throw new Error(msg);
     } finally {
       setLifecycleBusy(false);
     }
@@ -688,6 +764,7 @@ export default function WireGuardPage() {
             // 配置原本不存在时忽略
           }
         }
+        const pendingResult = lifecycleTask?.peerUninstallResult ?? null;
         setLifecycleTask(null);
         await Promise.all([
           invalidateConfig(),
@@ -698,6 +775,10 @@ export default function WireGuardPage() {
         toast.show({
           message: activeTaskPurge ? zh.wireguard.uninstalledPurgeToast : zh.wireguard.uninstalledToast,
         });
+        if (pendingResult) {
+          setUninstallResult(pendingResult);
+          setUninstallResultOpen(true);
+        }
       } catch (error) {
         setActionError(
           errorMessage(
@@ -1431,15 +1512,51 @@ export default function WireGuardPage() {
     }
   };
 
-  const deletePeer = async (peer: WgPeer) => {
+  const deletePeer = async (
+    peer: WgPeer,
+    cleanup?: { impact: PeerDeleteImpact | null; options: CleanupOptions },
+  ) => {
     setBusy(`delete:${peer.name}`);
     setPageError(null);
     try {
+      // 1) 删除前先预取对端一键卸载脚本（含 host-ops 合并），删完后入口消失仍可直接复制
+      const peerUninstallItem = await prefetchPeerUninstallItem(
+        hubId,
+        peer,
+        cleanup?.impact?.hostOpsPeer ?? null,
+      );
+      // 2) 执行勾选的联动清理（端口转发、已发布应用/站点、host-ops）
+      const summary = cleanup?.impact
+        ? await executeDependencyCleanup(
+            hubId,
+            queryClient,
+            {
+              forwards: cleanup.impact.forwards,
+              sites: cleanup.impact.sites,
+              hostOpsPeerNames: cleanup.impact.hostOpsPeer ? [peer.name] : [],
+              forwardConfig: cleanup.impact.forwardConfig,
+              caddyConfig: cleanup.impact.caddyConfig,
+              hostOpsConfig: cleanup.impact.hostOpsConfig,
+            },
+            cleanup.options,
+          )
+        : null;
+      summary?.fwMessages.forEach((message) => toast.show({ message }));
+
+      // 3) 删除 Peer 并下发 WireGuard
       const saved = await saveWireGuardConfig(hubId, removePeer(config, peer.name));
       writeBackAppConfig(queryClient, hubId, saved);
       await applyNow();
       setConfirmTarget(null);
       toast.show({ message: fmt(zh.wireguard.deletedToast, { name: peer.name }) });
+      setUninstallResult({
+        hubId,
+        kind: 'peer',
+        subjectName: peer.name,
+        items: [peerUninstallItem],
+        summary,
+      });
+      setUninstallResultOpen(true);
     } catch (error) {
       throw new Error(errorMessage(error, zh.wireguard.saveFailed));
     } finally {
@@ -1780,6 +1897,36 @@ export default function WireGuardPage() {
         priority: 6,
       });
     }
+    if (uninstallResult && !uninstallResultOpen && uninstallResult.hubId === hubId) {
+      banners.push({
+        key: 'peer-uninstall-followup',
+        tone: 'info',
+        title:
+          uninstallResult.kind === 'peer'
+            ? fmt(zh.wireguard.cleanupResultBannerPeerTitle, {
+                name: uninstallResult.subjectName,
+              })
+            : fmt(zh.wireguard.cleanupResultBannerWgTitle, {
+                count: uninstallResult.items.length,
+              }),
+        action: (
+          <Row gap={2}>
+            <Button
+              label={zh.wireguard.cleanupResultBannerAction}
+              size="sm"
+              onClick={() => setUninstallResultOpen(true)}
+            />
+            <Button
+              label={zh.common.close}
+              size="sm"
+              variant="ghost"
+              onClick={() => setUninstallResult(null)}
+            />
+          </Row>
+        ),
+        priority: 2,
+      });
+    }
     if (config.peers.length > 0 && !config.interface.publicEndpoint.trim()) {
       banners.push({
         key: 'endpoint',
@@ -2047,30 +2194,36 @@ export default function WireGuardPage() {
       ) : null}
 
       {uninstallConfirm ? (
-        <ConfirmAction
+        <WgUninstallConfirmDialog
           open
-          action={action('wg.uninstall')}
+          hubId={hubId}
+          actionRef={action('wg.uninstall')}
           title={fmt(zh.wireguard.uninstallTitle, { hub: hubName })}
           body={zh.wireguard.uninstallBody}
           confirmLabel={zh.wireguard.uninstallConfirmLabel}
+          wgConfig={config}
+          onNavigateFirewall={() =>
+            void navigate({ to: '/hubs/$hubId/ops', params: { hubId }, search: { seg: 'firewall' } })
+          }
           onCancel={() => setUninstallConfirm(false)}
           onConfirm={submitUninstall}
-        >
-          <Stack gap={2}>
-            <Checkbox
-              checked={uninstallPurge}
-              onChange={setUninstallPurge}
-              label={zh.wireguard.uninstallPurgeLabel}
-            />
-            {canPkgInstall ? (
+          extraOptions={
+            <Stack gap={2}>
               <Checkbox
-                checked={uninstallPurgePackages}
-                onChange={setUninstallPurgePackages}
-                label={zh.wireguard.uninstallPurgePackagesLabel}
+                checked={uninstallPurge}
+                onChange={setUninstallPurge}
+                label={zh.wireguard.uninstallPurgeLabel}
               />
-            ) : null}
-          </Stack>
-        </ConfirmAction>
+              {canPkgInstall ? (
+                <Checkbox
+                  checked={uninstallPurgePackages}
+                  onChange={setUninstallPurgePackages}
+                  label={zh.wireguard.uninstallPurgePackagesLabel}
+                />
+              ) : null}
+            </Stack>
+          }
+        />
       ) : null}
 
       {applyConfirm ? (
@@ -2170,32 +2323,46 @@ export default function WireGuardPage() {
         </ConfirmAction>
       ) : null}
 
-      {confirmTarget ? (
-        <ConfirmAction
+      {confirmTarget && confirmTarget.kind === 'delete' ? (
+        <PeerDeleteConfirmDialog
           open
-          action={action(confirmTarget.kind === 'delete' ? 'peer.delete' : 'peer.rotate')}
-          title={
-            confirmTarget.kind === 'delete'
-              ? fmt(zh.wireguard.deleteTitle, { name: confirmTarget.peer.name })
-              : fmt(zh.wireguard.rotateConfirmTitle, { name: confirmTarget.peer.name })
-          }
-          body={confirmTarget.kind === 'delete' ? zh.wireguard.deleteBody : zh.wireguard.rotateConfirmBody}
-          confirmLabel={
-            confirmTarget.kind === 'delete'
-              ? zh.wireguard.deleteConfirm
-              : actionLabel(action('peer.rotate'))
-          }
-          targetName={confirmTarget.peer.name}
+          hubId={hubId}
+          peer={confirmTarget.peer}
           onCancel={() => setConfirmTarget(null)}
-          onConfirm={async () => {
-            if (confirmTarget.kind === 'delete') {
-              await deletePeer(confirmTarget.peer);
-              return;
-            }
-            await startRotation(confirmTarget.peer);
-          }}
+          onConfirm={(cleanup) => deletePeer(confirmTarget.peer, cleanup)}
         />
       ) : null}
+
+      {confirmTarget && confirmTarget.kind === 'rotate' ? (
+        <ConfirmAction
+          open
+          action={action('peer.rotate')}
+          title={fmt(zh.wireguard.rotateConfirmTitle, { name: confirmTarget.peer.name })}
+          body={zh.wireguard.rotateConfirmBody}
+          confirmLabel={actionLabel(action('peer.rotate'))}
+          targetName={confirmTarget.peer.name}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => startRotation(confirmTarget.peer)}
+        />
+      ) : null}
+
+      <PeerUninstallResultDialog
+        open={uninstallResultOpen && Boolean(uninstallResult)}
+        result={uninstallResult}
+        onClose={() => setUninstallResultOpen(false)}
+        onUpdateItemCommand={(peerName, command) =>
+          setUninstallResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((item) =>
+                    item.peerName === peerName ? { ...item, command } : item,
+                  ),
+                }
+              : prev,
+          )
+        }
+      />
     </Stack>
   );
 }

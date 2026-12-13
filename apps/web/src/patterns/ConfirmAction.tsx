@@ -15,6 +15,7 @@ export interface ConfirmActionProps {
   children?: ReactNode;
   /** 确认按钮是否禁用（例如「必须勾选」）。 */
   confirmDisabled?: boolean;
+  size?: 'default' | 'wide';
   onCancel: () => void;
   onConfirm: () => Promise<void>;
 }
@@ -32,6 +33,7 @@ export function ConfirmAction({
   nameLabel,
   children,
   confirmDisabled,
+  size = 'default',
   onCancel,
   onConfirm,
 }: ConfirmActionProps) {
@@ -49,6 +51,7 @@ export function ConfirmAction({
       confirmName={level === 'L3' ? targetName : undefined}
       nameLabel={nameLabel}
       confirmDisabled={confirmDisabled}
+      size={size}
       onCancel={onCancel}
       onConfirm={onConfirm}
     >

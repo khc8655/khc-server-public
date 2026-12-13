@@ -37,6 +37,7 @@ import {
   Card,
   CodeBlock,
   InlineError,
+  Row,
   Stack,
   Table,
   usePreservedValue,
@@ -158,9 +159,10 @@ export function ForwardsCard({
     forward,
     status: findForwardStatus(status, forward),
   }));
-  const orphanForwards = config.forwards.filter(
-    (rule) => rule.enabled && isOrphanPeerTarget(rule.targetHost, peers, wgSubnet),
+  const orphanForwards = config.forwards.filter((rule) =>
+    isOrphanPeerTarget(rule.targetHost, peers, wgSubnet),
   );
+  const enabledOrphanForwards = orphanForwards.filter((rule) => rule.enabled);
 
   const [form, setForm] = useState<ForwardFormState | null>(null);
   const activeForm = usePreservedValue(form);
@@ -171,6 +173,8 @@ export function ForwardsCard({
   const [togglingForwards, setTogglingForwards] = useState<Set<string>>(() => new Set());
   const [applyError, setApplyError] = useState<ForwardError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ForwardRule | null>(null);
+  const [confirmDeleteOrphans, setConfirmDeleteOrphans] = useState(false);
+  const [orphanBusy, setOrphanBusy] = useState(false);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
   // socat 缺失时的安装任务回执（提交后自动轮询并在完成后解锁添加入口，仍保留手动刷新）
   const [socatTask, setSocatTask] = useState<{ hubId: string; response: TaskResponse } | null>(null);
@@ -478,6 +482,46 @@ export function ForwardsCard({
     }
   };
 
+  const removeOrphanForwards = async () => {
+    if (orphanForwards.length === 0) {
+      setConfirmDeleteOrphans(false);
+      return;
+    }
+    const dropSet = new Set(orphanForwards.map((rule) => rule.name));
+    const count = orphanForwards.length;
+    try {
+      const nextConfig: ForwardConfig = {
+        forwards: config.forwards.filter((rule) => !dropSet.has(rule.name)),
+      };
+      await applyConfig(nextConfig);
+      setConfirmDeleteOrphans(false);
+      toast.show({ message: fmt(zh.forwards.orphanDeletedToast, { count }) });
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(zh.forwards.createFailed);
+    }
+  };
+
+  const disableOrphanForwards = async () => {
+    if (nodeOffline || orphanBusy || enabledOrphanForwards.length === 0) return;
+    setPageError(null);
+    setOrphanBusy(true);
+    const disableSet = new Set(enabledOrphanForwards.map((rule) => rule.name));
+    const count = enabledOrphanForwards.length;
+    try {
+      const nextConfig: ForwardConfig = {
+        forwards: config.forwards.map((rule) =>
+          disableSet.has(rule.name) ? { ...rule, enabled: false } : rule,
+        ),
+      };
+      await applyConfig(nextConfig);
+      toast.show({ message: fmt(zh.forwards.orphanDisabledToast, { count }) });
+    } catch (error) {
+      setPageError(forwardApiError(error, zh.forwards.applyFailed).message);
+    } finally {
+      setOrphanBusy(false);
+    }
+  };
+
   const columns: ColumnDef<ForwardRow>[] = [
     {
       key: 'name',
@@ -675,15 +719,26 @@ export function ForwardsCard({
                 list: orphanForwards.map((rule) => `${rule.name} (${forwardTarget(rule)})`).join('、'),
               })}
               action={
-                orphanForwards.length === 1 ? (
+                <Row gap={2}>
                   <Button
-                    label={zh.forwards.orphanDisableAction}
+                    label={zh.forwards.orphanDeleteAction}
+                    variant="danger"
                     size="sm"
-                    disabled={nodeOffline}
+                    disabled={nodeOffline || orphanBusy}
                     disabledReason={writeDisabledReason}
-                    onClick={() => void toggle(orphanForwards[0]!)}
+                    onClick={() => setConfirmDeleteOrphans(true)}
                   />
-                ) : undefined
+                  {enabledOrphanForwards.length > 0 ? (
+                    <Button
+                      label={zh.forwards.orphanDisableAction}
+                      size="sm"
+                      loading={orphanBusy}
+                      disabled={nodeOffline}
+                      disabledReason={writeDisabledReason}
+                      onClick={() => void disableOrphanForwards()}
+                    />
+                  ) : null}
+                </Row>
               }
             />
           ) : null}
@@ -761,6 +816,20 @@ export function ForwardsCard({
               setApplyConfirm(null);
             }
           }}
+        />
+      ) : null}
+
+      {confirmDeleteOrphans ? (
+        <ConfirmAction
+          open
+          action={action('forward.delete')}
+          title={fmt(zh.forwards.orphanDeleteTitle, { count: orphanForwards.length })}
+          body={fmt(zh.forwards.orphanDeleteBody, {
+            list: orphanForwards.map((rule) => `${rule.name} (${forwardTarget(rule)})`).join('、'),
+          })}
+          confirmLabel={zh.forwards.orphanDeleteConfirm}
+          onCancel={() => setConfirmDeleteOrphans(false)}
+          onConfirm={removeOrphanForwards}
         />
       ) : null}
 

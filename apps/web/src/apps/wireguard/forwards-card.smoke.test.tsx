@@ -482,14 +482,24 @@ describe('网络页 · 端口转发卡', () => {
       updatedAt: NOW,
     };
     await renderWireGuard();
-    expect(await screen.findByText('有 1 条启用中的转发指向已删除或未接入的 Peer')).toBeTruthy();
-    const disableBtn = screen.getByRole('button', { name: '停用失效转发' });
+    expect(await screen.findByText('有 1 条端口转发指向已删除或未接入的 Peer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '删除孤立转发' })).toBeTruthy();
+    const disableBtn = screen.getByRole('button', { name: '仅停用' });
     await userEvent.click(disableBtn);
 
     await waitFor(() => {
       expect(requests.some((item) => item.url.endsWith('/apps/port-forward/apply'))).toBe(true);
     });
     expect(currentApp.config.forwards[0]?.enabled).toBe(false);
+
+    // 停用后仍保留删除入口，点击「删除孤立转发」→ 确认后彻底移除规则
+    await userEvent.click(screen.getByRole('button', { name: '删除孤立转发' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('删除 1 条孤立端口转发？')).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认删除转发' }));
+    await waitFor(() => {
+      expect(currentApp.config.forwards).toHaveLength(0);
+    });
   });
 
   it('无规则且缺 socat 时隐藏添加转发与空表格，点击安装 socat 自动轮询完成后解锁', async () => {
