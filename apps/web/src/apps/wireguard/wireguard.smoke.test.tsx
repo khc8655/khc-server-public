@@ -134,6 +134,7 @@ function mockApi(options: {
   publicIp?: string | null;
   pkgInstall?: boolean;
   onTaskPoll?: (taskId: string, pollCount: number) => 'pending' | 'running' | 'done' | 'error';
+  applyError?: string;
 }) {
   const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
   let taskPolls = 0;
@@ -210,6 +211,9 @@ function mockApi(options: {
         });
       }
       if (url.endsWith('/apps/wireguard/apply')) {
+        if (options.applyError) {
+          return json({ ok: false, error: { code: 'validation_failed', message: options.applyError } });
+        }
         store.appliedRev = store.rev;
         return json({ ok: true, appliedRev: store.rev });
       }
@@ -1023,5 +1027,98 @@ describe('WireGuard 页', () => {
     await renderWireGuard();
     expect(await screen.findByText('节点上尚未安装 WireGuard')).toBeTruthy();
     expect(screen.queryByText('还没有 Peer')).toBeNull();
+  });
+
+  it('沙箱只读 /etc/wireguard 时顶部高亮告警并给出修复入口；正常未配置态给出「配置接口」引导', async () => {
+    mockApi({
+      peers: [],
+      rev: 0,
+      appliedRev: 0,
+      configExists: false,
+      pkgInstall: true,
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: {
+                  installed: true,
+                  missingDeps: [],
+                  running: false,
+                  interface: null,
+                  confDirPresent: true,
+                  confDirWritable: false,
+                  peers: [],
+                  rotations: [],
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    expect(await screen.findByText('WireGuard 配置目录不可写（沙箱只读）')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '安装 / 修复运行环境' })).toBeTruthy();
+  });
+
+  it('首次接口改端口「保存并生效」使用首次下发文案；D1 保存成功但下发失败时关闭弹窗并在页顶展示真实错误', async () => {
+    mockApi({
+      peers: [],
+      rev: 0,
+      appliedRev: 0,
+      configExists: false,
+      pkgInstall: true,
+      applyError: 'WireGuard 配置校验失败（wg-quick strip）（Permission denied）',
+      state: () => {
+        const base = wireGuardState(false);
+        return {
+          ...base,
+          state: {
+            ...base.state,
+            adapters: [
+              {
+                name: 'wireguard',
+                version: '1.2.0',
+                status: {
+                  installed: true,
+                  missingDeps: [],
+                  running: false,
+                  interface: null,
+                  confDirPresent: true,
+                  confDirWritable: true,
+                  peers: [],
+                  rotations: [],
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+    await renderWireGuard();
+    const configBtn = await screen.findByRole('button', { name: '配置接口' });
+    await userEvent.click(configBtn);
+
+    const drawer = await screen.findByRole('dialog');
+    const portInput = within(drawer).getByLabelText(/监听端口/) as HTMLInputElement;
+    await userEvent.clear(portInput);
+    await userEvent.type(portInput, '51888');
+    await userEvent.click(within(drawer).getByRole('button', { name: '保存并生效' }));
+
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByText(/首次下发将在节点上创建 WireGuard 接口/)).toBeTruthy();
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '立即生效' }));
+
+    // 确认弹窗应关闭，且真实错误展示在页顶横幅里（不把用户困在弹窗里）
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(await screen.findByText(/Permission denied/)).toBeTruthy();
   });
 });

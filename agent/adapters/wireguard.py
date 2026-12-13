@@ -29,6 +29,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import threading
@@ -104,6 +105,26 @@ def which_wg_quick() -> Optional[str]:
 
     found = shutil.which("wg-quick")
     return os.path.abspath(found) if found else None
+
+
+def _is_dir_writable(path: str) -> bool:
+    """检查目录存在且在当前沙箱 mount namespace 内可写（无写盘副作用）。
+
+    ``ProtectSystem=full`` 下，若 ``/etc/wireguard`` 在 ``khc-agent`` 启动后才被
+    包管理器建出，``os.path.isdir`` 虽为 True，但该目录仍在只读挂载的 ``/etc`` 下：
+    Linux 上 ``statvfs().f_flag & ST_RDONLY`` 为真且 ``access(W_OK)`` 返回 EROFS。
+    """
+
+    if not os.path.isdir(path):
+        return False
+    try:
+        statvfs = os.statvfs(path)
+        st_rdonly = getattr(os, "ST_RDONLY", 1)
+        if bool(statvfs.f_flag & st_rdonly):
+            return False
+    except OSError:
+        return False
+    return os.access(path, os.W_OK | os.X_OK)
 
 
 def _text(value: Any) -> str:
@@ -1704,12 +1725,21 @@ class WireGuard(Adapter):
         if not bool(merged.get("enabled", True)):
             # 关闭态：不写文件、不碰已有 conf；配置与密钥保留，便于切回。
             return []
-        if not os.path.isdir(os.path.join(ctx.etc, "wireguard")):
+        wg_dir = os.path.join(ctx.etc, "wireguard")
+        if not os.path.isdir(wg_dir):
             # 目录缺失时给明确的应用级错误，而不是让内核写盘时报只读文件系统。
             raise ValidationFailed(
                 "WireGuard 配置目录 /etc/wireguard 不存在，WireGuard 应用不可用；"
-                "请执行 sudo install -d -m 0700 /etc/wireguard（或重跑 install.sh）后重试",
+                "请点击「安装 / 修复运行环境」自动补建，或执行 sudo install -d -m 0700 /etc/wireguard 后重试",
                 code="wireguard_dir_missing",
+            )
+        if not _is_dir_writable(wg_dir):
+            # 目录存在但在 ProtectSystem=full 沙箱内只读（常见于装包后未重启 Agent）。
+            raise ValidationFailed(
+                "WireGuard 配置目录 /etc/wireguard 在 Agent 沙箱内为只读（常见于目录在 khc-agent 启动后才创建）。"
+                "请点击「安装 / 修复运行环境」自动刷新挂载权限，或在节点执行 sudo systemctl restart khc-agent 后重试",
+                code="wireguard_dir_readonly",
+                details={"confDir": wg_dir},
             )
         effective = self._resolve_effective(ctx, merged, generate=True)
         interface, peers = self._normalize_config(effective)
@@ -1731,19 +1761,29 @@ class WireGuard(Adapter):
         if conf is None or not conf.tmp_path:
             return
         # wg-quick 要求文件名必须是 <合法接口名>.conf；内核临时文件名不满足，
-        # 因此复制到临时目录下用接口名命名后再 strip。
+        # 且 Ubuntu 26.04 等发行版的 AppArmor wg-quick 策略仅允许读取 /etc/wireguard/**，
+        # 因此在 conf 同级隐藏子目录内建临时校验文件，避免放 /tmp 被 EACCES 拦截。
         iface = os.path.basename(str(conf.path))
-        iface = iface[:-5] if iface.endswith('.conf') else iface
-        with tempfile.TemporaryDirectory(prefix='khc-wg-validate-') as tmpdir:
-            probe = os.path.join(tmpdir, f'{iface}.conf')
-            with open(probe, 'w', encoding='utf-8') as handle:
-                handle.write(str(conf.content or ''))
+        iface = iface[:-5] if iface.endswith(".conf") else iface
+        conf_dir = os.path.dirname(os.path.abspath(str(conf.path)))
+        tmp_parent = conf_dir if _is_dir_writable(conf_dir) else None
+        with tempfile.TemporaryDirectory(prefix=".khc-wg-validate-", dir=tmp_parent) as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            probe = os.path.join(tmpdir, f"{iface}.conf")
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write(str(conf.content or ""))
             os.chmod(probe, 0o600)
             result = ctx.run(["wg-quick", "strip", probe], check=False)
         if result.rc != 0:
-            raise ValidationFailed(
+            stderr_tail = tail(result.stderr, 300).strip()
+            message = (
                 "WireGuard 配置校验失败（wg-quick strip）：请检查接口/peer 字段；"
-                "未安装 wireguard-tools 时也会失败",
+                "未安装 wireguard-tools 时也会失败"
+            )
+            if stderr_tail:
+                message = f"{message}（{stderr_tail}）"
+            raise ValidationFailed(
+                message,
                 details={
                     "path": conf.path,
                     "rc": result.rc,
@@ -2055,17 +2095,24 @@ class WireGuard(Adapter):
         conf_path = self.conf_path(ctx, name)
         stripped = ctx.run(["wg-quick", "strip", conf_path], check=False)
         if stripped.rc != 0:
+            stderr_tail = tail(stripped.stderr, 300).strip()
+            message = "wg-quick strip 失败，无法执行 wg syncconf"
+            if stderr_tail:
+                message = f"{message}（{stderr_tail}）"
             raise CommandFailed(
-                "wg-quick strip 失败，无法执行 wg syncconf",
+                message,
                 details={"iface": name, "rc": stripped.rc, "stderr": tail(stripped.stderr)},
             )
-        ensure_dir(ctx.data, 0o750)
-        tmp_path = os.path.join(ctx.data, f".wg-syncconf-{name}.conf")
-        atomic_write(tmp_path, stripped.stdout or "", mode=0o600)
-        try:
+        # Ubuntu 26.04 等发行版的 AppArmor wg 策略仅允许读取 /etc/wireguard/**，
+        # 放 ctx.data（/var/lib/khc-agent）会被 EACCES 拦截；改放 conf 同级隐藏子目录。
+        conf_dir = os.path.dirname(os.path.abspath(conf_path))
+        tmp_parent = conf_dir if _is_dir_writable(conf_dir) else ctx.data
+        ensure_dir(tmp_parent, 0o700 if tmp_parent == conf_dir else 0o750)
+        with tempfile.TemporaryDirectory(prefix=".khc-wg-syncconf-", dir=tmp_parent) as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            tmp_path = os.path.join(tmpdir, f"{name}.conf")
+            atomic_write(tmp_path, stripped.stdout or "", mode=0o600)
             ctx.run(["wg", "syncconf", name, tmp_path])
-        finally:
-            remove_file(tmp_path)
 
     def _conf_recovery(self, ctx: Ctx, name: str) -> tuple[str, dict[str, str]]:
         """解析现存 conf → (接口私钥, AllowedIPs -> peer 公钥映射)。
@@ -2252,8 +2299,29 @@ class WireGuard(Adapter):
                     "title": "WireGuard 配置目录缺失",
                     "hint": (
                         "节点上 /etc/wireguard 不存在，WireGuard 应用不可用（Agent 沙箱不允许自建）。"
-                        "请 SSH 执行 sudo install -d -m 0700 /etc/wireguard，或重跑 install.sh 后重试。"
+                        "点击「修复运行环境」将自动补建并刷新沙箱，或 SSH 执行 sudo install -d -m 0700 /etc/wireguard && sudo systemctl restart khc-agent。"
                     ),
+                    "action": {"id": "app.install", "label": "修复运行环境"},
+                    "evidence": {"confDir": "/etc/wireguard"},
+                }
+            )
+        elif (
+            status.get("installed") is True
+            and status.get("confDirPresent") is True
+            and status.get("confDirWritable") is False
+        ):
+            problems.append(
+                {
+                    "code": "wireguard_dir_readonly",
+                    "severity": "error",
+                    "title": "WireGuard 配置目录不可写（沙箱只读）",
+                    "hint": (
+                        "节点上 /etc/wireguard 已存在，但在当前 Agent 沙箱内处于只读状态"
+                        "（常见于目录在 khc-agent 启动后才创建）。"
+                        "点击「修复运行环境」将自动重启 khc-agent 刷新挂载权限，"
+                        "或 SSH 执行 sudo systemctl restart khc-agent 后重试。"
+                    ),
+                    "action": {"id": "app.install", "label": "修复运行环境"},
                     "evidence": {"confDir": "/etc/wireguard"},
                 }
             )
@@ -2346,8 +2414,10 @@ class WireGuard(Adapter):
         effective = self._load_effective(ctx)
         active_units = self._active_units(ctx)
         # unit 的 ReadWritePaths 对 /etc/wireguard 带 "-"（目录删除后 Agent 仍能启动），
-        # 因此这里要把「目录缺失 → WireGuard 应用不可用」显式上报，而不是静默当作未安装。
-        conf_dir_present = os.path.isdir(os.path.join(ctx.etc, "wireguard"))
+        # 因此这里要把「目录缺失 / 沙箱只读 → WireGuard 应用不可用」显式上报，而不是静默当作正常。
+        wg_dir = os.path.join(ctx.etc, "wireguard")
+        conf_dir_present = os.path.isdir(wg_dir)
+        conf_dir_writable = _is_dir_writable(wg_dir) if conf_dir_present else False
         handshakes: dict[str, int] = {}
         if not effective:
             scanned = self._scan_conf_interfaces(ctx)
@@ -2366,6 +2436,7 @@ class WireGuard(Adapter):
                     "rotations": rotations,
                     "orphanUnits": active_units,
                     "confDirPresent": conf_dir_present,
+                    "confDirWritable": conf_dir_writable,
                     "modeImpact": build_mode_impact(
                         enabled=False,
                         listen_port=0,
@@ -2389,6 +2460,7 @@ class WireGuard(Adapter):
                 "rotations": rotations,
                 "orphanUnits": [item for item in active_units if item not in scanned],
                 "confDirPresent": conf_dir_present,
+                "confDirWritable": conf_dir_writable,
                 "modeImpact": build_mode_impact(
                     enabled=False,
                     listen_port=0,
@@ -2419,6 +2491,7 @@ class WireGuard(Adapter):
                 "rotations": rotations,
                 "orphanUnits": [item for item in active_units if item != name],
                 "confDirPresent": conf_dir_present,
+                "confDirWritable": conf_dir_writable,
                 "modeImpact": build_mode_impact(
                     enabled=False,
                     listen_port=listen_port,
@@ -2485,6 +2558,7 @@ class WireGuard(Adapter):
             "rotations": rotations,
             "orphanUnits": [item for item in active_units if item != name],
             "confDirPresent": conf_dir_present,
+            "confDirWritable": conf_dir_writable,
             "modeImpact": build_mode_impact(
                 enabled=True,
                 listen_port=listen_port,
@@ -2624,6 +2698,101 @@ class WireGuard(Adapter):
             value += f" · {endpoint}"
         return [{"title": "WireGuard 接口", "value": value, "copy": False}]
 
+    @staticmethod
+    def _ensure_conf_dir_exists(ctx: Ctx, wg_dir: str) -> bool:
+        """确保 /etc/wireguard 目录存在（0700）；沙箱内 EROFS 时经 systemd-run 沙箱外补建。"""
+
+        if os.path.isdir(wg_dir):
+            return True
+        try:
+            ensure_dir(wg_dir, 0o700)
+            os.chmod(wg_dir, 0o700)
+            return True
+        except OSError:
+            pass
+        if not ctx.paths.is_system:
+            return os.path.isdir(wg_dir)
+        unit = f"khc-wg-dir-{secrets.token_hex(4)}"
+        result = ctx.run(
+            [
+                "systemd-run",
+                "--quiet",
+                "--collect",
+                "--wait",
+                "--unit",
+                unit,
+                "/usr/bin/install",
+                "-d",
+                "-m",
+                "0700",
+                wg_dir,
+            ],
+            check=False,
+            timeout=30,
+        )
+        if result.rc == 0 and getattr(ctx, "_runner", None) is default_command_runner:
+            deadline = time.monotonic() + 2.0
+            while not os.path.isdir(wg_dir) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        return os.path.isdir(wg_dir)
+
+    @staticmethod
+    def _ensure_unit_wireguard_rw(ctx: Ctx, wg_dir: str) -> None:
+        """核对 khc-agent.service 的 ReadWritePaths 包含 /etc/wireguard；缺项时补齐并 daemon-reload。"""
+
+        if not ctx.paths.is_system:
+            return
+        unit_path = ctx.paths.unit_file("khc-agent.service")
+        if not os.path.isfile(unit_path):
+            return
+        try:
+            with open(unit_path, "r", encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            return
+        unit_index = next(
+            (idx for idx, line in enumerate(lines) if line.startswith("ReadWritePaths=")),
+            None,
+        )
+        if unit_index is None:
+            return
+        prefix = "ReadWritePaths="
+        entries = lines[unit_index][len(prefix) :].split()
+        if any(entry.lstrip("-") == wg_dir for entry in entries):
+            return
+        lines[unit_index] = lines[unit_index].rstrip() + f" -{wg_dir}"
+        try:
+            atomic_write(unit_path, "\n".join(lines) + "\n", mode=0o644)
+        except OSError as exc:
+            ctx.warn(f"补齐 khc-agent.service ReadWritePaths 失败：{exc}")
+            return
+        ctx.run(["systemctl", "daemon-reload"], check=False, timeout=30)
+
+    @staticmethod
+    def _schedule_sandbox_refresh(ctx: Ctx) -> bool:
+        """延迟 2s 重启 khc-agent.service，使 systemd 重建 mount namespace 挂载可写 /etc/wireguard。"""
+
+        unit = f"khc-wg-sandbox-{secrets.token_hex(4)}"
+        result = ctx.run(
+            [
+                "systemd-run",
+                "--quiet",
+                "--collect",
+                "--unit",
+                unit,
+                "--on-active",
+                "2s",
+                "--timer-property",
+                "AccuracySec=100ms",
+                "systemctl",
+                "restart",
+                "khc-agent.service",
+            ],
+            check=False,
+            timeout=15,
+        )
+        return result.rc == 0
+
     def install(self, ctx: Ctx, config: Mapping[str, Any]) -> dict[str, Any]:
         wg = ctx.run(["wg", "--version"], check=False)
         wg_quick_path = which_wg_quick()
@@ -2661,9 +2830,31 @@ class WireGuard(Adapter):
                     "wgStderr": tail(wg.stderr),
                 },
             )
+        sandbox_refresh_scheduled = False
+        if ctx.paths.is_system:
+            wg_dir = os.path.join(ctx.etc, "wireguard")
+            if not self._ensure_conf_dir_exists(ctx, wg_dir):
+                raise CommandFailed(
+                    "WireGuard 工具已安装，但配置目录 /etc/wireguard 缺失且自动创建失败；"
+                    "请 SSH 执行 sudo install -d -m 0700 /etc/wireguard && sudo systemctl restart khc-agent 后重试",
+                    code="wireguard_dir_missing",
+                    details={"confDir": wg_dir},
+                )
+            if not _is_dir_writable(wg_dir):
+                self._ensure_unit_wireguard_rw(ctx, wg_dir)
+                if not self._schedule_sandbox_refresh(ctx):
+                    raise CommandFailed(
+                        "WireGuard 工具已安装，但 /etc/wireguard 在当前 Agent 沙箱内为只读且自动刷新挂载失败；"
+                        "请 SSH 执行 sudo systemctl restart khc-agent 后重试",
+                        code="wireguard_dir_readonly",
+                        details={"confDir": wg_dir},
+                    )
+                sandbox_refresh_scheduled = True
+                ctx.log("检测到 /etc/wireguard 在当前沙箱内为只读，已预约 2 秒后重启 khc-agent 刷新挂载权限")
         version = (_text(wg.stdout) or "unknown").splitlines()[0]
         return {
             "version": version,
+            **({"sandboxRefreshScheduled": True} if sandbox_refresh_scheduled else {}),
             "cards": [{"title": "WireGuard", "value": version, "copy": False}],
         }
 
@@ -2859,6 +3050,12 @@ class WireGuard(Adapter):
         if purge_packages and ctx.paths.is_system:
             pkg_result = remove_packages(ctx, ["wireguard-tools"])
             removed_packages = [pkg for pkg, st in pkg_result.items() if st != "absent"]
+            # dpkg 卸载 wireguard-tools 时可能顺带删除空的 /etc/wireguard，
+            # 导致后续 khc-agent 重启跳过 ReadWritePaths=-/etc/wireguard；尽量补回空目录保住挂载点。
+            wg_dir = os.path.join(ctx.etc, "wireguard")
+            if not os.path.isdir(wg_dir):
+                if not self._ensure_conf_dir_exists(ctx, wg_dir):
+                    ctx.warn("卸载 wireguard-tools 后 /etc/wireguard 已被移除且未能自动补建，重装时将自动修复")
         ctx.log(
             f"wireguard 已卸载（interfaces={interfaces or 'none'}, "
             f"removedPackages={removed_packages or 'none'}）"

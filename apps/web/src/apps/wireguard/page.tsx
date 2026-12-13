@@ -32,6 +32,7 @@ import {
   clientPrivateKey,
   deleteWireGuardConfig,
   deriveDefaultPublicEndpoint,
+  isSandboxRefreshScheduled,
   isValidCidr,
   migrationPeer,
   nextPeerAddress,
@@ -44,6 +45,7 @@ import {
   splitAllowedIps,
   syncPublicEndpointPort,
   upsertPeer,
+  waitForSandboxRefresh,
   wireGuardConfigQueryOptions,
   type WgConfig,
   type WgInterface,
@@ -521,7 +523,21 @@ export default function WireGuardPage() {
         setLifecycleTask({ hubId, kind: 'install', response: task });
         toast.show({ message: zh.wireguard.installSubmitted });
       } else {
-        await Promise.all([invalidateConfig(), invalidateState()]);
+        if (isSandboxRefreshScheduled(envelope.result)) {
+          toast.show({ message: zh.wireguard.sandboxRefreshingToast });
+          await waitForSandboxRefresh(
+            () => Promise.all([invalidateConfig(), invalidateState()]),
+            () => {
+              const fresh = queryClient.getQueryData<{
+                state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
+              }>(['hubs', hubId, 'state']);
+              const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
+              return parsed?.confDirWritable !== false;
+            },
+          );
+        } else {
+          await Promise.all([invalidateConfig(), invalidateState()]);
+        }
         if (configState?.exists && !caddyMode && (unapplied || !status?.running)) {
           await applyNow();
           toast.show({ message: zh.wireguard.reinstallAppliedToast });
@@ -736,8 +752,23 @@ export default function WireGuardPage() {
     void (async () => {
       try {
         if (activeTaskKind === 'install') {
+          const needsSandboxWait = isSandboxRefreshScheduled(lifecycleTask?.response.task.result);
           setLifecycleTask(null);
-          await Promise.all([invalidateConfig(), invalidateState()]);
+          if (needsSandboxWait) {
+            toast.show({ message: zh.wireguard.sandboxRefreshingToast });
+            await waitForSandboxRefresh(
+              () => Promise.all([invalidateConfig(), invalidateState()]),
+              () => {
+                const fresh = queryClient.getQueryData<{
+                  state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
+                }>(['hubs', hubId, 'state']);
+                const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
+                return parsed?.confDirWritable !== false;
+              },
+            );
+          } else {
+            await Promise.all([invalidateConfig(), invalidateState()]);
+          }
           const latestConfig = await fetchAppConfig(hubId, WIREGUARD_APP);
           const freshState = queryClient.getQueryData<{ state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null }>([
             'hubs',
@@ -1829,6 +1860,30 @@ export default function WireGuardPage() {
       });
     }
     const activeInstallTask = lifecycleTask?.kind === 'install' ? lifecycleTask.response : null;
+    const confDirMissing = Boolean(status && status.installed && status.confDirPresent === false);
+    const confDirReadonly = Boolean(
+      status && status.installed && status.confDirPresent !== false && status.confDirWritable === false,
+    );
+    const confDirBlocked = confDirMissing || confDirReadonly;
+    if (!configQuery.isLoading && !appsQuery.isLoading && confDirBlocked && !activeInstallTask) {
+      banners.push({
+        key: confDirMissing ? 'conf-dir-missing' : 'conf-dir-readonly',
+        tone: 'danger',
+        title: confDirMissing ? zh.wireguard.confDirMissingTitle : zh.wireguard.confDirReadonlyTitle,
+        description: confDirMissing ? zh.wireguard.confDirMissingDesc : zh.wireguard.confDirReadonlyDesc,
+        action: canPkgInstall ? (
+          <Button
+            label={zh.wireguard.installAction}
+            size="sm"
+            loading={lifecycleBusy}
+            disabled={unreachable || caddyMode}
+            disabledReason={caddyMode ? zh.mode.wireguardReadOnly : writeDisabledReason}
+            onClick={() => setReinstallConfirm(true)}
+          />
+        ) : undefined,
+        priority: 1,
+      });
+    }
     if (!configQuery.isLoading && !appsQuery.isLoading && (!configState?.exists || wireguardMissing)) {
       const missingDepsText = status?.missingDeps.length ? status.missingDeps.join('、') : '';
       banners.push({
@@ -1868,6 +1923,14 @@ export default function WireGuardPage() {
                 onClick={() => setReinstallConfirm(true)}
               />
             )
+          ) : !wireguardMissing && !confDirBlocked ? (
+            <Button
+              label={zh.wireguard.configureInterfaceAction}
+              size="sm"
+              disabled={caddyMode}
+              disabledReason={caddyMode ? zh.mode.wireguardReadOnly : undefined}
+              onClick={openInterface}
+            />
           ) : undefined,
         priority: 5,
       });
@@ -2233,7 +2296,9 @@ export default function WireGuardPage() {
           title={zh.wireguard.applyConfirmTitle}
           body={
             applyConfirm.kind === 'interface'
-              ? zh.wireguard.applyConfirmBody
+              ? !status?.running && config.peers.length === 0
+                ? zh.wireguard.applyConfirmFirstBody
+                : zh.wireguard.applyConfirmBody
               : zh.wireguard.unappliedDesc
           }
           confirmLabel={actionLabel(action('wg.apply'))}
@@ -2244,11 +2309,25 @@ export default function WireGuardPage() {
             if (state.kind === 'interface') setIfaceForm(state.form);
           }}
           onConfirm={async () => {
+            setPageError(null);
             if (applyConfirm.kind === 'interface') {
               const saved = await saveWireGuardConfig(hubId, applyConfirm.config);
               writeBackAppConfig(queryClient, hubId, saved);
             }
-            await applyNow();
+            try {
+              await applyNow();
+            } catch (error) {
+              if (applyConfirm.kind === 'interface') {
+                // D1 已保存成功，仅下发失败：关闭弹窗避免用户被困在确认框里以为没保存，
+                // 错误落在页顶横幅，配合「有未生效的改动 → 立即生效」重试。
+                setApplyConfirm(null);
+                setPageError(errorMessage(error, zh.wireguard.applyFailed));
+                toast.show({ message: zh.wireguard.savedApplyFailedToast });
+                return;
+              }
+              throw error;
+            }
+            setPageError(null);
             toast.show({ message: zh.wireguard.appliedToast });
             setApplyConfirm(null);
           }}

@@ -107,6 +107,10 @@ export interface WgStatus {
   missingDeps: string[];
   running: boolean;
   interface: string | null;
+  /** 节点 /etc/wireguard 是否存在；旧 Agent 未上报时为 null。 */
+  confDirPresent: boolean | null;
+  /** 节点 /etc/wireguard 在 Agent 沙箱内是否可写；旧 Agent 未上报时为 null。 */
+  confDirWritable: boolean | null;
   peers: WgPeerRuntime[];
   rotations: WgRotation[];
 }
@@ -298,9 +302,48 @@ export function parseWireGuardStatus(
     missingDeps: asStringList(status.missingDeps),
     running: asBoolean(status.running),
     interface: typeof status.interface === 'string' ? status.interface : null,
+    confDirPresent: typeof status.confDirPresent === 'boolean' ? status.confDirPresent : null,
+    confDirWritable: typeof status.confDirWritable === 'boolean' ? status.confDirWritable : null,
     peers,
     rotations,
   };
+}
+
+/** 安装任务结果是否预约了 khc-agent 沙箱重启以刷新 /etc/wireguard 写入权限。 */
+export function isSandboxRefreshScheduled(result: unknown): boolean {
+  return Boolean(
+    result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      (result as Record<string, unknown>).sandboxRefreshScheduled === true,
+  );
+}
+
+/** 等待 Agent 延迟重启完成并重新拉取状态（最多重试数次吸收短断连窗口）。 */
+export async function waitForSandboxRefresh(
+  refresh: () => Promise<unknown>,
+  isReady: () => boolean,
+  options: { initialDelayMs?: number; retryDelayMs?: number; maxAttempts?: number } = {},
+): Promise<void> {
+  const initialDelayMs = options.initialDelayMs ?? 3_200;
+  const retryDelayMs = options.retryDelayMs ?? 1_500;
+  const maxAttempts = options.maxAttempts ?? 5;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  if (initialDelayMs > 0) await sleep(initialDelayMs);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await refresh();
+      lastError = null;
+      if (isReady()) return;
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt + 1 < maxAttempts && retryDelayMs > 0) {
+      await sleep(retryDelayMs);
+    }
+  }
+  if (lastError !== null) throw lastError;
 }
 
 /* ---------------------------------------------------------------- queries */

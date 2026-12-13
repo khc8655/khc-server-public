@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.64.10] - 2026-12-13
+### Fixed
+- 修复 WireGuard 在 Ubuntu 26.04 AppArmor 与只读沙箱下无法下发的问题（Agent `0.23.2`）：校验与 `syncconf` 临时文件移入 `/etc/wireguard` 隐藏子目录并透出 `wg-quick strip` 错误，安装后自动补目录并重启刷新沙箱挂载。
+- 网络页展示 `/etc/wireguard` 缺失/只读告警与修复入口，未配置横幅补齐「配置接口」引导；接口首次下发优化文案，保存成功但下发失败时关闭确认框并在页顶报错；诊断新增 `wireguard_dir_readonly`。
+
 ## [0.64.9] - 2026-12-13
 ### Added
 - 删除 Peer 与卸载 WireGuard（网络页/组件双入口）全闭环：删除前自动扫描关联端口转发、已发布应用/站点与 `host-ops` 接入，默认同步删除转发与站点（站点可切停用/保留），卸载 WG 前预检公网 SSH 防误锁。

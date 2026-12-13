@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WG_INTERFACE,
   deriveDefaultPublicEndpoint,
+  isSandboxRefreshScheduled,
   isValidCidr,
   migrationPeer,
   normalizeWgConfig,
+  parseWireGuardStatus,
   syncPublicEndpointPort,
   uniquePeerName,
+  waitForSandboxRefresh,
   type WgConfig,
   type WgPeer,
 } from './wireguard';
@@ -186,5 +189,51 @@ describe('wireguard 数据层', () => {
     expect(syncPublicEndpointPort('203.0.113.10:51820', 51820, null, '203.0.113.10', true)).toBe(
       '203.0.113.10:51820',
     );
+  });
+
+  it('parseWireGuardStatus 解析 confDirPresent 与 confDirWritable（兼容旧 Agent 缺省为 null）', () => {
+    const modern = parseWireGuardStatus([
+      {
+        name: 'wireguard',
+        status: {
+          installed: true,
+          running: false,
+          interface: null,
+          confDirPresent: true,
+          confDirWritable: false,
+          peers: [],
+          rotations: [],
+        },
+      },
+    ]);
+    expect(modern?.confDirPresent).toBe(true);
+    expect(modern?.confDirWritable).toBe(false);
+
+    const legacy = parseWireGuardStatus([
+      {
+        name: 'wireguard',
+        status: { installed: true, running: true, interface: 'khc0', peers: [], rotations: [] },
+      },
+    ]);
+    expect(legacy?.confDirPresent).toBeNull();
+    expect(legacy?.confDirWritable).toBeNull();
+  });
+
+  it('isSandboxRefreshScheduled 与 waitForSandboxRefresh 在重启短断连后收敛', async () => {
+    expect(isSandboxRefreshScheduled({ sandboxRefreshScheduled: true })).toBe(true);
+    expect(isSandboxRefreshScheduled({ sandboxRefreshScheduled: false })).toBe(false);
+    expect(isSandboxRefreshScheduled(null)).toBe(false);
+
+    let count = 0;
+    const refresh = vi.fn(async () => {
+      count += 1;
+      if (count === 1) throw new Error('502 restarting');
+    });
+    await waitForSandboxRefresh(refresh, () => count >= 3, {
+      initialDelayMs: 0,
+      retryDelayMs: 0,
+      maxAttempts: 4,
+    });
+    expect(refresh).toHaveBeenCalledTimes(3);
   });
 });

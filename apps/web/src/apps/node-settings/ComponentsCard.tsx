@@ -8,8 +8,10 @@ import { CADDY_SITE_APP, envelopeErrorText, parseCaddyStatus, runCaddyAction } f
 import {
   WIREGUARD_APP,
   deleteWireGuardConfig,
+  isSandboxRefreshScheduled,
   parseWireGuardStatus,
   runWireGuardAction,
+  waitForSandboxRefresh,
 } from '../../data/wireguard';
 import {
   PORT_FORWARD_APP,
@@ -295,8 +297,23 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
           await cleanupPanelConfig(activeTaskKey);
         }
         const pendingResult = componentTask?.peerUninstallResult ?? null;
+        const needsSandboxWait =
+          activeTaskKind === 'install' &&
+          activeTaskKey === WIREGUARD_APP &&
+          isSandboxRefreshScheduled(componentTask?.task.task.result);
         setComponentTask(null);
-        await refreshComponentState();
+        if (needsSandboxWait) {
+          toast.show({ message: zh.wireguard.sandboxRefreshingToast });
+          await waitForSandboxRefresh(refreshComponentState, () => {
+            const fresh = queryClient.getQueryData<{
+              state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
+            }>(['hubs', hubId, 'state']);
+            const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
+            return parsed?.confDirWritable !== false;
+          });
+        } else {
+          await refreshComponentState();
+        }
         toast.show({
           message: fmt(
             activeTaskKind === 'uninstall'
@@ -362,7 +379,18 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         setComponentTask({ hubId, key: row.key, name: row.name, kind: 'install', task });
         toast.show({ message: zh.sites.installSubmitted });
       } else {
-        await refreshComponentState();
+        if (row.key === WIREGUARD_APP && 'result' in envelope && isSandboxRefreshScheduled(envelope.result)) {
+          toast.show({ message: zh.wireguard.sandboxRefreshingToast });
+          await waitForSandboxRefresh(refreshComponentState, () => {
+            const fresh = queryClient.getQueryData<{
+              state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
+            }>(['hubs', hubId, 'state']);
+            const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
+            return parsed?.confDirWritable !== false;
+          });
+        } else {
+          await refreshComponentState();
+        }
         toast.show({ message: fmt(zh.nodeSettings.componentInstallDone, { name: row.name }) });
       }
     } catch (error) {
