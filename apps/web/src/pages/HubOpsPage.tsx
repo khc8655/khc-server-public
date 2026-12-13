@@ -661,6 +661,7 @@ export default function HubOpsPage() {
         <PortsSegment
           hubId={hubId}
           listening={mergedListening}
+          disabled={opsDisabled}
           onOpenEdit={() => setDrawer({ kind: 'ports-edit' })}
         />
       ) : null}

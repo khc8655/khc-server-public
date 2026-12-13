@@ -3013,7 +3013,7 @@ class AdapterCallTests(AdapterTestBase):
     def test_peer_readonly_and_restart_verbs_allowed(self) -> None:
         """只读查询动词 + 重启类（svc.restart）不受收窄影响。"""
         allowed = (
-            "version", "status", "snapshot", "processes", "fw.show",
+            "version", "status", "snapshot", "processes", "net.listen", "fw.show",
             "keys.list", "svc.list", "svc.logs", "cron.list", "svc.restart",
             "logs.errors", "tune.status", "keys.add", "keys.remove",
             "tune.journal-vacuum", "tune.apt-clean", "tune.bbr",
@@ -5886,3 +5886,105 @@ class KernelFirewallAutoSyncTests(unittest.TestCase):
                 done = wait_task(kernel, task_res["taskId"])
                 self.assertEqual(done["state"], "done")
             self.assertEqual(len(sync_invocations), 2)
+
+
+class NetListenVerbTests(unittest.TestCase):
+    """net.listen 只读采集：双栈合并、socket activation 非 PID 1 优先、WG 端口归属与系统噪音过滤。"""
+
+    def test_collect_listening_merges_dual_stack_and_filters_noise(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = os.path.join(tmp, "proc")
+            etc_root = os.path.join(tmp, "etc")
+            os.makedirs(os.path.join(proc_root, "net"), exist_ok=True)
+            os.makedirs(os.path.join(proc_root, "sys", "net", "ipv4"), exist_ok=True)
+            os.makedirs(os.path.join(etc_root, "wireguard"), exist_ok=True)
+            _write(os.path.join(proc_root, "sys", "net", "ipv4", "ip_local_port_range"), "32768 60999\n")
+            _write(
+                os.path.join(etc_root, "wireguard", "khc0.conf"),
+                "[Interface]\nListenPort = 3000\n",
+            )
+
+            # TCP4: 0.0.0.0:9120 (hermes, inode 1001), 0.0.0.0:22 (sshd+systemd, inode 1002), 127.0.0.53:53 (systemd-resolve, inode 1003)
+            _write(
+                os.path.join(proc_root, "net", "tcp"),
+                "\n".join(
+                    [
+                        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+                        "   0: 00000000:23A0 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001",
+                        "   1: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1002",
+                        "   2: 3500007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   100        0 1003",
+                    ]
+                )
+                + "\n",
+            )
+            # TCP6: [::]:22 (sshd, inode 1004)
+            _write(
+                os.path.join(proc_root, "net", "tcp6"),
+                "\n".join(
+                    [
+                        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+                        "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1004",
+                    ]
+                )
+                + "\n",
+            )
+            # UDP4: 0.0.0.0:3000 (WG kernel, inode 2001), 0.0.0.0:54355 (cloudflared ephemeral, inode 2002)
+            _write(
+                os.path.join(proc_root, "net", "udp"),
+                "\n".join(
+                    [
+                        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+                        "   0: 00000000:0BB8 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2001",
+                        "   1: 00000000:D453 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2002",
+                    ]
+                )
+                + "\n",
+            )
+            _write(os.path.join(proc_root, "net", "udp6"), "  sl  local_address\n")
+
+            def add_proc(pid: int, comm: str, cmdline: str, inodes: list[str]) -> None:
+                pdir = os.path.join(proc_root, str(pid))
+                os.makedirs(os.path.join(pdir, "fd"), exist_ok=True)
+                _write(os.path.join(pdir, "comm"), comm + "\n")
+                with open(os.path.join(pdir, "cmdline"), "wb") as handle:
+                    handle.write(cmdline.encode("utf-8").replace(b" ", b"\x00"))
+                _write(os.path.join(pdir, "status"), "Uid:\t0\t0\t0\t0\n")
+                for idx, inode in enumerate(inodes):
+                    os.symlink(f"socket:[{inode}]", os.path.join(pdir, "fd", str(idx + 3)))
+
+            add_proc(1, "systemd", "/sbin/init", ["1002"])
+            add_proc(3522, "sshd", "sshd: /usr/sbin/sshd -D", ["1002", "1004"])
+            add_proc(562783, "hermes", "python3 -m hermes --port 9120", ["1001"])
+            add_proc(456, "systemd-resolve", "/lib/systemd/systemd-resolved", ["1003"])
+            add_proc(237070, "cloudflared", "/usr/bin/cloudflared tunnel run", ["2002"])
+
+            with mock.patch.object(HOST_SCRIPT, "PROC_ROOT", proc_root), mock.patch.object(
+                HOST_SCRIPT, "ETC_ROOT", etc_root
+            ):
+                res = HOST_SCRIPT.net_listen_verb({}, [])
+            self.assertTrue(res["ok"])
+            data = res["data"]
+            items = data["items"]
+            by_key = {(item["proto"], item["port"]): item for item in items}
+
+            # sshd IPv4+IPv6 合并为一条，且优先显示 sshd 而非 PID 1 systemd
+            self.assertEqual(by_key[("tcp", 22)]["process"], "sshd")
+            self.assertEqual(by_key[("tcp", 22)]["address"], "*")
+            self.assertEqual(by_key[("tcp", 22)]["scope"], "all")
+            self.assertFalse(by_key[("tcp", 22)]["systemNoise"])
+
+            # hermes 9120 标记为非噪音业务端口
+            self.assertEqual(by_key[("tcp", 9120)]["process"], "hermes")
+            self.assertEqual(by_key[("tcp", 9120)]["pid"], 562783)
+            self.assertFalse(by_key[("tcp", 9120)]["systemNoise"])
+
+            # WireGuard 内核 UDP 3000 归属到 wireguard (khc0) 且不被过滤
+            self.assertEqual(by_key[("udp", 3000)]["process"], "wireguard (khc0)")
+            self.assertFalse(by_key[("udp", 3000)]["systemNoise"])
+
+            # systemd-resolve 与 cloudflared UDP 高位临时口被标记为系统噪音
+            self.assertTrue(by_key[("tcp", 53)]["systemNoise"])
+            self.assertTrue(by_key[("udp", 54355)]["systemNoise"])
+            self.assertEqual(data["businessCount"], 3)
+            self.assertEqual(data["hiddenNoiseCount"], 2)
+            self.assertIn("net.listen", HOST_SCRIPT.PEER_ALLOWED_VERBS)

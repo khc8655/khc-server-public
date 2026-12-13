@@ -69,11 +69,21 @@ import {
   processStartTime,
 } from './OpsSegments';
 import { SwapTuneDrawerBody, TuneSegment } from './TuneSegment';
+import { ListeningSegment } from './ListeningSegment';
 import { HostOpsErrorBanner, OpsConfirm, hostOpsErrorTitle } from './Common';
 import { lookupProcessGuide } from './serviceGuide';
 
 /** Peer 进程段只看内存占用前 N 个（主人 2026-11-30 定的 Peer 范围：只读、不提供结束进程）。 */
 const PEER_PROCESS_TOP = 10;
+const CHANNEL_BLOCKED_CODES = new Set([
+  'E_HOSTKEY_CHANGED',
+  'E_SSH_DENIED',
+  'E_SCRIPT_MISSING',
+  'E_RUNTIME_MISSING',
+  'E_SSH_TIMEOUT',
+  'E_UNREACHABLE',
+  'E_NOT_ONBOARDED',
+]);
 
 /** Peer snapshot 失败时携带完整信封，便于读取 expectedVersion / updateRequired。 */
 class PeerSnapshotError extends HostOpsQueryError {
@@ -184,7 +194,7 @@ export function PeerOpsPanel({
   const statusError = statusQuery.isError ? toHostOpsError(statusQuery.error) : null;
   const statusLoading = statusQuery.isFetching;
 
-  type PeerSeg = 'services' | 'processes' | 'tune' | 'keys';
+  type PeerSeg = 'services' | 'processes' | 'listening' | 'tune' | 'keys';
   const [segment, setSegment] = useState<PeerSeg>('services');
   const [keysUser, setKeysUser] = useState<string>('root');
   const peerKeyUserOptions = useMemo(
@@ -217,6 +227,8 @@ export function PeerOpsPanel({
   const [onboardLoading, setOnboardLoading] = useState(false);
   const [onboardError, setOnboardError] = useState<HostOpsError | null>(null);
   const [showUninstall, setShowUninstall] = useState(false);
+  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
+  const [disconnectError, setDisconnectError] = useState<HostOpsError | null>(null);
   const [showUpdate, setShowUpdate] = useState(false);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [upgradeError, setUpgradeError] = useState<HostOpsError | null>(null);
@@ -483,6 +495,39 @@ export function PeerOpsPanel({
     refreshAll();
   };
 
+  const disconnectPeerHostOps = async () => {
+    setDisconnectError(null);
+    const { [peer.name]: _removed, ...restPeers } = config.peers;
+    const result = await applyHostOpsConfig(hubId, { peers: restPeers });
+    if (!result.ok) {
+      const err = result.error ?? {
+        code: 'E_UNKNOWN',
+        message: zh.hostOps.disconnectFailed,
+        details: null,
+      };
+      setDisconnectError(err);
+      throw new Error(hostOpsErrorTitle(err));
+    }
+    setLocalOnboarded(false);
+    setReOnboarding(false);
+    setShowDisconnectConfirm(false);
+    setShowUninstall(false);
+    setShowUpdate(false);
+    setShowAccess(false);
+    setOnboard(null);
+    setBootstrapCommands({});
+    setProbe(null);
+    setOnboardError(null);
+    setProbeError(null);
+    setApplyError(null);
+    queryClient.removeQueries({ queryKey: ['hubs', hubId, 'host-ops', peer.name] });
+    toast.show({ message: zh.hostOps.disconnectSuccess });
+    await Promise.all([
+      configQuery.refetch(),
+      refreshHubRuntime(queryClient, hubId, { force: true, apps: ['host-ops'] }),
+    ]);
+  };
+
   if (configQuery.isLoading) {
     return (
       <Stack gap={3}>
@@ -741,10 +786,12 @@ export function PeerOpsPanel({
     (channelReadOnly ? zh.channels.controlFailed : undefined) ??
     (readOnly ? zh.hostOps.noPriv : undefined) ??
     (scriptOld ? zh.hostOps.scriptOld : undefined);
+  const channelBlockedError =
+    statusError && CHANNEL_BLOCKED_CODES.has(statusError.code) ? statusError : null;
   const segmentHost = {
     hubId,
     target: peer.name,
-    disabled: offline,
+    disabled: offline || Boolean(channelBlockedError),
     hideRefresh: true,
     writeDisabledReason,
     confirmInline: true,
@@ -858,6 +905,17 @@ export function PeerOpsPanel({
                 size="sm"
                 variant="ghost"
                 onClick={() => void toggleUninstall()}
+              />
+              <Button
+                label={zh.hostOps.disconnectAction}
+                size="sm"
+                variant="danger-text"
+                disabled={offline}
+                disabledReason={offlineReason}
+                onClick={() => {
+                  setDisconnectError(null);
+                  setShowDisconnectConfirm(true);
+                }}
               />
             </Row>
           </Stack>
@@ -991,7 +1049,7 @@ export function PeerOpsPanel({
               code={bootstrapCommands.uninstall || onboard.uninstallCommand}
               label={zh.hostOps.uninstallCommand}
             />
-            <Row gap={2}>
+            <Row gap={2} wrap>
               <Button
                 label={zh.agent.downloadScript}
                 icon="download"
@@ -1002,6 +1060,17 @@ export function PeerOpsPanel({
                     `khc-host-uninstall-${peer.name}.sh`,
                   )
                 }
+              />
+              <Button
+                label={zh.hostOps.disconnectAfterUninstall}
+                size="sm"
+                variant="danger"
+                disabled={offline}
+                disabledReason={offlineReason}
+                onClick={() => {
+                  setDisconnectError(null);
+                  setShowDisconnectConfirm(true);
+                }}
               />
             </Row>
             {bootstrapCommands.uninstallScript &&
@@ -1017,26 +1086,47 @@ export function PeerOpsPanel({
           </Stack>
         </Card>
       ) : null}
+      {showDisconnectConfirm ? (
+        <OpsConfirm
+          inline
+          danger
+          action={action('hostOps.peerDisconnect')}
+          title={fmt(zh.hostOps.disconnectTitle, { peer: peer.name })}
+          body={zh.hostOps.disconnectBody}
+          confirmLabel={zh.hostOps.disconnectConfirm}
+          onCancel={() => setShowDisconnectConfirm(false)}
+          onConfirm={disconnectPeerHostOps}
+        />
+      ) : null}
+      {disconnectError && !showDisconnectConfirm ? (
+        <HostOpsErrorBanner error={disconnectError} />
+      ) : null}
       {statusError && statusError.code !== 'E_SCRIPT_OLD' ? (
         <HostOpsErrorBanner
           error={statusError}
           onRetry={offline ? undefined : refreshAll}
           extraAction={
-            [
-              'E_HOSTKEY_CHANGED',
-              'E_SSH_DENIED',
-              'E_SCRIPT_MISSING',
-              'E_RUNTIME_MISSING',
-              'E_SSH_TIMEOUT',
-              'E_UNREACHABLE',
-            ].includes(statusError.code) ? (
-              <Button
-                label={actionLabel(action('hostOps.peerReonboard'))}
-                icon="refresh"
-                size="sm"
-                variant="primary"
-                onClick={startReOnboard}
-              />
+            channelBlockedError ? (
+              <Row gap={2} wrap>
+                <Button
+                  label={actionLabel(action('hostOps.peerReonboard'))}
+                  icon="refresh"
+                  size="sm"
+                  variant="primary"
+                  onClick={startReOnboard}
+                />
+                <Button
+                  label={zh.hostOps.disconnectFromError}
+                  size="sm"
+                  variant="danger-text"
+                  disabled={offline}
+                  disabledReason={offlineReason}
+                  onClick={() => {
+                    setDisconnectError(null);
+                    setShowDisconnectConfirm(true);
+                  }}
+                />
+              </Row>
             ) : undefined
           }
         />
@@ -1045,47 +1135,63 @@ export function PeerOpsPanel({
       {statusLoading && !status ? <Skeleton height={64} /> : null}
       {status ? <StatusBar tiles={tiles} /> : null}
 
-      <Segmented
-        value={segment}
-        ariaLabel={zh.hostOps.title}
-        options={[
-          { value: 'services', label: zh.hostOps.services },
-          { value: 'processes', label: zh.hostOps.processes },
-          { value: 'tune', label: zh.hostOps.peer.tuneSegment },
-          { value: 'keys', label: zh.hostOps.sshKeys },
-        ]}
-        onChange={(value) => setSegment(value as PeerSeg)}
-      />
+      {channelBlockedError ? (
+        <Banner tone="neutral" title={zh.hostOps.channelBlockedHint} />
+      ) : (
+        <>
+          <Segmented
+            value={segment}
+            ariaLabel={zh.hostOps.title}
+            options={[
+              { value: 'services', label: zh.hostOps.services },
+              { value: 'processes', label: zh.hostOps.processes },
+              { value: 'listening', label: zh.hostOps.listening.segment },
+              { value: 'tune', label: zh.hostOps.peer.tuneSegment },
+              { value: 'keys', label: zh.hostOps.sshKeys },
+            ]}
+            onChange={(value) => setSegment(value as PeerSeg)}
+          />
 
-      {segment === 'services' ? (
-        <ServicesSegment
-          {...segmentHost}
-          onOpenLogs={(unit, u) => setSub({ kind: 'logs', unit, user: u })}
-        />
-      ) : null}
-      {segment === 'processes' ? (
-        <ProcessesSegment
-          hubId={hubId}
-          target={peer.name}
-          disabled={offline}
-          hideRefresh
-          topByMemory={PEER_PROCESS_TOP}
-          onOpenProcess={(process, hostUptime) => setSub({ kind: 'process', process, hostUptime })}
-        />
-      ) : null}
-      {segment === 'tune' ? (
-        <TuneSegment {...segmentHost} onOpenSwapDrawer={() => setSub({ kind: 'swap' })} />
-      ) : null}
-      {segment === 'keys' ? (
-        <KeysSegment
-          {...segmentHost}
-          keysUser={keysUser}
-          userOptions={peerKeyUserOptions}
-          onKeysUserChange={setKeysUser}
-          connectHost={host || null}
-          onAdd={() => setSub({ kind: 'key-add' })}
-        />
-      ) : null}
+          {segment === 'services' ? (
+            <ServicesSegment
+              {...segmentHost}
+              onOpenLogs={(unit, u) => setSub({ kind: 'logs', unit, user: u })}
+            />
+          ) : null}
+          {segment === 'processes' ? (
+            <ProcessesSegment
+              hubId={hubId}
+              target={peer.name}
+              disabled={offline || Boolean(channelBlockedError)}
+              hideRefresh
+              topByMemory={PEER_PROCESS_TOP}
+              onOpenProcess={(process, hostUptime) => setSub({ kind: 'process', process, hostUptime })}
+            />
+          ) : null}
+          {segment === 'listening' ? (
+            <ListeningSegment
+              hubId={hubId}
+              target={peer.name}
+              peerHost={host || undefined}
+              disabled={offline || Boolean(channelBlockedError)}
+              hideRefresh
+            />
+          ) : null}
+          {segment === 'tune' ? (
+            <TuneSegment {...segmentHost} onOpenSwapDrawer={() => setSub({ kind: 'swap' })} />
+          ) : null}
+          {segment === 'keys' ? (
+            <KeysSegment
+              {...segmentHost}
+              keysUser={keysUser}
+              userOptions={peerKeyUserOptions}
+              onKeysUserChange={setKeysUser}
+              connectHost={host || null}
+              onAdd={() => setSub({ kind: 'key-add' })}
+            />
+          ) : null}
+        </>
+      )}
 
       {sub?.kind === 'logs' ? (
         <Drawer open title={fmt(zh.hostOps.svc.logsTitle, { unit: sub.unit })} context={context} onClose={() => setSub(null)}

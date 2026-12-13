@@ -12,10 +12,12 @@ import {
   type OpenPortListeningItem,
   type OpenPortPoolRow,
 } from '../../data/openPorts';
+import { HOST_OPS_TARGET_SELF } from '../../data/hostOps';
 import { hubQueryOptions, writeBackHub } from '../../data/queries';
 import { toErrorText } from '../../i18n/errors';
 import { fmt, zh } from '../../i18n/zh';
 import { SaveBar } from '../../patterns';
+import { ListeningSegment } from './ListeningSegment';
 import {
   Badge,
   Button,
@@ -67,10 +69,12 @@ function rowStatusBadge(row: OpenPortPoolRow): {
 export function PortsSegment({
   hubId,
   listening,
+  disabled = false,
   onOpenEdit,
 }: {
   hubId: string;
   listening: readonly OpenPortListeningItem[];
+  disabled?: boolean;
   onOpenEdit: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -171,6 +175,13 @@ export function PortsSegment({
 
   return (
     <Stack gap={4}>
+      <ListeningSegment
+        hubId={hubId}
+        target={HOST_OPS_TARGET_SELF}
+        disabled={disabled}
+        fallbackListening={listening}
+      />
+
       <Card
         title={zh.hostOps.portsPool.title}
         help={zh.hostOps.portsPool.summary}

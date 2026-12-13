@@ -191,6 +191,7 @@ let peerExpectedVersion = '1.4.0';
 let peerSnapshotOldError = false;
 let peerUpgradeErrorCode: string | null = null;
 let peerSnapshotHostKeyChanged = false;
+let peerSnapshotSshDenied = false;
 let peerBootstrapEnabled = false;
 let peerWgScriptError: { code: string; message: string } | null = null;
 /** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
@@ -278,6 +279,7 @@ function mockApi() {
   peerSnapshotOldError = false;
   peerUpgradeErrorCode = null;
   peerSnapshotHostKeyChanged = false;
+  peerSnapshotSshDenied = false;
   peerBootstrapEnabled = false;
   peerWgScriptError = null;
   hubOffline = false;
@@ -569,6 +571,67 @@ function mockApi() {
           params: { target: string; verb: string; params: Record<string, unknown> };
         };
         const verb = body.params.verb;
+        if (verb === 'net.listen') {
+          return json({
+            ok: true,
+            v: '1.13.0',
+            data: {
+              total: 4,
+              businessCount: 2,
+              hiddenNoiseCount: 2,
+              items: [
+                {
+                  proto: 'tcp',
+                  port: 22,
+                  address: '*',
+                  addresses: ['0.0.0.0', '::'],
+                  scope: 'all',
+                  pid: 3522,
+                  process: 'sshd',
+                  user: 'root',
+                  cmdline: 'sshd: /usr/sbin/sshd -D',
+                  systemNoise: false,
+                },
+                {
+                  proto: 'tcp',
+                  port: 9120,
+                  address: '0.0.0.0',
+                  addresses: ['0.0.0.0'],
+                  scope: 'all',
+                  pid: 562783,
+                  process: 'hermes',
+                  user: 'root',
+                  cmdline: 'python3 -m hermes --port 9120',
+                  systemNoise: false,
+                },
+                {
+                  proto: 'tcp',
+                  port: 53,
+                  address: '127.0.0.53',
+                  addresses: ['127.0.0.53'],
+                  scope: 'loopback',
+                  pid: 456,
+                  process: 'systemd-resolve',
+                  user: 'systemd-resolve',
+                  cmdline: '/lib/systemd/systemd-resolved',
+                  systemNoise: true,
+                },
+                {
+                  proto: 'udp',
+                  port: 54355,
+                  address: '*',
+                  addresses: ['0.0.0.0', '::'],
+                  scope: 'all',
+                  pid: 237070,
+                  process: 'cloudflared',
+                  user: 'root',
+                  cmdline: '/usr/bin/cloudflared tunnel run',
+                  systemNoise: true,
+                },
+              ],
+            },
+          });
+        }
         if (verb === 'tune.status') {
           if (tuneErrorMode) {
             return json({ ok: false, error: { code: 'E_IO', message: '读取系统调优状态失败' } });
@@ -643,6 +706,15 @@ function mockApi() {
           });
         }
         if (verb === 'snapshot') {
+          if (peerSnapshotSshDenied) {
+            return json({
+              ok: false,
+              error: {
+                code: 'E_SSH_DENIED',
+                message: 'Permission denied (publickey).',
+              },
+            });
+          }
           if (peerSnapshotHostKeyChanged) {
             return json({
               ok: false,
@@ -2531,5 +2603,57 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '开启公钥认证' })).toBeNull();
     });
+  });
+
+  it('Hub 端口分段展示「网络监听」列表并默认过滤系统/临时端口，切换显示全部后可见', async () => {
+    await renderRoute('/hubs/tyo-1/ops?seg=ports');
+    expect(await screen.findByText('网络监听')).toBeTruthy();
+    expect(await screen.findByText('hermes')).toBeTruthy();
+    expect(screen.getByText('9120')).toBeTruthy();
+    // 系统噪音与 UDP 临时口默认隐藏
+    expect(screen.queryByText('systemd-resolve')).toBeNull();
+    expect(screen.queryByText('54355')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /显示全部（含 2 条系统\/临时）/ }));
+    expect(await screen.findByText('systemd-resolve')).toBeTruthy();
+    expect(screen.getByText('54355')).toBeTruthy();
+  });
+
+  it('Peer 运维抽屉「监听」分段展示业务监听并支持复制地址；卸载后报错时可一键「解除接入」回到未接入态', async () => {
+    hostOpsConfig = {
+      peers: {
+        'peer-1': {
+          enabled: true,
+          host: '10.99.0.2',
+          port: 22,
+          user: 'khcops',
+          hostKey: 'ssh-ed25519 PEERHOSTKEY',
+        },
+      },
+    };
+    await renderRoute('/hubs/tyo-1/wireguard?drawer=peer:peer-1');
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.click(within(drawer).getByRole('tab', { name: '运维' }));
+    await userEvent.click(await within(drawer).findByRole('button', { name: '监听' }));
+
+    expect(await within(drawer).findByText('hermes')).toBeTruthy();
+    expect(within(drawer).getByText('9120')).toBeTruthy();
+    expect(within(drawer).queryByText('systemd-resolve')).toBeNull();
+    expect(within(drawer).getAllByRole('button', { name: '复制地址' }).length).toBeGreaterThan(0);
+
+    // 模拟在 Peer 上已卸载主机运维导致 SSH 拒绝：仅展示一条顶层错条，并提供「已卸载，解除接入」
+    peerSnapshotSshDenied = true;
+    await userEvent.click(within(drawer).getByRole('button', { name: '刷新' }));
+    expect(await within(drawer).findByText('公钥被拒绝，请重新执行接入命令。')).toBeTruthy();
+    // 确认没有重复两条相同错误条
+    expect(within(drawer).getAllByText('公钥被拒绝，请重新执行接入命令。').length).toBe(1);
+
+    await userEvent.click(within(drawer).getByRole('button', { name: '已卸载，解除接入' }));
+    expect(await within(drawer).findByText(/解除「peer-1」的主机运维接入/)).toBeTruthy();
+    await userEvent.click(within(drawer).getByRole('button', { name: '确认解除接入' }));
+
+    // 解除接入后立即回到「接入主机运维」初始态，且 hostOpsConfig.peers 不再包含 peer-1
+    expect(await within(drawer).findByText('接入主机运维')).toBeTruthy();
+    expect((hostOpsConfig.peers as Record<string, unknown>)['peer-1']).toBeUndefined();
   });
 });

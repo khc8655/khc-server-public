@@ -77,7 +77,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.12.6"
+SCRIPT_VERSION = "1.13.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -175,6 +175,7 @@ PUBLIC_VERBS = (
     "status",
     "snapshot",
     "processes",
+    "net.listen",
     "fw.show",
     "fw.apply",
     "fw.confirm",
@@ -1070,6 +1071,296 @@ def processes_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]
         raise HostError("E_BAD_REQUEST", f"limit 必须在 1-{MAX_PROCESSES}")
     rows = collect_processes(sort=sort, limit=limit)
     return ok({"sort": sort, "limit": limit, "total": len(rows), "processes": rows})
+
+
+# ---------------------------------------------------------------------------
+# 网络监听：/proc/net/{tcp,tcp6,udp,udp6} + /proc/<pid>/fd 只读采集
+# ---------------------------------------------------------------------------
+
+MAX_LISTENING = 200
+DEFAULT_EPHEMERAL_PORT_MIN = 32768
+_SYSTEM_NOISE_PROCESSES = frozenset(
+    {
+        "systemd-resolve",
+        "systemd-resolved",
+        "systemd-network",
+        "systemd-networkd",
+        "systemd-timesyn",
+        "systemd-timesyncd",
+        "chronyd",
+        "ntpd",
+        "avahi-daemon",
+        "dhclient",
+        "dhcpcd",
+        "rpcbind",
+        "cupsd",
+        "cups-browsed",
+        "mdnsd",
+    }
+)
+
+
+def _ipv6_from_proc_hex(hex_value: str) -> str:
+    """把 /proc/net/{tcp6,udp6} 的 32 位十六进制地址还原成标准 IPv6 文本。"""
+
+    groups = [hex_value[index : index + 8] for index in range(0, 32, 8)]
+    if len(groups) != 4 or any(len(group) != 8 for group in groups):
+        raise ValueError("invalid ipv6 hex")
+    packed = b"".join(bytes.fromhex(group)[::-1] for group in groups)
+    return socket.inet_ntop(socket.AF_INET6, packed)
+
+
+def _ephemeral_port_min() -> int:
+    text = _read_text(os.path.join(PROC_ROOT, "sys", "net", "ipv4", "ip_local_port_range"), 256).strip()
+    parts = text.split()
+    if parts and parts[0].isdigit():
+        value = int(parts[0])
+        if 1024 <= value <= 65535:
+            return value
+    return DEFAULT_EPHEMERAL_PORT_MIN
+
+
+def _wireguard_listen_ports() -> dict[int, str]:
+    """从 /etc/wireguard/*.conf 提取 ListenPort → 接口名（WG 内核态 UDP 套接字无用户态 PID）。"""
+
+    wg_dir = os.path.join(ETC_ROOT, "wireguard")
+    result: dict[int, str] = {}
+    try:
+        names = sorted(os.listdir(wg_dir))
+    except OSError:
+        return result
+    for name in names:
+        if not name.endswith(".conf"):
+            continue
+        iface = name[:-5]
+        text = _read_text(os.path.join(wg_dir, name), 64 * 1024)
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.lower().startswith("listenport") and "=" in stripped:
+                raw_port = stripped.split("=", 1)[1].strip()
+                if raw_port.isdigit():
+                    port = int(raw_port)
+                    if 1 <= port <= 65535:
+                        result.setdefault(port, iface)
+                break
+    return result
+
+
+def _listen_scope(address: str) -> str:
+    addr = address.strip().lower()
+    if addr in ("0.0.0.0", "::", "*"):
+        return "all"
+    if addr == "::1" or addr.startswith("127."):
+        return "loopback"
+    return "specific"
+
+
+def _socket_owners_by_inode(inodes: set[str]) -> dict[str, dict[str, Any]]:
+    """扫描 /proc/<pid>/fd，把 socket inode 映射到进程元信息；socket activation 时优先非 PID 1 进程。"""
+
+    owners: dict[str, dict[str, Any]] = {}
+    if not inodes:
+        return owners
+    try:
+        pids = sorted((int(name) for name in os.listdir(PROC_ROOT) if name.isdigit()), reverse=True)
+    except OSError:
+        return owners
+    for pid in pids:
+        fd_dir = _proc_path(pid, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        matched: list[str] = []
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if not target.startswith("socket:[") or not target.endswith("]"):
+                continue
+            inode = target[len("socket:[") : -1]
+            if inode in inodes:
+                matched.append(inode)
+        if not matched:
+            continue
+        comm = _read_text(_proc_path(pid, "comm"), 256).strip().splitlines()
+        proc_name = comm[0][:64] if comm else ""
+        cmdline = _read_cmdline(pid, limit=256)
+        user = _username(_read_uid(pid))
+        info = {"pid": pid, "process": proc_name, "user": user, "cmdline": cmdline}
+        for inode in matched:
+            existing = owners.get(inode)
+            # systemd socket activation 会同时由 PID 1 与实际服务进程持有同一 inode；优先展示具体服务进程。
+            if existing is None or (existing.get("pid") == 1 and pid != 1):
+                owners[inode] = info
+    return owners
+
+
+def _is_listening_noise(
+    *,
+    proto: str,
+    port: int,
+    scope: str,
+    process: str,
+    wg_iface: Optional[str],
+    ephemeral_min: int,
+) -> bool:
+    proc = process.strip().lower()
+    if proc in _SYSTEM_NOISE_PROCESSES:
+        return True
+    if proc == "dnsmasq" and scope == "loopback" and port == 53:
+        return True
+    if proto == "udp":
+        if wg_iface:
+            return False
+        # 未具名或高位临时出站 UDP 套接字（如 cloudflared 随机端口、WireGuard 客户端源口）默认归入噪音。
+        if port >= ephemeral_min:
+            return True
+        if not proc and port >= 1024:
+            return True
+    return False
+
+
+def collect_listening_sockets() -> dict[str, Any]:
+    """采集本机 TCP LISTEN 与 UDP 绑定端口，合并双栈并标注系统噪音。"""
+
+    raw_rows: list[dict[str, Any]] = []
+    sources = (
+        ("tcp", "tcp", "0A", False),
+        ("tcp6", "tcp", "0A", True),
+        ("udp", "udp", "07", False),
+        ("udp6", "udp", "07", True),
+    )
+    for filename, proto, wanted_state, is_v6 in sources:
+        text = _read_text(os.path.join(PROC_ROOT, "net", filename), 2 * 1024 * 1024)
+        for line in text.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 10 or parts[3].upper() != wanted_state:
+                continue
+            try:
+                addr_hex, port_hex = parts[1].split(":")
+                port = int(port_hex, 16)
+                if not 1 <= port <= 65535:
+                    continue
+                address = (
+                    _ipv6_from_proc_hex(addr_hex)
+                    if is_v6
+                    else socket.inet_ntoa(bytes.fromhex(addr_hex)[::-1])
+                )
+            except (ValueError, OSError):
+                continue
+            raw_rows.append(
+                {
+                    "proto": proto,
+                    "address": address,
+                    "port": port,
+                    "inode": parts[9],
+                }
+            )
+
+    inodes = {row["inode"] for row in raw_rows if row["inode"] and row["inode"] != "0"}
+    owners = _socket_owners_by_inode(inodes)
+    wg_ports = _wireguard_listen_ports()
+    ephemeral_min = _ephemeral_port_min()
+
+    # 合并同协议 + 同端口 + 同进程（含 IPv4 0.0.0.0 与 IPv6 :: 双栈合并）
+    merged: dict[tuple[str, int, str, Optional[int]], dict[str, Any]] = {}
+    for row in raw_rows:
+        owner = owners.get(row["inode"]) or {}
+        proto = row["proto"]
+        port = row["port"]
+        address = row["address"]
+        pid = owner.get("pid")
+        process = str(owner.get("process") or "")
+        user = str(owner.get("user") or "")
+        cmdline = str(owner.get("cmdline") or "")
+        wg_iface = wg_ports.get(port) if proto == "udp" and not process else None
+        if wg_iface:
+            process = f"wireguard ({wg_iface})"
+        group_key = (proto, port, process.lower(), pid if process else None)
+        entry = merged.get(group_key)
+        if entry is None:
+            entry = {
+                "proto": proto,
+                "port": port,
+                "addresses": [address],
+                "pid": pid,
+                "process": process,
+                "user": user,
+                "cmdline": cmdline,
+                "wgIface": wg_iface,
+            }
+            merged[group_key] = entry
+        elif address not in entry["addresses"]:
+            entry["addresses"].append(address)
+
+    scope_rank = {"all": 0, "specific": 1, "loopback": 2}
+    items: list[dict[str, Any]] = []
+    for entry in merged.values():
+        addresses = sorted(entry["addresses"], key=lambda a: (":" in a, a))
+        scopes = {_listen_scope(addr) for addr in addresses}
+        if "all" in scopes:
+            scope = "all"
+        elif "specific" in scopes:
+            scope = "specific"
+        else:
+            scope = "loopback"
+        if set(addresses) == {"0.0.0.0", "::"}:
+            display_addr = "*"
+        elif len(addresses) == 1:
+            display_addr = addresses[0]
+        else:
+            display_addr = ", ".join(addresses)
+        noise = _is_listening_noise(
+            proto=entry["proto"],
+            port=entry["port"],
+            scope=scope,
+            process=entry["process"],
+            wg_iface=entry["wgIface"],
+            ephemeral_min=ephemeral_min,
+        )
+        item: dict[str, Any] = {
+            "proto": entry["proto"],
+            "port": entry["port"],
+            "address": display_addr,
+            "addresses": addresses,
+            "scope": scope,
+            "process": entry["process"],
+            "systemNoise": noise,
+        }
+        if entry["pid"] is not None:
+            item["pid"] = entry["pid"]
+        if entry["user"]:
+            item["user"] = entry["user"]
+        if entry["cmdline"]:
+            item["cmdline"] = entry["cmdline"]
+        items.append(item)
+
+    items.sort(
+        key=lambda item: (
+            1 if item["systemNoise"] else 0,
+            scope_rank.get(item["scope"], 9),
+            0 if item["proto"] == "tcp" else 1,
+            int(item["port"]),
+            str(item.get("process") or ""),
+        )
+    )
+    total = len(items)
+    business_count = sum(1 for item in items if not item["systemNoise"])
+    hidden_noise_count = total - business_count
+    return {
+        "total": total,
+        "businessCount": business_count,
+        "hiddenNoiseCount": hidden_noise_count,
+        "items": items[:MAX_LISTENING],
+    }
+
+
+def net_listen_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    return ok(collect_listening_sockets())
 
 
 # ---------------------------------------------------------------------------
@@ -5505,6 +5796,7 @@ _VERB_HANDLERS = {
     "status": status_verb,
     "snapshot": snapshot_verb,
     "processes": processes_verb,
+    "net.listen": net_listen_verb,
     "fw.show": fw_show_verb,
     "fw.apply": fw_apply_verb,
     "fw.confirm": fw_confirm_verb,
