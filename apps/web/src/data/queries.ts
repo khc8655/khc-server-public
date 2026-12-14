@@ -10,7 +10,7 @@ import type {
 } from '@khc/contracts';
 import { fetchAppConfig, fetchRevisions } from './apps';
 import { meQueryOptions } from './auth';
-import { fetchHub, fetchHubApps, fetchHubOverview, fetchHubState, fetchHubs } from './hubs';
+import { fetchHub, fetchHubApps, fetchHubOverview, fetchHubState, fetchHubs, sortHubs } from './hubs';
 
 export { meQueryOptions };
 
@@ -18,6 +18,7 @@ export const hubsQueryOptions = () =>
   queryOptions({
     queryKey: ['hubs'],
     queryFn: fetchHubs,
+    select: sortHubs,
     staleTime: 2 * 60_000,
   });
 
@@ -166,7 +167,7 @@ export function writeBackHub(
       found = true;
       return mergeHubPreservingSummary(item, node);
     });
-    return found ? updated : [...updated, node];
+    return sortHubs(found ? updated : [...updated, node]);
   });
   queryClient.setQueryData<NodeOverviewResponse | undefined>(['hubs', node.id, 'overview'], (old) =>
     old ? { ...old, node: mergeHubPreservingSummary(old.node, node) } : old,

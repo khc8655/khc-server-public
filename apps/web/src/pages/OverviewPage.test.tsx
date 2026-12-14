@@ -868,7 +868,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(container.querySelector('.ui-overview-strip')?.textContent).toContain('在线节点');
   });
 
-  it('节点异常置顶、分段筛选与搜索、待办超过 4 条折叠及顶栏切换 4 套配色', async () => {
+  it('节点按名称稳定排序、分段筛选与搜索、待办超过 4 条折叠及顶栏切换 4 套配色', async () => {
     window.localStorage.clear();
     delete document.documentElement.dataset.accent;
     vi.stubGlobal(
@@ -1019,7 +1019,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     const { container } = await renderOverview();
     await waitFor(() => {
       const names = Array.from(container.querySelectorAll('.ui-node-card-name')).map((el) => el.textContent);
-      // 异常优先：离线 (hk-down) → 告警 (sg-warn) → 健康 (tokyo-healthy)
+      // 按名称首字母自然排序：hk-down → sg-warn → tokyo-healthy（不随探活重排）
       expect(names).toEqual(['hk-down', 'sg-warn', 'tokyo-healthy']);
     });
 
@@ -1073,5 +1073,151 @@ describe('OverviewPage（首页概览 · U2）', () => {
     fireEvent.click(themeBtn);
     fireEvent.click(screen.getByRole('menuitem', { name: '靛蓝' }));
     expect(document.documentElement.dataset.accent).toBe('indigo');
+  });
+
+  it('全站节点按名称首字母自然排序，并发探活乱序完成与状态变化不跳动卡片位置（且与侧栏同序）', async () => {
+    const resolvers: Record<string, (resp: Response) => void> = {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/v1/auth/me') return json({ authenticated: true, role: 'admin', totpEnabled: false });
+        if (url === '/api/v1/certs/expiring') return json({ certs: [] });
+        if (url === '/api/v1/nodes') {
+          return json({
+            nodes: [
+              {
+                id: 'n-z',
+                name: 'z-offline',
+                endpoint: 'https://z.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'z.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'offline',
+                lastSeenAt: NOW - 3600,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              {
+                id: 'n-10',
+                name: 'aws-10',
+                endpoint: 'https://aws10.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'aws10.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'online',
+                lastSeenAt: NOW - 10,
+                createdAt: 2,
+                updatedAt: 2,
+              },
+              {
+                id: 'n-2',
+                name: 'aws-2',
+                endpoint: 'https://aws2.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'aws2.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'online',
+                lastSeenAt: NOW - 10,
+                createdAt: 3,
+                updatedAt: 2,
+              },
+              {
+                id: 'n-a',
+                name: 'Ali',
+                endpoint: 'https://ali.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'ali.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'online',
+                lastSeenAt: NOW - 10,
+                createdAt: 4,
+                updatedAt: 2,
+              },
+            ],
+          });
+        }
+        const m = /^\/api\/v1\/nodes\/([^/]+)\/probe$/.exec(url);
+        if (m) {
+          return new Promise<Response>((resolve) => {
+            resolvers[m[1]!] = resolve;
+          });
+        }
+        return json({});
+      }),
+    );
+
+    const { container } = await renderOverview();
+    const expectedOrder = ['Ali', 'aws-2', 'aws-10', 'z-offline'];
+    const readCardNames = () =>
+      Array.from(container.querySelectorAll('.ui-node-card-name')).map((el) => el.textContent);
+
+    // 探活中：按名称自然排序（不区分大小写，aws-2 在 aws-10 前）
+    await waitFor(() => {
+      expect(readCardNames()).toEqual(expectedOrder);
+      expect(Object.keys(resolvers).length).toBe(4);
+    });
+
+    // 侧栏与首页卡片严格同序
+    const sidebarNames = Array.from(
+      container.querySelectorAll('.ui-sidebar-hubs-nav .ui-nav-hub .ui-nav-label'),
+    ).map((el) => el.textContent);
+    expect(sidebarNames).toEqual(expectedOrder);
+
+    // 离线节点先返回（旧逻辑会把它顶到第 1 位），卡片顺序不得跳动
+    resolvers['n-z']!(
+      json({
+        probedAt: NOW,
+        node: {
+          id: 'n-z',
+          reachable: false,
+          route: null,
+          via: null,
+          error: 'timeout',
+          lastSeenAt: NOW - 3600,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText('离线 (1)')).toBeTruthy();
+    });
+    expect(readCardNames()).toEqual(expectedOrder);
+
+    // 其余在线节点乱序返回，顺序依然纹丝不动
+    for (const id of ['n-10', 'n-2', 'n-a']) {
+      resolvers[id]!(
+        json({
+          probedAt: NOW,
+          node: {
+            id,
+            reachable: true,
+            route: 'direct',
+            via: 'fetch',
+            error: null,
+            lastSeenAt: NOW,
+          },
+        }),
+      );
+    }
+    await waitFor(() => {
+      expect(screen.getByText('在线 (3)')).toBeTruthy();
+    });
+    expect(readCardNames()).toEqual(expectedOrder);
   });
 });
