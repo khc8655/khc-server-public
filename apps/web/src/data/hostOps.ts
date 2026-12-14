@@ -26,6 +26,7 @@ export type HostOpsVerb =
   | 'status'
   | 'snapshot'
   | 'processes'
+  | 'net.listen'
   | 'fw.show'
   | 'fw.apply'
   | 'fw.confirm'
@@ -1750,6 +1751,68 @@ export function normalizeTuneStatus(data: unknown): HostOpsTuneStatus {
       cacheBytes: asNumber(aptRec.cacheBytes) ?? 0,
     },
   };
+}
+
+export type HostOpsListeningScope = 'all' | 'specific' | 'loopback';
+
+export interface HostOpsListeningItem {
+  proto: 'tcp' | 'udp';
+  port: number;
+  address: string;
+  addresses: string[];
+  scope: HostOpsListeningScope;
+  pid: number | null;
+  process: string;
+  user: string;
+  cmdline: string;
+  systemNoise: boolean;
+}
+
+export interface HostOpsListeningResult {
+  total: number;
+  businessCount: number;
+  hiddenNoiseCount: number;
+  items: HostOpsListeningItem[];
+}
+
+export function normalizeListening(data: unknown): HostOpsListeningResult {
+  const root = asRecord(data);
+  const rawItems = Array.isArray(root.items) ? root.items : [];
+  const items: HostOpsListeningItem[] = [];
+  for (const raw of rawItems) {
+    const rec = asRecord(raw);
+    const port = asNumber(rec.port);
+    if (port === null || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const rawProto = asString(rec.proto).toLowerCase();
+    const proto: 'tcp' | 'udp' = rawProto.startsWith('udp') ? 'udp' : 'tcp';
+    const rawScope = asString(rec.scope).toLowerCase();
+    const scope: HostOpsListeningScope =
+      rawScope === 'all' || rawScope === 'specific' || rawScope === 'loopback'
+        ? rawScope
+        : 'specific';
+    const addresses = Array.isArray(rec.addresses)
+      ? rec.addresses.map((v) => asString(v)).filter(Boolean)
+      : [];
+    const address = asString(rec.address) || addresses[0] || '*';
+    const pidNum = asNumber(rec.pid);
+    items.push({
+      proto,
+      port,
+      address,
+      addresses: addresses.length > 0 ? addresses : [address],
+      scope,
+      pid: pidNum !== null && Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null,
+      process: asString(rec.process),
+      user: asString(rec.user),
+      cmdline: asString(rec.cmdline),
+      systemNoise: asBoolean(rec.systemNoise) === true,
+    });
+  }
+  const businessCount = items.filter((item) => !item.systemNoise).length;
+  const total = asNumber(root.total) ?? items.length;
+  const hiddenNoiseCount =
+    asNumber(root.hiddenNoiseCount) ?? Math.max(0, items.length - businessCount);
+  return { total, businessCount, hiddenNoiseCount, items };
 }
 
 /* ------------------------------------------------------------------ 工具 */

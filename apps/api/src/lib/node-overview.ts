@@ -799,7 +799,7 @@ function mapSystemdUnitState(
  * - 其他已安装扩展适配器组件（如 `node-exporter`）
  */
 export function projectInstalledServices(
-  node: Partial<Pick<StoredNode, 'lastSeenAt'>>,
+  node: Partial<Pick<StoredNode, 'lastSeenAt' | 'accessMode'>>,
   caddyRow: AppConfigLike | undefined,
   state: AgentState | null,
 ): OverviewInstalledService[] {
@@ -846,6 +846,33 @@ export function projectInstalledServices(
         ? mapSystemdUnitState(opsCaddyState, 'caddy.service', failedSet, 'stopped')
         : 'unknown',
       target: { kind: 'systemd', unit: 'caddy.service' },
+    });
+  }
+
+  // cloudflared（Tunnel 服务）：按节点实装上报，未安装不虚报；离线且为 tunnel 模式时展示 unknown。
+  const cloudflaredUnits = new Set<string>();
+  for (const unitShort of byUnitShort.keys()) {
+    if (unitShort === 'cloudflared' || unitShort.startsWith('cloudflared@')) {
+      cloudflaredUnits.add(`${unitShort}.service`);
+    }
+  }
+  for (const failedUnit of failedSet) {
+    if (failedUnit === 'cloudflared.service' || (failedUnit.startsWith('cloudflared@') && failedUnit.endsWith('.service'))) {
+      cloudflaredUnits.add(failedUnit);
+    }
+  }
+  if (!online && node.accessMode === 'tunnel' && cloudflaredUnits.size === 0) {
+    cloudflaredUnits.add('cloudflared.service');
+  }
+  for (const unitName of [...cloudflaredUnits].sort()) {
+    const shortName = unitName.endsWith('.service') ? unitName.slice(0, -'.service'.length) : unitName;
+    items.push({
+      key: `systemd:${unitName}`,
+      name: shortName,
+      state: online
+        ? mapSystemdUnitState(byUnitShort.get(shortName), unitName, failedSet, 'stopped')
+        : 'unknown',
+      target: { kind: 'systemd', unit: unitName },
     });
   }
 

@@ -458,4 +458,56 @@ describe('projectNodeOverview & projectNodeProbe', () => {
     expect(projectNodeOverview({ node, configs: [], certs: [], state: sNone, tls: null, now: NOW }).failedUnits).toBeNull();
     expect(projectNodeOverview({ node, configs: [], certs: [], state: null, tls: null, now: NOW }).failedUnits).toBeNull();
   });
+
+  it('installedServices：节点存在 cloudflared 时自动展示，未安装时不虚报', () => {
+    const node = { id: 'nd_cf', domain: null, endpoint: 'https://cf.test:8880', accessMode: 'ip' as const, lastSeenAt: NOW };
+    const withCf = makeState({
+      ops: {
+        services: {
+          services: [
+            { name: 'khc-agent', state: 'active' },
+            { name: 'caddy', state: 'active' },
+            { name: 'cloudflared', state: 'active' },
+          ],
+          failedUnits: [],
+        },
+      },
+    });
+    const ovWith = projectNodeOverview({ node, configs: [], certs: [], state: withCf, tls: null, now: NOW });
+    expect(ovWith.installedServices).toContainEqual({
+      key: 'systemd:cloudflared.service',
+      name: 'cloudflared',
+      state: 'running',
+      target: { kind: 'systemd', unit: 'cloudflared.service' },
+    });
+
+    const withoutCf = makeState({
+      ops: {
+        services: {
+          services: [
+            { name: 'khc-agent', state: 'active' },
+            { name: 'caddy', state: 'active' },
+          ],
+          failedUnits: [],
+        },
+      },
+    });
+    const ovWithout = projectNodeOverview({ node, configs: [], certs: [], state: withoutCf, tls: null, now: NOW });
+    expect(ovWithout.installedServices?.some((s) => s.name === 'cloudflared')).toBe(false);
+
+    const tunnelOffline = projectNodeOverview({
+      node: { ...node, accessMode: 'tunnel' },
+      configs: [],
+      certs: [],
+      state: null,
+      tls: null,
+      now: NOW,
+    });
+    expect(tunnelOffline.installedServices).toContainEqual({
+      key: 'systemd:cloudflared.service',
+      name: 'cloudflared',
+      state: 'unknown',
+      target: { kind: 'systemd', unit: 'cloudflared.service' },
+    });
+  });
 });

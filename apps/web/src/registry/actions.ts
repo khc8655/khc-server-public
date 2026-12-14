@@ -627,6 +627,12 @@ export const actions = {
     level: 'L1',
     icon: 'refresh',
   },
+  'hostOps.peerDisconnect': {
+    kind: 'delete',
+    label: 'hostOps.peerDisconnect',
+    level: 'L2',
+    icon: 'x',
+  },
   'hostOps.peerUpgradeScript': {
     kind: 'update',
     label: 'hostOps.peerUpgradeScript',
