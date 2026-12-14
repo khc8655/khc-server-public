@@ -20,9 +20,38 @@ import {
 } from '@khc/contracts';
 import { apiRequest } from './client';
 
+const hubNameCollator = new Intl.Collator(['zh-Hans-CN', 'en'], {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+/**
+ * 全站节点（VM / Hub）统一固定排序规则：
+ * 1. 按名称首字母自然排序（不区分大小写，数字按数值大小：aws-2 在 aws-10 前；中文按拼音）；
+ * 2. 名称相同时按创建时间升序（createdAt ASC）；
+ * 3. 仍相同时按节点 ID 字典序兜底，保证刷新与并发探活期间位置稳定不跳动。
+ */
+export function compareHubs(
+  a: Pick<Node, 'name' | 'createdAt' | 'id'>,
+  b: Pick<Node, 'name' | 'createdAt' | 'id'>,
+): number {
+  const byName = hubNameCollator.compare(a.name.trim(), b.name.trim());
+  if (byName !== 0) return byName;
+  const byExact = a.name.localeCompare(b.name);
+  if (byExact !== 0) return byExact;
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  return a.id.localeCompare(b.id);
+}
+
+export function sortHubs<T extends Pick<Node, 'name' | 'createdAt' | 'id'>>(
+  hubs: readonly T[],
+): T[] {
+  return [...hubs].sort(compareHubs);
+}
+
 export async function fetchHubs(): Promise<Node[]> {
   const body = await apiRequest('/api/v1/nodes');
-  return nodeListResponseSchema.parse(body).nodes;
+  return sortHubs(nodeListResponseSchema.parse(body).nodes);
 }
 
 export async function fetchHub(hubId: string): Promise<Node> {

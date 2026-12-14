@@ -3,13 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fetchHubOverview = vi.fn();
 const fetchHubApps = vi.fn();
-vi.mock('./hubs', () => ({
-  fetchHub: vi.fn(),
-  fetchHubApps: (...args: unknown[]) => fetchHubApps(...args),
-  fetchHubOverview: (...args: unknown[]) => fetchHubOverview(...args),
-  fetchHubState: vi.fn(),
-  fetchHubs: vi.fn(),
-}));
+vi.mock('./hubs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./hubs')>();
+  return {
+    ...actual,
+    fetchHub: vi.fn(),
+    fetchHubApps: (...args: unknown[]) => fetchHubApps(...args),
+    fetchHubOverview: (...args: unknown[]) => fetchHubOverview(...args),
+    fetchHubState: vi.fn(),
+    fetchHubs: vi.fn(),
+  };
+});
 
 import {
   HUB_PROBE_CACHE_KEY,
@@ -228,5 +232,33 @@ describe('refreshHubRuntime（ui-audit A-01）', () => {
     });
     await Promise.all([p1, p2]);
     expect(fetchHubOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it('writeBackHub 新增或改名节点时按名称自然排序维护 [' + "'hubs'" + '] 缓存', () => {
+    const client = new QueryClient();
+    const base = {
+      endpoint: 'https://example.com',
+      tunnelEndpoint: null,
+      liveEndpoint: null,
+      accessMode: 'domain' as const,
+      tunnelId: null,
+      allowInsecure: false,
+      preferredRoute: 'direct' as const,
+      status: 'online' as const,
+      lastSeenAt: 100,
+      updatedAt: 100,
+    };
+    client.setQueryData(['hubs'], [
+      { ...base, id: 'n3', name: 'z-node', createdAt: 1 },
+      { ...base, id: 'n2', name: 'aws-10', createdAt: 2 },
+    ]);
+    writeBackHub(client, { ...base, id: 'n4', name: 'aws-2', createdAt: 3 });
+    writeBackHub(client, { ...base, id: 'n1', name: 'Ali', createdAt: 4 });
+    expect(client.getQueryData<Array<{ name: string }>>(['hubs'])?.map((n) => n.name)).toEqual([
+      'Ali',
+      'aws-2',
+      'aws-10',
+      'z-node',
+    ]);
   });
 });

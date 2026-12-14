@@ -43,14 +43,6 @@ function hubNeedsAttention(hub: HubView, expiryWarn: boolean): boolean {
   return false;
 }
 
-function hubSortRank(hub: HubView, expiryWarn: boolean): number {
-  const notInstalled = hubNotInstalled(hub);
-  if (!notInstalled && hub.probed && hub.status === 'offline') return 0;
-  if (hubNeedsAttention(hub, expiryWarn)) return 1;
-  if (notInstalled || !hub.probed || hub.status !== 'online') return 2;
-  return 3;
-}
-
 interface KpiItem {
   key: string;
   label: string;
@@ -347,21 +339,19 @@ export function OverviewPage() {
             probedAt ? fmt(zh.overview.summaryRecentProbe, { time: formatRelativeTime(probedAt) }) : null,
           ].filter(Boolean);
 
-  const nodeEntries = hubs.map((hub, index) => {
+  const nodeEntries = hubs.map((hub) => {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
     const expiryWarn = isNodeExpiringSoon(expiryDaysLeft);
     const notInstalled = hubNotInstalled(hub);
     const isOffline = !notInstalled && hub.probed && hub.status === 'offline';
     const isOnline = !notInstalled && hub.probed && hub.status === 'online';
     const attention = hubNeedsAttention(hub, expiryWarn);
-    const rank = hubSortRank(hub, expiryWarn);
-    return { hub, index, expiryDaysLeft, expiryWarn, notInstalled, isOffline, isOnline, attention, rank };
+    return { hub, expiryDaysLeft, expiryWarn, notInstalled, isOffline, isOnline, attention };
   });
 
   const attentionCount = nodeEntries.filter((e) => e.attention).length;
-  const sortedEntries = [...nodeEntries].sort((a, b) => a.rank - b.rank || a.index - b.index);
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredEntries = sortedEntries.filter((entry) => {
+  const filteredEntries = nodeEntries.filter((entry) => {
     if (filterMode === 'attention' && !entry.attention) return false;
     if (filterMode === 'online' && !entry.isOnline) return false;
     if (filterMode === 'offline' && !entry.isOffline) return false;

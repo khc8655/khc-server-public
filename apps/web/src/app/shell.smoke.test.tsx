@@ -248,17 +248,20 @@ describe('AppShell 与页面渲染', () => {
     const router = await renderRoute('/settings');
     await screen.findByRole('heading', { name: '设置' });
     const sidebar = document.querySelector('.ui-sidebar') as HTMLElement;
-    expect(await within(sidebar).findByText('node-8')).toBeTruthy();
-    expect(within(sidebar).queryByText('node-9')).toBeNull();
+    // 统一按名称自然排序：node-2..node-9 为前 8 个，node-10 与 tyo-1 折叠在「展开其余 2 个」中
+    expect(await within(sidebar).findByText('node-9')).toBeTruthy();
+    expect(within(sidebar).queryByText('node-10')).toBeNull();
+    expect(within(sidebar).queryByText('tyo-1')).toBeNull();
 
     const expandBtn = within(sidebar).getByRole('button', { name: '展开其余 2 个' });
     fireEvent.click(expandBtn);
     expect(router.state.location.pathname).toBe('/settings');
-    expect(within(sidebar).getByText('node-9')).toBeTruthy();
     expect(within(sidebar).getByText('node-10')).toBeTruthy();
+    expect(within(sidebar).getByText('tyo-1')).toBeTruthy();
 
     const collapseBtn = within(sidebar).getByRole('button', { name: '收起' });
     fireEvent.click(collapseBtn);
     expect(within(sidebar).queryByText('node-10')).toBeNull();
+    expect(within(sidebar).queryByText('tyo-1')).toBeNull();
   });
 });
