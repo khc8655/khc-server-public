@@ -4078,6 +4078,70 @@ class SvcCronVerbTests(ScriptTestBase):
         self.assertTrue(any("XDG_RUNTIME_DIR=/run/user/994" in call for call in runuser_calls))
         self.assertTrue(any("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/994/bus" in call for call in runuser_calls))
 
+    def test_svc_list_includes_cloudflared_units(self) -> None:
+        self.runner.on(
+            "systemctl",
+            lambda argv, input_text: (
+                0,
+                "caddy.service loaded active running Caddy\n"
+                "cloudflared.service loaded active running Cloudflare Tunnel\n"
+                "cloudflared@edge.service loaded active running Cloudflare Tunnel edge\n"
+                "cron.service loaded active running Regular background program processing daemon\n",
+                "",
+            ),
+        )
+        with mock.patch.object(HOST_SCRIPT, "_list_app_users", return_value=[]):
+            result = self.run_verb("svc.list")
+        self.assertTrue(result["ok"])
+        units = [s["unit"] for s in result["data"]["services"]]
+        self.assertEqual(units, ["caddy.service", "cloudflared.service", "cloudflared@edge.service"])
+
+    def test_ops_systemd_from_view_includes_cloudflared_only_when_present(self) -> None:
+        from khc import ops as khc_ops
+
+        class _View:
+            def __init__(self, units):
+                self._units = units
+
+            def snapshot(self, *, force=False):
+                return self._units
+
+        with_cf = khc_ops._systemd_from_view(
+            _View(
+                {
+                    "khc-agent.service": ("loaded", "active", "running"),
+                    "caddy.service": ("loaded", "active", "running"),
+                    "cloudflared.service": ("loaded", "active", "running"),
+                }
+            )
+        )
+        self.assertIsNotNone(with_cf)
+        self.assertEqual(
+            with_cf["services"],
+            [
+                {"name": "khc-agent", "state": "active"},
+                {"name": "caddy", "state": "active"},
+                {"name": "cloudflared", "state": "active"},
+            ],
+        )
+
+        without_cf = khc_ops._systemd_from_view(
+            _View(
+                {
+                    "khc-agent.service": ("loaded", "active", "running"),
+                    "caddy.service": ("loaded", "active", "running"),
+                }
+            )
+        )
+        self.assertIsNotNone(without_cf)
+        self.assertEqual(
+            without_cf["services"],
+            [
+                {"name": "khc-agent", "state": "active"},
+                {"name": "caddy", "state": "active"},
+            ],
+        )
+
     def test_svc_user_scope_logs_restart_reset_and_rejects_bad_user(self) -> None:
         self.runner.on(
             "journalctl",

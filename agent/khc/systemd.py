@@ -302,6 +302,15 @@ def format_systemd_section(
     for name in service_names:
         row = units.get(SystemdView._normalize_unit(name))
         services.append({"name": name, "state": row[1] if row is not None else "inactive"})
+    for unit_key in sorted(units):
+        if unit_key != "cloudflared.service" and not (
+            unit_key.startswith("cloudflared@") and unit_key.endswith(".service")
+        ):
+            continue
+        row = units.get(unit_key)
+        if row is None or row[0] == "not-found":
+            continue
+        services.append({"name": unit_key[: -len(".service")], "state": row[1]})
     failed = sorted(name for name, (_load, active, _sub) in units.items() if active == "failed")
     return {"services": services, "failedUnits": failed[:failed_limit]}
 

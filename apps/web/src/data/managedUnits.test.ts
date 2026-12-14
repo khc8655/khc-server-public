@@ -14,6 +14,7 @@ describe('isManagedUnit', () => {
     }
     expect(isManagedUnit('caddy.service')).toBe(true);
     expect(isManagedUnit('khc-agent.service')).toBe(true);
+    expect(isManagedUnit('cloudflared.service')).toBe(true);
   });
 
   it('khc- 前缀（Agent 自写 unit）算受管', () => {
@@ -25,9 +26,10 @@ describe('isManagedUnit', () => {
     expect(isManagedUnit('khc-app-magpie.service')).toBe(true);
   });
 
-  it('wg-quick@ 模板实例算受管', () => {
+  it('wg-quick@ 与 cloudflared@ 模板实例算受管', () => {
     expect(isManagedUnit('wg-quick@wg0.service')).toBe(true);
     expect(isManagedUnit('wg-quick@khc0.service')).toBe(true);
+    expect(isManagedUnit('cloudflared@edge.service')).toBe(true);
   });
 
   it('系统自带单元不算受管（面板无法处理）', () => {

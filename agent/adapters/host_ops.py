@@ -1516,8 +1516,9 @@ class HostOps(Adapter):
     def _is_net_unit(unit: str) -> bool:
         name = _text(unit)
         return (
-            name in ("caddy", "caddy.service")
+            name in ("caddy", "caddy.service", "cloudflared", "cloudflared.service")
             or name.startswith("wg-quick@")
+            or name.startswith("cloudflared@")
             or name.startswith("khc-forward-")
         )
 

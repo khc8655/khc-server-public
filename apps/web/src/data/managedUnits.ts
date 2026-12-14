@@ -9,13 +9,17 @@
  */
 
 /** 精确匹配的单元名（含 `.service`）。 */
-export const MANAGED_UNITS: readonly string[] = ['caddy.service', 'khc-agent.service'];
+export const MANAGED_UNITS: readonly string[] = [
+  'caddy.service',
+  'khc-agent.service',
+  'cloudflared.service',
+];
 
 /** 前缀匹配：`khc-*`（Agent 自己写的 unit）与 `khc-app-*`（脚本式应用）走 `khc-` 前缀。 */
 const MANAGED_PREFIXES: readonly string[] = ['khc-', 'khc-app-'];
 
-/** 模板单元实例：`wg-quick@wg0.service` 这类。 */
-const MANAGED_TEMPLATES: readonly string[] = ['wg-quick@'];
+/** 模板单元实例：`wg-quick@wg0.service`、`cloudflared@foo.service` 这类。 */
+const MANAGED_TEMPLATES: readonly string[] = ['wg-quick@', 'cloudflared@'];
 
 /**
  * 该单元是否由面板管理。

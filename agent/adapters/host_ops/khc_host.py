@@ -150,13 +150,14 @@ SERVICE_UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:\\-]{1,64}\.service$")
 PROTECTED_SERVICE_PREFIXES = ("systemd-",)
 PROTECTED_SERVICES = frozenset({"ssh.service", "sshd.service", "dbus.service"})
 # 服务段只展示 failed + 面板受管单元，避免把整机所有 running 服务都搬回前端。
-MANAGED_SERVICE_PREFIXES = ("khc-", "wg-quick@")
+MANAGED_SERVICE_PREFIXES = ("khc-", "wg-quick@", "cloudflared@")
+MANAGED_EXACT_SERVICES = frozenset({"caddy.service", "cloudflared.service"})
 # 托管应用（app_manifests.create 模式）的运行用户前缀：仅允许枚举并控制这些用户的 --user 单元。
 APP_USER_PREFIX = "khc-app-"
 
 
 def _is_managed_service(unit: str) -> bool:
-    return unit == "caddy.service" or unit.startswith(MANAGED_SERVICE_PREFIXES)
+    return unit in MANAGED_EXACT_SERVICES or unit.startswith(MANAGED_SERVICE_PREFIXES)
 
 
 CRON_DIR_DEFAULT = "/etc/cron.d"

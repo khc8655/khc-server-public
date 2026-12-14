@@ -294,13 +294,16 @@ def _failed_units(*, user_mode: bool = False) -> Optional[list[str]]:
 
 
 def _systemd(*, user_mode: bool = False) -> dict[str, Any]:
-    # 一次调用查两个受管单元，避免每次 /state 起两个 systemctl 子进程（B10：支持 --user）。
+    # 一次调用查核心与可选隧道受管单元，避免每次 /state 起多个 systemctl 子进程（B10：支持 --user）。
     prefix = ["systemctl", "--user"] if user_mode else ["systemctl"]
-    states = (_systemctl_stdout([*prefix, "is-active", "khc-agent", "caddy"]) or "").splitlines()
+    states = (_systemctl_stdout([*prefix, "is-active", "khc-agent", "caddy", "cloudflared"]) or "").splitlines()
     services = [
         {"name": name, "state": (states[index] if index < len(states) else "").strip() or "unknown"}
         for index, name in enumerate(("khc-agent", "caddy"))
     ]
+    cf_state = (states[2] if len(states) > 2 else "").strip()
+    if cf_state in ("active", "activating", "reloading", "failed"):
+        services.append({"name": "cloudflared", "state": cf_state})
     payload: dict[str, Any] = {"services": services}
     # 与 collect_snapshot 口径对齐：systemctl 不可用/超时时省略 failedUnits 表示「未知」（#228/B4）
     failed = _failed_units(user_mode=user_mode)
@@ -451,6 +454,18 @@ def _systemd_from_view(systemd_view: Any, *, force: bool = False) -> Optional[di
         unit_key = name if "." in name else f"{name}.service"
         row = units.get(unit_key)
         services.append({"name": name, "state": row[1] if isinstance(row, tuple) and len(row) >= 2 else "inactive"})
+    for unit_key in sorted(units):
+        if unit_key != "cloudflared.service" and not (
+            unit_key.startswith("cloudflared@") and unit_key.endswith(".service")
+        ):
+            continue
+        row = units.get(unit_key)
+        if not (isinstance(row, tuple) and len(row) >= 2):
+            continue
+        if row[0] == "not-found":
+            continue
+        short_name = unit_key[: -len(".service")]
+        services.append({"name": short_name, "state": row[1]})
     failed = sorted(
         unit_name
         for unit_name, row in units.items()
