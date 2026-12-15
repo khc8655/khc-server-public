@@ -436,7 +436,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if data:
                 self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
             self.close_connection = True
 
     def log_message(self, fmt: str, *args: Any) -> None:

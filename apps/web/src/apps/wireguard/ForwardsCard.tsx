@@ -4,11 +4,9 @@ import { fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import type { AppConfig, TaskResponse } from '@khc/contracts';
 import {
   forceRefetchHubApps,
-  hubAppsQueryOptions,
   hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
-  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import {
@@ -48,7 +46,7 @@ import {
   type Tone,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
-import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { installTaskText } from '../installTaskText';
 import {
   ForwardDrawer,
@@ -127,16 +125,16 @@ export function ForwardsCard({
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const appsQuery = useQuery(hubAppsQueryOptions(hubId));
+  const { channels, stateQuery } = useHubChannelsContext();
+  const { appsQuery, appConfigs, hasAppsError, presenceOf } = useNodeAppsSummary();
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   // 未配置 port-forward 时不预取配置（避免每次打开内网穿透页产生 404 噪音）；
   // 已配置或应用清单读取失败时才按需拉取。
-  const forwardConfigured = appsQuery.data?.apps.some((item) => item.app === PORT_FORWARD_APP);
+  const forwardConfigured = appConfigs.some((item) => item.app === PORT_FORWARD_APP);
   const configQuery = useQuery({
     ...forwardConfigQueryOptions(hubId),
-    enabled: appsQuery.isError ? true : Boolean(forwardConfigured),
+    enabled: hasAppsError ? true : Boolean(forwardConfigured),
   });
-  const { channels, stateQuery } = useHubChannelsContext();
   const liveState = stateQuery.data?.state as
     | { adapters?: { name: string; status?: Record<string, unknown> }[] }
     | undefined;
@@ -149,10 +147,7 @@ export function ForwardsCard({
   const config = configState?.config ?? emptyForwardConfig();
   const nodeOffline = !channels.canApply;
   const writeDisabledReason = nodeOffline ? zh.forwards.offlineWriteReason : undefined;
-  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(
-    appsQuery,
-    PORT_FORWARD_APP,
-  );
+  const { adapterMissing, adaptersLoadError } = presenceOf(PORT_FORWARD_APP);
   const unapplied =
     configState !== undefined &&
     configState.rev !== null &&

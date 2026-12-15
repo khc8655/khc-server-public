@@ -83,6 +83,7 @@ interface MockControls {
   overviewReachable: boolean;
   overviewError: string | null;
   overviewHostname: string;
+  overviewWithAppConfigs?: boolean;
   svcListFail: boolean;
   holdNextSvcList: boolean;
   resolveHeldSvcList: (() => void) | null;
@@ -177,14 +178,20 @@ function createFetchMock(ctrl: MockControls) {
     }
 
     if (url === '/api/v1/nodes/tyo-1/overview') {
+      const state = ctrl.overviewReachable ? makeState(ctrl.overviewHostname) : null;
+      if (state && ctrl.overviewWithAppConfigs) {
+        (state.adapters[0] as Record<string, unknown>).capabilities = { pkgInstall: true };
+        (state.adapters[1] as Record<string, unknown>).capabilities = { pkgInstall: true };
+      }
       return json({
         node: baseNode,
         reachable: ctrl.overviewReachable,
         route: ctrl.overviewReachable ? 'direct' : null,
         via: ctrl.overviewReachable ? 'fetch' : null,
         error: ctrl.overviewError,
-        state: ctrl.overviewReachable ? makeState(ctrl.overviewHostname) : null,
+        state,
         overview: emptyOverview,
+        ...(ctrl.overviewWithAppConfigs ? { appConfigs: [caddyRecord(), wgRecord, hostOpsRecord] } : {}),
       });
     }
     if (url === '/api/v1/nodes/tyo-1/snapshot') {
@@ -572,5 +579,21 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
 
     expect(forbiddenStateProps).toEqual([]);
     expect(forbiddenInvalidate).toEqual([]);
+  });
+
+  it('10. /overview 携带 appConfigs 与 state.capabilities 时，进网络/应用/设置页零 /nodes/:id/apps 请求', async () => {
+    ctrl.overviewWithAppConfigs = true;
+    const { router } = await renderApp('/hubs/tyo-1/wireguard');
+    await waitFor(() => expect(router.state.location.pathname).toContain('/wireguard'));
+    await screen.findByRole('button', { name: '添加 Peer' });
+
+    await userEvent.click(firstLink('应用'));
+    await screen.findByRole('button', { name: '添加站点' });
+
+    await userEvent.click(firstLink('设置'));
+    await screen.findByRole('heading', { name: '设置' });
+
+    expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/overview')).toBe(1);
+    expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/apps')).toBe(0);
   });
 });

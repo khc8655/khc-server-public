@@ -298,8 +298,8 @@ def probe_public_ips(
             thread = threading.Thread(target=_run_probe, daemon=True, name="khc-public-ip")
             thread.start()
 
-    # #234：SWR 模式且已有缓存值时立刻返回旧值、后台静默刷新，消除 TTL 到期时的 0.8s 同步等待
-    if swr and not force:
+    # #234：SWR 模式且已有缓存值时立刻返回旧值、后台静默刷新，消除 TTL 到期或 force=1 时的 0.8s 同步等待
+    if swr:
         with lock:
             if state["value"] is not None or state["ipv6"] is not None:
                 return state["value"], state["ipv6"]
@@ -465,7 +465,7 @@ def build_state(kernel: Any, *, force: bool = False) -> dict[str, Any]:
 
     def _collect_host_and_ops() -> None:
         host_val = host_info(kernel.paths)
-        public_ip, public_ipv6 = probe_public_ips(kernel, force=force, swr=not force)
+        public_ip, public_ipv6 = probe_public_ips(kernel, force=force, swr=True)
         if public_ip:
             host_val["publicIp"] = public_ip
         if public_ipv6:

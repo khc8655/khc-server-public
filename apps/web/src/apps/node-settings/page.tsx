@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { BackupImportResponse } from '@khc/contracts';
 import { ApiError } from '../../data/client';
-import { hubAppsQueryOptions, hubQueryOptions } from '../../data/queries';
+import { hubQueryOptions } from '../../data/queries';
 import {
   backupErrorText,
   fetchNodeBackup,
@@ -38,7 +38,7 @@ import { ModeCard } from './ModeCard';
 import { AgentCard } from './AgentCard';
 import { AccessCard } from './AccessCard';
 import { ComponentsCard } from './ComponentsCard';
-import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 
 type Segment = 'agent' | 'components' | 'backup';
 
@@ -80,12 +80,12 @@ export default function HubSettingsPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
-  const appsQuery = useQuery(hubAppsQueryOptions(hubId));
-  const hubName = hubQuery.data?.name ?? hubId;
   const { channels, overviewQuery } = useHubChannelsContext();
+  const { appConfigs } = useNodeAppsSummary();
+  const hubName = hubQuery.data?.name ?? hubId;
   const offline = channels.presence === 'offline';
 
-  const existingApps = new Set((appsQuery.data?.apps ?? []).map((item) => item.app));
+  const existingApps = new Set(appConfigs.map((item) => item.app));
 
   const [segment, setSegment] = useState<Segment>(() => resolveSettingsSegment(search.tab));
   useEffect(() => {

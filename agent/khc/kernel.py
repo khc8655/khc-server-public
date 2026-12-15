@@ -803,14 +803,16 @@ class Kernel:
                             status["stale"] = {"since": int(cached_at), "reason": "timeout"}
                         else:
                             status = {"error": "status timeout", "pending": True}
-            entries.append(
-                {
-                    "name": name,
-                    "version": str(adapter.version),
-                    "appliedRev": self.store.applied_rev(name),
-                    "status": status,
-                }
-            )
+            entry: dict[str, Any] = {
+                "name": name,
+                "version": str(adapter.version),
+                "appliedRev": self.store.applied_rev(name),
+                "status": status,
+            }
+            caps = getattr(adapter, "capabilities", None)
+            if isinstance(caps, Mapping) and caps:
+                entry["capabilities"] = copy.deepcopy(dict(caps))
+            entries.append(entry)
         return entries
 
     def task_status(self, task_id: str) -> dict[str, Any]:

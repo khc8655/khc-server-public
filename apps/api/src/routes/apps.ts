@@ -5,7 +5,6 @@ import {
   appActionRequestSchema,
   appConfigListResponseSchema,
   appConfigResponseSchema,
-  appConfigSchema,
   deleteAppConfigResponseSchema,
   putAppConfigRequestSchema,
   revisionListResponseSchema,
@@ -13,7 +12,6 @@ import {
   taskResponseSchema,
 } from '@khc/contracts';
 import type { AppBindings, AppDeps } from '../types';
-import type { AppConfigRecord } from '../domain/repos';
 import type { AppApplyError } from '@khc/contracts';
 import { newIdempotencyKey } from '../lib/crypto';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
@@ -43,6 +41,7 @@ import {
   nodeToken,
   requireNode,
   setCachedAdapters,
+  toPublicApp,
 } from './helpers';
 import { throwAgentError } from './nodes';
 
@@ -52,11 +51,6 @@ const SYNC_TIMEOUT_MS = 15_000;
 const SYNC_RETRY_WINDOW_MS = 60_000;
 const SYNC_RETRY_INTERVAL_MS = 2_000;
 const TASK_TIMEOUT_MS = 10_000;
-
-function toPublicApp(record: AppConfigRecord) {
-  const { nodeId: _nodeId, secretsEnc: _secretsEnc, ...rest } = record;
-  return appConfigSchema.parse(rest);
-}
 
 function unreachableMessage(error: unknown): string {
   if (error instanceof HubUnreachableError) {
@@ -152,17 +146,19 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
 
   router.use('/nodes/*', requireAuth);
 
-  // 已安装的应用配置 + Agent 上的适配器清单
+  // 已安装的应用配置 + Agent 上的适配器清单（?adapters=0 时仅返回 D1 配置与已知缓存，不连节点）
   router.get('/nodes/:id/apps', async (c) => {
     const node = await getNodeCached(deps, c.req.param('id'));
     const force = c.req.query('force') === '1' || c.req.query('force') === 'true';
+    const skipAdapters = c.req.query('adapters') === '0';
     const recordsPromise = deps.apps.listByNode(node.id);
     const cachedAdapters = force ? null : getCachedAdapters(deps, node.id);
     let adapters: unknown[] = cachedAdapters ?? [];
     let adaptersError: string | null = null;
-    const adaptersPromise = cachedAdapters
-      ? Promise.resolve()
-      : (async () => {
+    const adaptersPromise =
+      cachedAdapters || skipAdapters
+        ? Promise.resolve()
+        : (async () => {
           try {
             const token = await nodeToken(c.env, node);
             const response = await deps.agent.call(node, token, 'GET', '/adapters', undefined, {
@@ -183,7 +179,7 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
             adapters = getStaleAdapters(deps, node.id) ?? [];
             adaptersError = unreachableMessage(error);
           }
-        })();
+          })();
     const [records] = await Promise.all([recordsPromise, adaptersPromise]);
     return c.json(
       appConfigListResponseSchema.parse({

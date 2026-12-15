@@ -708,6 +708,8 @@ export const adapterStateSchema = z
     version: z.string().min(1),
     appliedRev: z.number().int().nonnegative().nullable().optional(),
     status: z.record(z.string(), z.unknown()).optional(),
+    /** Agent >= 0.24.2 在 /state 中顺带上报非空能力（如 pkgInstall），免去前端额外拉 /adapters */
+    capabilities: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 export type AdapterState = z.infer<typeof adapterStateSchema>;
@@ -1063,6 +1065,8 @@ export const nodeOverviewResponseSchema = z.object({
   state: agentStateSchema.nullable(),
   overview: nodeOverviewDataSchema,
   mode: nodeModeSchema.optional(),
+  /** 节点 D1 已保存应用配置列表（/overview 本已查询，顺带回填免去前端再并发拉 /apps） */
+  appConfigs: z.array(appConfigSchema).optional(),
 });
 export type NodeOverviewResponse = z.infer<typeof nodeOverviewResponseSchema>;
 

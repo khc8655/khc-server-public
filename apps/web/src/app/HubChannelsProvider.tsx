@@ -12,7 +12,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from '@tanstack/react-query';
-import type { Node, NodeOverviewResponse, NodeStateResponse } from '@khc/contracts';
+import type { AppConfig, Node, NodeOverviewResponse, NodeStateResponse } from '@khc/contracts';
 import { useHubSnapshot, type SnapshotObservation } from '../data/snapshot';
 import {
   controlProbeRetryDelayMs,
@@ -22,11 +22,16 @@ import {
 } from '../data/channels';
 import { fetchHubOverview } from '../data/hubs';
 import {
+  canSatisfyNodeAppsFromOverview,
   fillHubOverviewCaches,
+  hasAdapterCapability,
+  hubAppsQueryOptions,
   hubOverviewQueryOptions,
   hubStateQueryOptions,
   refreshHubRuntime,
+  resolveAdapterPresence,
   useMarkHubReachable,
+  type AdapterLike,
 } from '../data/queries';
 import { setHubWriteGuard } from '../data/writeGuard';
 import { Banner, Button } from '../ui';
@@ -300,6 +305,48 @@ export function useHubChannelsContext(): HubChannelsContextValue {
   const value = useContext(HubChannelsContext);
   if (!value) throw new Error('useHubChannelsContext 必须在 HubChannelsProvider 内使用');
   return value;
+}
+
+/**
+ * 深度集成页统一的节点应用配置与适配器视图：
+ * 优先复用 `/overview` 已返回的 `appConfigs` 与 `state.adapters`（零多余跨海 `/adapters` 连接）；
+ * 仅在 `/overview` 未携带（旧 Agent / 老 mock）时按需拉取 `/nodes/:id/apps`。
+ */
+export function useNodeAppsSummary(options?: { needsCapabilities?: boolean }) {
+  const { hubId, overviewQuery, stateQuery } = useHubChannelsContext();
+  const satisfied = canSatisfyNodeAppsFromOverview(overviewQuery.data, options);
+  const appsQuery = useQuery({
+    ...hubAppsQueryOptions(hubId),
+    enabled: Boolean(hubId) && !overviewQuery.isPending && !satisfied,
+  });
+  const stateAdapters = (stateQuery.data?.state?.adapters ?? []) as ReadonlyArray<AdapterLike>;
+  const appConfigs: AppConfig[] =
+    overviewQuery.data?.appConfigs ?? appsQuery.data?.apps ?? [];
+  const hasAppsError = appsQuery.isError;
+  const isLoading = overviewQuery.isPending || (!satisfied && appsQuery.isLoading);
+  const isFetching = appsQuery.isFetching;
+
+  const hasAdapter = (name: string) =>
+    stateAdapters.some((item) => item.name === name) ||
+    Boolean(appsQuery.data?.adapters.some((item) => item.name === name));
+
+  const hasCapability = (name: string, capability: string) =>
+    hasAdapterCapability(name, capability, stateAdapters, appsQuery.data?.adapters);
+
+  const presenceOf = (name: string) =>
+    resolveAdapterPresence(appsQuery, name, stateAdapters);
+
+  return {
+    appsQuery,
+    appConfigs,
+    stateAdapters,
+    hasAppsError,
+    isLoading,
+    isFetching,
+    hasAdapter,
+    hasCapability,
+    presenceOf,
+  };
 }
 
 /**

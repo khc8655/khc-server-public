@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.65.4] - 2026-12-16
+### Changed
+- 收敛工作区首屏请求：`/overview` 回填 `appConfigs` 且 Agent `0.24.2` `/state` 附带 `capabilities`，网络/站点/组件页不再并发拉 `/adapters`。
+- 优化 Agent `0.24.2` 强刷耗时：`/state?force=1` 已有公网 IP 时走 SWR 后台刷新（`tx-01` 实测 `656ms → 21ms`），并静默 `SSLEOFError`。
+
 ## [0.65.3] - 2026-12-16
 ### Fixed
 - 优化跨境弱网连接稳定性：幂等 `GET` 支持瞬态断连/超时单次自动重连与 6s `fetch` 上限，`/apps` 与 `/mode` 放宽至 8s 并穿透冷却，`/state` 与 `/snapshot` 异常体不再伪装在线。

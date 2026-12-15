@@ -343,7 +343,9 @@ function mockApi(options: {
         const extra = options.appsResponse?.();
         return json({
           apps: [
-            configRecord(store.rev, store.appliedRev, store.peers),
+            ...(options.configExists === false || store.deleted
+              ? []
+              : [configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint)]),
             {
               app: 'port-forward',
               schemaVersion: 1,
