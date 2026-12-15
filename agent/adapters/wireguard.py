@@ -707,14 +707,29 @@ else
   RESULT_UNIT="已启用（无 systemd，手动 wg-quick）"
 fi
 
-# 4) 回连验证（ping hub 的 WG 地址；失败时给出排查提示）
+# 4) 回连验证（无 ping 时按 wg 握手判定；失败时打印本端公钥与 wg show 便于核对）
 sleep 1
-if ping -c 3 -W 2 "$HUB_IP" >/dev/null 2>&1; then
-  log "回连验证通过：$HUB_IP 可达，peer 已上线"
-  RESULT_PING="通过（$HUB_IP 可达）"
+PING_OK=0
+if command -v ping >/dev/null 2>&1; then
+  if ping -c 3 -W 2 "$HUB_IP" >/dev/null 2>&1; then
+    PING_OK=1
+    RESULT_PING="通过（$HUB_IP 可达）"
+  fi
 else
+  log "提示：当前系统未安装 ping，改用 WireGuard 握手状态检查回连"
+  HS_LINE=$(wg show "$IFACE" latest-handshakes 2>/dev/null | head -n1 || true)
+  HS_TS=$(printf '%s' "$HS_LINE" | awk '{print $2}')
+  if [ -n "${HS_TS:-}" ] && [ "$HS_TS" != "0" ]; then
+    PING_OK=1
+    RESULT_PING="通过（WireGuard 已完成握手，未装 ping）"
+  fi
+fi
+if [ "$PING_OK" -eq 1 ]; then
+  log "回连验证通过：$HUB_IP 可达，peer 已上线"
+else
+  LOCAL_PUB=$(wg show "$IFACE" public-key 2>/dev/null || true)
   wg show "$IFACE" || true
-  fail "回连验证失败：无法到达 $HUB_IP；请检查 hub 是否已 apply、UDP 端口是否放行、Endpoint 是否可达"
+  fail "回连验证失败：无法到达 $HUB_IP（本端公钥 ${LOCAL_PUB:-未知}）；请确认 Hub 已执行 WireGuard「重新部署」/ 生效且包含该公钥、UDP 端口已在防火墙与安全组放行、Endpoint 可达"
 fi
 
 # 5) 安装结果清单
@@ -1850,6 +1865,23 @@ class WireGuard(Adapter):
             return True
         return False
 
+    def _kernel_interface_public_key(self, ctx: Ctx, name: str) -> str:
+        """读取内核当前 WireGuard 接口公钥（读不到返回空串）。"""
+
+        res = ctx.run(["wg", "show", name, "public-key"], check=False, timeout=STATUS_PROBE_TIMEOUT)
+        if res.rc != 0:
+            return ""
+        candidate = _text((res.stdout or "").splitlines()[0] if (res.stdout or "").strip() else "")
+        return candidate if _valid_key(candidate) else ""
+
+    def _kernel_peer_keys(self, ctx: Ctx, name: str) -> Optional[set[str]]:
+        """读取内核当前已挂载的 Peer 公钥集合（命令失败返回 None）。"""
+
+        res = ctx.run(["wg", "show", name, "peers"], check=False, timeout=STATUS_PROBE_TIMEOUT)
+        if res.rc != 0:
+            return None
+        return {line.strip() for line in (res.stdout or "").splitlines() if line.strip()}
+
     def after_apply(
         self,
         ctx: Ctx,
@@ -1890,15 +1922,42 @@ class WireGuard(Adapter):
         unit = self.unit_name(name)
         self._save_runtime(ctx, interface, peers, enabled=True)
 
-        if was_disabled or not changes:
-            # 关闭态开启（内核已 enable/start）/ 无变更：不动 unit
-            pass
-        elif previous_state is None:
-            # 首次纳管：若节点上已有运行中的旧接口且内核端口/地址与新配置不一致，必须 restart 生效
-            if ctx.unit_active(unit) and self._kernel_interface_mismatch(ctx, name, interface):
-                ctx.log(f"wireguard: 首次纳管检测到内核接口与新配置不一致，restart {unit}")
+        enabled_peers = [peer for peer in peers if bool(peer.get("enabled", True))]
+        overlayed = self._overlay_rotations(ctx, interface, enabled_peers)
+        expected_keys = {_text(p.get("publicKey")) for p in overlayed if _text(p.get("publicKey"))}
+
+        def _sync_if_kernel_drifted() -> None:
+            kernel_pub = self._kernel_interface_public_key(ctx, name)
+            expected_pub = _text(interface.get("publicKey"))
+            if kernel_pub and expected_pub and kernel_pub != expected_pub:
+                ctx.log(f"wireguard: 内核接口公钥与配置不一致，restart {unit}")
                 ctx.systemctl("reset-failed", unit, check=False)
                 ctx.unit_restart(unit)
+                return
+            actual_keys = self._kernel_peer_keys(ctx, name)
+            if actual_keys is not None and actual_keys != expected_keys:
+                ctx.log(f"wireguard: 检测到内核 Peer 集合与配置不一致，wg syncconf {name}")
+                self._sync_conf(ctx, name)
+                removed = self._prune_kernel_peers(ctx, name)
+                if removed:
+                    ctx.log(f"wireguard: 内核残留 peer 已移除: {removed}")
+
+        if was_disabled:
+            # 关闭态开启（内核已 enable/start）：不额外重启，只校验运行态
+            pass
+        elif not changes:
+            # 文件未变时仅当内核运行态与期望公钥/Peer 存在漂移才同步，保持纯幂等零开销
+            if ctx.unit_active(unit):
+                _sync_if_kernel_drifted()
+        elif previous_state is None:
+            # 首次纳管（例如 Agent 重装后 runtime 丢失）：接口运行中时端口/IP 变更重启，否则同步 Peer 集合
+            if ctx.unit_active(unit):
+                if self._kernel_interface_mismatch(ctx, name, interface):
+                    ctx.log(f"wireguard: 首次纳管检测到内核接口与新配置不一致，restart {unit}")
+                    ctx.systemctl("reset-failed", unit, check=False)
+                    ctx.unit_restart(unit)
+                else:
+                    _sync_if_kernel_drifted()
         elif interface_signature((previous_state or {}).get("interface") or {}) != interface_signature(interface):
             ctx.log(f"wireguard: 接口级变更，restart {unit}")
             ctx.systemctl("reset-failed", unit, check=False)
@@ -1979,7 +2038,8 @@ class WireGuard(Adapter):
                 code="wg_verify_failed",
                 details={"unit": unit, "stage": "wg_show", "name": name},
             )
-        actual = len([line for line in (show.stdout or "").splitlines() if line.strip()])
+        actual_list = [line.strip() for line in (show.stdout or "").splitlines() if line.strip()]
+        actual = len(actual_list)
         if actual not in candidates:
             expected = "/".join(str(count) for count in sorted(candidates))
             raise CommandFailed(
@@ -1987,6 +2047,24 @@ class WireGuard(Adapter):
                 f"（部分 peer 未生效）。请再次执行保存并生效；仍失败时在主机运行 wg show {name} 对照检查。",
                 code="wg_verify_failed",
                 details={"unit": unit, "stage": "peer_count", "expected": sorted(candidates), "actual": actual},
+            )
+        actual_keys = set(actual_list)
+        base_keys = {_text(peer.get("publicKey")) for peer in enabled_peers if _text(peer.get("publicKey"))}
+        overlay_keys = {_text(peer.get("publicKey")) for peer in overlayed if _text(peer.get("publicKey"))}
+        if actual_keys != base_keys and actual_keys != overlay_keys:
+            raise CommandFailed(
+                f"WireGuard 已运行但内核 Peer 公钥集合与配置不一致（部分密钥未同步到 {name}）。"
+                f"请在面板执行「重新部署」或在主机运行 wg show {name} 对照检查。",
+                code="wg_verify_failed",
+                details={"unit": unit, "stage": "peer_keys"},
+            )
+        kernel_pub = self._kernel_interface_public_key(ctx, name)
+        expected_pub = _text(interface.get("publicKey"))
+        if kernel_pub and expected_pub and kernel_pub != expected_pub:
+            raise CommandFailed(
+                f"WireGuard 接口 {name} 内核公钥与面板配置不一致，请重启 {unit} 或执行「重新部署」后重试。",
+                code="wg_verify_failed",
+                details={"unit": unit, "stage": "interface_public_key"},
             )
 
     def _overlay_rotations(
@@ -3078,6 +3156,48 @@ class WireGuard(Adapter):
                 return dict(peer)
         return None
 
+    def _verify_client_export_ready(
+        self,
+        ctx: Ctx,
+        interface: Mapping[str, Any],
+        peer: Mapping[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """导出/重新部署前核对 Peer 公私钥自洽及 Hub 内核运行态公钥是否一致。"""
+
+        peer_name = _text(peer.get("name")) or "peer"
+        private_key = _text(peer.get("privateKey"))
+        peer_public = _text(peer.get("publicKey"))
+        if _valid_key(private_key) and _valid_key(peer_public):
+            try:
+                derived = self._derive_public(ctx, private_key)
+            except KhcError as exc:
+                return _action_error("client_config_failed", exc.message, exc.details)
+            if derived != peer_public:
+                return _action_error(
+                    "key_mismatch",
+                    f"Peer {peer_name} 本地私钥与已记录公钥不匹配，请先在 Hub 执行 WireGuard「重新部署」或「轮换密钥」",
+                    {"peer": peer_name},
+                )
+        iface = _text(interface.get("name")) or DEFAULT_INTERFACE
+        if ctx.unit_active(self.unit_name(iface)):
+            kernel_pub = self._kernel_interface_public_key(ctx, iface)
+            server_public = _text(interface.get("publicKey"))
+            if kernel_pub and server_public and kernel_pub != server_public:
+                return _action_error(
+                    "key_mismatch",
+                    f"Hub 当前运行的接口公钥与配置不一致，请先在「接口设置 → 高级」执行 WireGuard「重新部署」",
+                    {"iface": iface},
+                )
+            if bool(peer.get("enabled", True)) and _valid_key(peer_public):
+                kernel_peers = self._kernel_peer_keys(ctx, iface)
+                if kernel_peers is not None and peer_public not in kernel_peers:
+                    return _action_error(
+                        "peer_not_applied",
+                        f"Hub 内核接口 {iface} 当前未生效 Peer {peer_name} 的公钥，请先在「接口设置 → 高级」执行「重新部署」或点「立即生效」",
+                        {"peer": peer_name, "iface": iface},
+                    )
+        return None
+
     def action_client_config(self, ctx: Ctx, body: Mapping[str, Any]) -> dict[str, Any]:
         params = action_params(body)
         peer_name = _text(params.get("peer"))
@@ -3097,6 +3217,9 @@ class WireGuard(Adapter):
             )
         except KhcError as exc:
             return _action_error("client_config_failed", exc.message, exc.details)
+        mismatch = self._verify_client_export_ready(ctx, interface, peer)
+        if mismatch is not None:
+            return mismatch
         return {
             "ok": True,
             "peer": peer_name,
@@ -3131,6 +3254,9 @@ class WireGuard(Adapter):
             )
         except KhcError as exc:
             return _action_error("client_config_failed", exc.message, exc.details)
+        mismatch = self._verify_client_export_ready(ctx, interface, peer)
+        if mismatch is not None:
+            return mismatch
         script = render_peer_install_script(peer_name, conf_text, hub_ip)
         return {
             "ok": True,

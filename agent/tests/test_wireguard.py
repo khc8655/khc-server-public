@@ -2558,6 +2558,62 @@ class PeerInstallScriptTests(WireGuardTestBase):
         self.assertFalse(result["ok"])
         self.assertIn("没有私钥", self.error_body(result)["message"])
 
+    def test_apply_resyncs_when_changes_empty_but_kernel_peers_drifted(self) -> None:
+        self.apply(rev=1)
+        # 模拟 conf 已写入但内核实际丢了 peer（例如此前中途失败或内核被重启）
+        self.runner.kernel_peers["wg0"] = []
+        syncconf_before = self.call_count("wg", "syncconf")
+        result = self.apply(rev=1)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["changes"], [])
+        self.assertGreater(self.call_count("wg", "syncconf"), syncconf_before)
+        self.assertEqual(len(self.runner.kernel_peers["wg0"]), 1)
+
+    def test_verify_running_fails_when_kernel_peer_key_differs(self) -> None:
+        from khc.util import ApplyFailed
+
+        self.apply(rev=1)
+        # 内核数量虽为 2，但公钥已被替换成旧/错钥 -> 校验必须拦截
+        self.runner.overrides.append(
+            lambda cmd: RunResult(cmd=cmd, rc=0, stdout=make_key("wrong-1") + "\n" + make_key("wrong-2") + "\n")
+            if cmd[:4] == ["wg", "show", "wg0", "peers"]
+            else None
+        )
+        with self.assertRaises(ApplyFailed) as caught:
+            self.apply(
+                self.config(peers=[{"name": "phone", "allowedIps": ["10.99.0.2/32"], "keepalive": 25}, {"name": "pc", "allowedIps": ["10.99.0.3/32"], "keepalive": 25}]),
+                rev=2,
+            )
+        self.assertIn("公钥", caught.exception.message)
+
+    def test_peer_install_script_checks_kernel_peer_and_missing_ping_fallback(self) -> None:
+        self.apply(rev=1)
+        ok_res = self.action("peer_install_script", params={"peer": "phone"}, key=self.key())
+        self.assertTrue(ok_res["ok"])
+        script = ok_res["cards"][0]["value"]
+        self.assertIn("command -v ping", script)
+        self.assertIn("latest-handshakes", script)
+        self.assertIn("LOCAL_PUB", script)
+
+        # 内核缺该 Peer 公钥时明确拒绝并引导在 Hub 重新部署
+        self.runner.kernel_peers["wg0"] = []
+        err_res = self.action("peer_install_script", params={"peer": "phone"}, key=self.key())
+        self.assertFalse(err_res["ok"])
+        self.assertEqual(self.error_body(err_res)["code"], "peer_not_applied")
+        self.assertIn("重新部署", self.error_body(err_res)["message"])
+
+        # 接口公钥与内核不一致时同样拦截
+        self.runner.kernel_peers["wg0"] = [self.keystore()["peers"]["phone"]["publicKey"]]
+        self.runner.overrides.append(
+            lambda cmd: RunResult(cmd=cmd, rc=0, stdout=make_key("other-iface-pub") + "\n")
+            if cmd[:4] == ["wg", "show", "wg0", "public-key"]
+            else None
+        )
+        iface_err = self.action("client_config", params={"peer": "phone"})
+        self.assertFalse(iface_err["ok"])
+        self.assertEqual(self.error_body(iface_err)["code"], "key_mismatch")
+        self.assertIn("重新部署", self.error_body(iface_err)["message"])
+
 
 class PeerUninstallScriptTests(WireGuardTestBase):
     """peer 一键卸载脚本（批次 O）：停接口/unit → 删 conf/私钥 → 可选卸包 → 结果清单。"""

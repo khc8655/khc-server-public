@@ -226,7 +226,7 @@ const ADAPTER_PLAYBOOKS: Record<string, AdapterPlaybookBuilder> = {
       { text: '查看当前依赖版本信息', command: 'wg --version && iptables --version' },
     ],
     links: [
-      { label: '前往内网穿透页执行「安装 / 修复运行环境」', to: `/hubs/${enc}/wireguard` },
+      { label: '前往内网穿透页「接口设置 → 高级」执行「重新部署」', to: `/hubs/${enc}/wireguard` },
       { label: '前往组件管理', to: `/hubs/${enc}/settings?tab=components` },
     ],
   }),
