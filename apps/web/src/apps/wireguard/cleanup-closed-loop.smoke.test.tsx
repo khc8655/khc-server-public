@@ -613,42 +613,31 @@ describe('WireGuard Peer 删除与卸载全闭环', () => {
     expect(sites).toHaveLength(2);
   });
 
-  it('卸载 WireGuard 前防火墙关闭公网 SSH 时直接拦截并禁止确认', async () => {
+  it('卸载 WireGuard 前防火墙关闭公网 SSH 时直接拦截并禁止确认（统一在设置 → 组件）', async () => {
     fwLockout = true;
-    await renderRoute('/hubs/hub-1/wireguard');
-    await findTableRow('hk-nat');
-
-    const headerMore = screen
-      .getAllByRole('button', { name: '更多操作' })
-      .find((btn) => btn.closest('tr') === null);
-    await userEvent.click(headerMore!);
-    await userEvent.click(await screen.findByRole('menuitem', { name: '卸载节点 WireGuard' }));
+    await renderRoute('/hubs/hub-1/settings?tab=components');
+    const row = await findTableRow('WireGuard');
+    await userEvent.click(within(row).getByRole('button', { name: '卸载' }));
 
     const dialog = await screen.findByRole('dialog');
     expect(
       await within(dialog).findByText('已拦截：公网 SSH 当前处于关闭状态'),
     ).toBeTruthy();
-    const confirmBtn = within(dialog).getByRole('button', { name: '确认卸载' }) as HTMLButtonElement;
+    const confirmBtn = within(dialog).getByRole('button', { name: '确认卸载 WireGuard' }) as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(true);
     expect(within(dialog).getByRole('button', { name: '前往防火墙设置' })).toBeTruthy();
   });
 
-  it('卸载 WireGuard 闭环（多 Peer）：清理关联资源并为各 Peer 展示独立一键卸载入口', async () => {
-    await renderRoute('/hubs/hub-1/wireguard');
-    await findTableRow('hk-nat');
-
-    const headerMore = screen
-      .getAllByRole('button', { name: '更多操作' })
-      .find((btn) => btn.closest('tr') === null);
-    await userEvent.click(headerMore!);
-    await userEvent.click(await screen.findByRole('menuitem', { name: '卸载节点 WireGuard' }));
+  it('设置 → 组件卸载 WireGuard（唯一卸载入口）走影响清单、关联清理与 Peer 卸载命令闭环', async () => {
+    await renderRoute('/hubs/hub-1/settings?tab=components');
+    const row = await findTableRow('WireGuard');
+    await userEvent.click(within(row).getByRole('button', { name: '卸载' }));
 
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('受影响的 Peer（2 个）')).toBeTruthy();
     expect(within(dialog).getByText('关联端口转发（1 条）')).toBeTruthy();
     expect(within(dialog).getByText('关联已发布应用 / 反代站点（1 个）')).toBeTruthy();
-
-    await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载 WireGuard' }));
 
     const resultDialog = await screen.findByRole('dialog');
     expect(
@@ -661,24 +650,6 @@ describe('WireGuard Peer 删除与卸载全闭环', () => {
     expect(forwards.map((f) => f.name)).toEqual(['local-fwd']);
     expect(sites.map((s) => s.name)).toEqual(['local-web']);
     expect(Object.keys(hostOpsPeers)).toEqual([]);
-  });
-
-  it('设置 → 组件卸载 WireGuard 同样走影响清单与 Peer 卸载命令闭环', async () => {
-    await renderRoute('/hubs/hub-1/settings?tab=components');
-    const row = await findTableRow('WireGuard');
-    await userEvent.click(within(row).getByRole('button', { name: '卸载' }));
-
-    const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('受影响的 Peer（2 个）')).toBeTruthy();
-    expect(within(dialog).getByText('关联端口转发（1 条）')).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载 WireGuard' }));
-
-    const resultDialog = await screen.findByRole('dialog');
-    expect(
-      await within(resultDialog).findByText('WireGuard 已卸载：请在各 Peer 机器执行一键卸载'),
-    ).toBeTruthy();
-    expect(forwards.map((f) => f.name)).toEqual(['local-fwd']);
-    expect(sites.map((s) => s.name)).toEqual(['local-web']);
   });
 
   it('应用页兜底：存在指向已删除 Peer 的残留站点时展示警告条并支持一键删除', async () => {

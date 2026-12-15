@@ -173,11 +173,6 @@ export const actions = {
     level: 'L2',
     icon: 'check',
   },
-  'wg.uninstall': {
-    kind: 'delete',
-    label: 'wg.uninstall',
-    level: 'L2',
-  },
   'cert.create': {
     kind: 'create',
     label: 'cert.create',

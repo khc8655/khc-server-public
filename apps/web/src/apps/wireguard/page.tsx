@@ -30,7 +30,6 @@ import {
   WIREGUARD_APP,
   clientConfigText,
   clientPrivateKey,
-  deleteWireGuardConfig,
   deriveDefaultPublicEndpoint,
   isSandboxRefreshScheduled,
   isValidCidr,
@@ -100,16 +99,13 @@ import { ForwardsCard } from './ForwardsCard';
 import {
   PeerDeleteConfirmDialog,
   PeerUninstallResultDialog,
-  WgUninstallConfirmDialog,
   type PeerUninstallResultState,
 } from './CleanupDialogs';
 import {
   executeDependencyCleanup,
   prefetchPeerUninstallItem,
-  prefetchWgUninstallPeerItems,
   type CleanupOptions,
   type PeerDeleteImpact,
-  type WgUninstallImpact,
 } from '../../data/wireguardCleanup';
 
 const EMPTY_CONFIG = normalizeWgConfig(null);
@@ -183,10 +179,8 @@ interface PeerRow {
 
 interface LifecycleTaskState {
   hubId: string;
-  kind: 'install' | 'uninstall';
-  purge?: boolean;
+  kind: 'install';
   response: TaskResponse;
-  peerUninstallResult?: PeerUninstallResultState | null;
 }
 
 interface ExportState {
@@ -195,13 +189,10 @@ interface ExportState {
   loading: boolean;
   text: string;
   error: string | null;
-  tab: 'conf' | 'script' | 'uninstall';
+  tab: 'conf' | 'script';
   script: string;
   scriptCommand: string;
   scriptError: string | null;
-  uninstall: string;
-  uninstallCommand: string;
-  uninstallError: string | null;
   /** B-1：暂存态（有未应用的改动）——Peer 尚未下发到节点，导出走引导而不是报"peer 不存在" */
   staged: boolean;
 }
@@ -452,12 +443,9 @@ export default function WireGuardPage() {
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // 运行环境安装/修复、停用/启用与卸载全生命周期状态
+  // 运行环境重新安装与暂停/启用状态（节点卸载统一在「设置 → 组件」）
   const [reinstallConfirm, setReinstallConfirm] = useState(false);
   const [toggleServiceConfirm, setToggleServiceConfirm] = useState<'disable' | 'enable' | null>(null);
-  const [uninstallConfirm, setUninstallConfirm] = useState(false);
-  const [uninstallPurge, setUninstallPurge] = useState(true);
-  const [uninstallPurgePackages, setUninstallPurgePackages] = useState(true);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [lifecycleTask, setLifecycleTask] = useState<LifecycleTaskState | null>(null);
   const [uninstallResult, setUninstallResult] = useState<PeerUninstallResultState | null>(null);
@@ -553,103 +541,6 @@ export default function WireGuardPage() {
     }
   };
 
-  const submitUninstall = async ({
-    impact,
-    options,
-  }: {
-    impact: WgUninstallImpact | null;
-    options: CleanupOptions;
-  }) => {
-    const purge = uninstallPurge;
-    const purgePackages = canPkgInstall && uninstallPurgePackages;
-    setActionError(null);
-    setLifecycleBusy(true);
-    try {
-      const targetPeers = impact?.peers ?? config.peers;
-      // 1) 卸载前先预取所有受影响 Peer 的一键卸载脚本（含 host-ops 合并）
-      const peerItems = await prefetchWgUninstallPeerItems(
-        hubId,
-        targetPeers,
-        impact?.hostOpsConfig ?? null,
-      );
-      // 2) 执行勾选的联动清理（端口转发、已发布应用/站点、host-ops）
-      const summary = impact
-        ? await executeDependencyCleanup(
-            hubId,
-            queryClient,
-            {
-              forwards: impact.forwards,
-              sites: impact.sites,
-              hostOpsPeerNames: impact.hostOpsPeers,
-              forwardConfig: impact.forwardConfig,
-              caddyConfig: impact.caddyConfig,
-              hostOpsConfig: impact.hostOpsConfig,
-            },
-            options,
-          )
-        : null;
-      summary?.fwMessages.forEach((message) => toast.show({ message }));
-
-      // 3) 卸载节点 WireGuard 服务
-      const envelope = await runWireGuardAction(hubId, 'uninstall', { purge, purgePackages });
-      if (!envelope.ok) {
-        throw new Error(
-          envelopeErrorText(envelope) ?? envelope.error?.message ?? zh.wireguard.uninstallFailed,
-        );
-      }
-      const nextResult: PeerUninstallResultState | null =
-        peerItems.length > 0 || (summary && summary.errors.length > 0)
-          ? {
-              hubId,
-              kind: 'wireguard',
-              subjectName: hubName,
-              items: peerItems,
-              summary,
-            }
-          : null;
-
-      setUninstallConfirm(false);
-      if (envelope.taskId) {
-        const task = await fetchTask(hubId, envelope.taskId);
-        setLifecycleTask({
-          hubId,
-          kind: 'uninstall',
-          purge,
-          response: task,
-          peerUninstallResult: nextResult,
-        });
-        toast.show({ message: zh.wireguard.uninstallSubmitted });
-      } else {
-        if (purge) {
-          try {
-            await deleteWireGuardConfig(hubId);
-          } catch {
-            // 配置原本不存在时忽略
-          }
-        }
-        await Promise.all([
-          invalidateConfig(),
-          invalidateState(),
-          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
-          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
-        ]);
-        toast.show({
-          message: purge ? zh.wireguard.uninstalledPurgeToast : zh.wireguard.uninstalledToast,
-        });
-        if (nextResult) {
-          setUninstallResult(nextResult);
-          setUninstallResultOpen(true);
-        }
-      }
-    } catch (error) {
-      const msg = errorMessage(error, zh.wireguard.uninstallFailed);
-      setActionError(msg);
-      throw new Error(msg);
-    } finally {
-      setLifecycleBusy(false);
-    }
-  };
-
   const submitToggleService = async () => {
     if (!toggleServiceConfirm) return;
     const nextEnabled = toggleServiceConfirm === 'enable';
@@ -686,8 +577,6 @@ export default function WireGuardPage() {
   const activeTaskHubId = lifecycleTask?.hubId ?? null;
   const activeTaskId = lifecycleTask?.response.task.id ?? null;
   const activeTaskState = lifecycleTask?.response.task.state ?? null;
-  const activeTaskKind = lifecycleTask?.kind ?? null;
-  const activeTaskPurge = Boolean(lifecycleTask?.purge);
 
   useEffect(() => {
     if (
@@ -699,7 +588,6 @@ export default function WireGuardPage() {
     }
     const controller = new AbortController();
     const targetHubId = activeTaskHubId;
-    const targetKind = activeTaskKind;
     void (async () => {
       try {
         const res = await pollNodeTask(targetHubId, activeTaskId, {
@@ -720,30 +608,23 @@ export default function WireGuardPage() {
           setLifecycleTask((prev) =>
             prev && prev.response.task.id === activeTaskId ? null : prev,
           );
-          setActionError(
-            targetKind === 'uninstall' ? zh.wireguard.uninstallFailed : zh.wireguard.installFailed,
-          );
+          setActionError(zh.wireguard.installFailed);
         }
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') return;
         setLifecycleTask((prev) =>
           prev && prev.response.task.id === activeTaskId ? null : prev,
         );
-        setActionError(
-          errorMessage(
-            error,
-            targetKind === 'uninstall' ? zh.wireguard.uninstallFailed : zh.wireguard.installFailed,
-          ),
-        );
+        setActionError(errorMessage(error, zh.wireguard.installFailed));
       }
     })();
     return () => {
       controller.abort();
     };
-  }, [hubId, activeTaskHubId, activeTaskId, activeTaskState, activeTaskKind]);
+  }, [hubId, activeTaskHubId, activeTaskId, activeTaskState]);
 
   useEffect(() => {
-    if (!activeTaskId || !activeTaskKind || activeTaskHubId !== hubId) return;
+    if (!activeTaskId || activeTaskHubId !== hubId) return;
     if (activeTaskState !== 'done' && activeTaskState !== 'error') return;
     if (handledTaskIdsRef.current.has(activeTaskId)) return;
     handledTaskIdsRef.current.add(activeTaskId);
@@ -752,67 +633,37 @@ export default function WireGuardPage() {
 
     void (async () => {
       try {
-        if (activeTaskKind === 'install') {
-          const needsSandboxWait = isSandboxRefreshScheduled(lifecycleTask?.response.task.result);
-          setLifecycleTask(null);
-          if (needsSandboxWait) {
-            toast.show({ message: zh.wireguard.sandboxRefreshingToast });
-            await waitForSandboxRefresh(
-              () => Promise.all([invalidateConfig(), invalidateState()]),
-              () => {
-                const fresh = queryClient.getQueryData<{
-                  state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
-                }>(['hubs', hubId, 'state']);
-                const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
-                return parsed?.confDirWritable !== false;
-              },
-            );
-          } else {
-            await Promise.all([invalidateConfig(), invalidateState()]);
-          }
-          const latestConfig = await fetchAppConfig(hubId, WIREGUARD_APP);
-          const enabled = latestConfig && latestConfig.config.enabled !== false;
-          if (latestConfig && enabled) {
-            await applyNow();
-            toast.show({ message: zh.wireguard.reinstallAppliedToast });
-          } else {
-            toast.show({ message: zh.wireguard.reinstallDoneToast });
-          }
-          return;
-        }
-        if (activeTaskPurge) {
-          try {
-            await deleteWireGuardConfig(hubId);
-          } catch {
-            // 配置原本不存在时忽略
-          }
-        }
-        const pendingResult = lifecycleTask?.peerUninstallResult ?? null;
+        const needsSandboxWait = isSandboxRefreshScheduled(lifecycleTask?.response.task.result);
         setLifecycleTask(null);
-        await Promise.all([
-          invalidateConfig(),
-          invalidateState(),
-          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] }),
-          queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'mode'] }),
-        ]);
-        toast.show({
-          message: activeTaskPurge ? zh.wireguard.uninstalledPurgeToast : zh.wireguard.uninstalledToast,
-        });
-        if (pendingResult) {
-          setUninstallResult(pendingResult);
-          setUninstallResultOpen(true);
+        if (needsSandboxWait) {
+          toast.show({ message: zh.wireguard.sandboxRefreshingToast });
+          await waitForSandboxRefresh(
+            () => Promise.all([invalidateConfig(), invalidateState()]),
+            () => {
+              const fresh = queryClient.getQueryData<{
+                state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null;
+              }>(['hubs', hubId, 'state']);
+              const parsed = fresh?.state ? parseWireGuardStatus(fresh.state.adapters ?? []) : null;
+              return parsed?.confDirWritable !== false;
+            },
+          );
+        } else {
+          await Promise.all([invalidateConfig(), invalidateState()]);
+        }
+        const latestConfig = await fetchAppConfig(hubId, WIREGUARD_APP);
+        const enabled = latestConfig && latestConfig.config.enabled !== false;
+        if (latestConfig && enabled) {
+          await applyNow();
+          toast.show({ message: zh.wireguard.reinstallAppliedToast });
+        } else {
+          toast.show({ message: zh.wireguard.reinstallDoneToast });
         }
       } catch (error) {
-        setActionError(
-          errorMessage(
-            error,
-            activeTaskKind === 'install' ? zh.wireguard.applyFailed : zh.wireguard.uninstallFailed,
-          ),
-        );
+        setActionError(errorMessage(error, zh.wireguard.applyFailed));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hubId, activeTaskId, activeTaskState, activeTaskKind, activeTaskPurge]);
+  }, [hubId, activeTaskHubId, activeTaskId, activeTaskState]);
 
   const setDrawerSearch = (drawer?: string, replace = true) => {
     void navigate({
@@ -1164,9 +1015,6 @@ export default function WireGuardPage() {
         script: '',
         scriptCommand: '',
         scriptError: zh.wireguard.exportNeedsEndpoint,
-        uninstall: '',
-        uninstallCommand: '',
-        uninstallError: null,
         staged: false,
       });
       return;
@@ -1182,9 +1030,6 @@ export default function WireGuardPage() {
         script: '',
         scriptCommand: '',
         scriptError: null,
-        uninstall: '',
-        uninstallCommand: '',
-        uninstallError: null,
         staged: true,
       });
       return;
@@ -1199,9 +1044,6 @@ export default function WireGuardPage() {
       script: '',
       scriptCommand: '',
       scriptError: null,
-      uninstall: '',
-      uninstallCommand: '',
-      uninstallError: null,
       staged: false,
     });
     // 兜底转译：已应用态下 Peer 若被并发删除/未 apply，Agent 会报
@@ -1210,7 +1052,7 @@ export default function WireGuardPage() {
       message.includes('peer 不存在') || message.includes('尚未 apply')
         ? zh.wireguard.exportStagedDesc
         : message;
-    // 一键安装/卸载脚本独立加载：失败不影响 .conf 展示（如设备自持私钥的 peer 无脚本可用）
+    // 一键安装脚本独立加载：失败不影响 .conf 展示（如设备自持私钥的 peer 无脚本可用）
     void runWireGuardAction(hubId, 'peer_install_script', { peer: peer.name })
       .then(async (scriptEnvelope) => {
         const script = scriptEnvelope.ok ? clientConfigText(scriptEnvelope) : '';
@@ -1250,51 +1092,6 @@ export default function WireGuardPage() {
                 script: '',
                 scriptCommand: '',
                 scriptError: translateExportError(errorMessage(error, zh.wireguard.scriptUnavailable)),
-              }
-            : prev,
-        );
-      });
-    void runWireGuardAction(hubId, 'peer_uninstall_script', { peer: peer.name })
-      .then(async (uninstallEnvelope) => {
-        const uninstall = uninstallEnvelope.ok ? clientConfigText(uninstallEnvelope) : '';
-        let uninstallCommand = '';
-        if (uninstall) {
-          try {
-            uninstallCommand = (
-              await createBootstrapCommand({
-                script: uninstall,
-                kind: 'wg-peer',
-                nodeId: hubId,
-                sudo: true,
-              })
-            ).command;
-          } catch {
-            // 引导票据不可用时保留完整脚本展示
-          }
-        }
-        setExportState((prev) =>
-          prev
-            ? {
-                ...prev,
-                uninstall,
-                uninstallCommand,
-                uninstallError: uninstallEnvelope.ok
-                  ? null
-                  : translateExportError(uninstallEnvelope.error?.message ?? ''),
-              }
-            : prev,
-        );
-      })
-      .catch((error: unknown) => {
-        setExportState((prev) =>
-          prev
-            ? {
-                ...prev,
-                uninstall: '',
-                uninstallCommand: '',
-                uninstallError: translateExportError(
-                  errorMessage(error, zh.wireguard.uninstallUnavailable),
-                ),
               }
             : prev,
         );
@@ -1643,12 +1440,6 @@ export default function WireGuardPage() {
       setToggleServiceConfirm(ref.id === 'wg.enable' ? 'enable' : 'disable');
       return;
     }
-    if (ref.id === 'wg.uninstall') {
-      setUninstallPurge(true);
-      setUninstallPurgePackages(canPkgInstall);
-      setUninstallConfirm(true);
-      return;
-    }
     if (caddyMode) return;
     if (ref.id === 'peer.create') {
       openPeerCreate();
@@ -1739,6 +1530,16 @@ export default function WireGuardPage() {
       tone: 'neutral',
       title: zh.mode.wireguardDisabledTitle,
       description: zh.mode.wireguardDisabledDesc,
+      action: configState?.exists ? (
+        <Button
+          label={actionLabel(action('wg.enable'))}
+          size="sm"
+          loading={busy === 'wg.enable'}
+          disabled={unreachable}
+          disabledReason={writeDisabledReason}
+          onClick={() => handlePageAction(action('wg.enable'))}
+        />
+      ) : undefined,
       priority: -1,
     });
   }
@@ -1755,19 +1556,13 @@ export default function WireGuardPage() {
   if (lifecycleTask) {
     const t = lifecycleTask.response.task;
     const isErr = t.state === 'error';
-    const isInstall = lifecycleTask.kind === 'install';
     const lastLog = t.logs?.at(-1);
     banners.push({
       key: 'lifecycle-task',
       tone: isErr ? 'danger' : 'info',
       title: isErr
-        ? isInstall
-          ? zh.wireguard.installFailed
-          : zh.wireguard.uninstallFailed
-        : installTaskText(
-            lifecycleTask.response,
-            isInstall ? zh.wireguard.installTaskState : zh.wireguard.uninstallTaskState,
-          ),
+        ? zh.wireguard.installFailed
+        : installTaskText(lifecycleTask.response, zh.wireguard.installTaskState),
       description: isErr ? (t.error?.message ?? lastLog) : lastLog,
       action: isErr ? (
         <Button label={zh.common.close} size="sm" onClick={() => setLifecycleTask(null)} />
@@ -2030,17 +1825,6 @@ export default function WireGuardPage() {
         sync={sync}
         primaryAction={caddyMode ? undefined : action('peer.create')}
         secondaryActions={caddyMode ? undefined : [action('wg.interface.update')]}
-        moreActions={
-          caddyMode
-            ? [
-                ...(configState?.exists ? [action('wg.enable')] : []),
-                action('wg.uninstall'),
-              ]
-            : [
-                ...(configState?.exists ? [action('wg.disable')] : []),
-                action('wg.uninstall'),
-              ]
-        }
         pendingAction={
           busy === 'wg.apply' || busy === 'wg.enable' || busy === 'wg.disable' ? busy : undefined
         }
@@ -2174,19 +1958,19 @@ export default function WireGuardPage() {
           error={ifaceError}
           saving={ifaceSaving}
           offlineReason={writeDisabledReason}
+          canPause={Boolean(configState?.exists)}
           hubName={hubName}
           publicKey={config.interface.publicKey}
           onChange={(next) => setIfaceForm({ ...ifaceForm, ...next })}
           onClose={() => setIfaceForm(null)}
           onSave={(apply) => void saveInterface(apply)}
+          onPause={() => {
+            setIfaceForm(null);
+            setToggleServiceConfirm('disable');
+          }}
           onReinstall={() => {
             setIfaceForm(null);
             setReinstallConfirm(true);
-          }}
-          onUninstall={() => {
-            setIfaceForm(null);
-            setUninstallPurge(false);
-            setUninstallConfirm(true);
           }}
         />
       ) : null}
@@ -2254,39 +2038,6 @@ export default function WireGuardPage() {
           }
           onCancel={() => setToggleServiceConfirm(null)}
           onConfirm={submitToggleService}
-        />
-      ) : null}
-
-      {uninstallConfirm ? (
-        <WgUninstallConfirmDialog
-          open
-          hubId={hubId}
-          actionRef={action('wg.uninstall')}
-          title={fmt(zh.wireguard.uninstallTitle, { hub: hubName })}
-          body={zh.wireguard.uninstallBody}
-          confirmLabel={zh.wireguard.uninstallConfirmLabel}
-          wgConfig={config}
-          onNavigateFirewall={() =>
-            void navigate({ to: '/hubs/$hubId/ops', params: { hubId }, search: { seg: 'firewall' } })
-          }
-          onCancel={() => setUninstallConfirm(false)}
-          onConfirm={submitUninstall}
-          extraOptions={
-            <Stack gap={2}>
-              <Checkbox
-                checked={uninstallPurge}
-                onChange={setUninstallPurge}
-                label={zh.wireguard.uninstallPurgeLabel}
-              />
-              {canPkgInstall ? (
-                <Checkbox
-                  checked={uninstallPurgePackages}
-                  onChange={setUninstallPurgePackages}
-                  label={zh.wireguard.uninstallPurgePackagesLabel}
-                />
-              ) : null}
-            </Stack>
-          }
         />
       ) : null}
 
@@ -2987,27 +2738,30 @@ function InterfaceDrawer({
   error,
   saving,
   offlineReason,
+  canPause,
   hubName,
   publicKey,
   onChange,
   onClose,
   onSave,
+  onPause,
   onReinstall,
-  onUninstall,
 }: {
   form: IfaceFormState;
   errors: IfaceErrors;
   error: string | null;
   saving: boolean;
   offlineReason?: string;
+  canPause: boolean;
   hubName: string;
   publicKey: string;
   onChange: (patch: Partial<IfaceFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
+  onPause: () => void;
   onReinstall: () => void;
-  onUninstall: () => void;
 }) {
+  const pauseDisabledReason = offlineReason ?? (!canPause ? zh.wireguard.pauseNotConfiguredReason : undefined);
   const currentSignature = interfaceSignature(form);
   const hasChanges = currentSignature !== form.savedSignature;
   const userEdited = currentSignature !== form.openedSignature;
@@ -3130,19 +2884,18 @@ function InterfaceDrawer({
         <AdvancedSection title={zh.common.advancedSection}>
           <Row gap={2} wrap>
             <Button
+              label={actionLabel(action('wg.disable'))}
+              size="sm"
+              disabled={Boolean(pauseDisabledReason)}
+              disabledReason={pauseDisabledReason}
+              onClick={onPause}
+            />
+            <Button
               label={actionLabel(action('wg.reinstall'))}
               size="sm"
               disabled={Boolean(offlineReason)}
               disabledReason={offlineReason}
               onClick={onReinstall}
-            />
-            <Button
-              label={actionLabel(action('wg.uninstall'))}
-              size="sm"
-              variant="danger"
-              disabled={Boolean(offlineReason)}
-              disabledReason={offlineReason}
-              onClick={onUninstall}
             />
           </Row>
         </AdvancedSection>
@@ -3166,7 +2919,7 @@ function ExportDrawer({
   canApply: boolean;
   onClose: () => void;
   onRetry: () => void;
-  onTabChange: (tab: 'conf' | 'script' | 'uninstall') => void;
+  onTabChange: (tab: 'conf' | 'script') => void;
   onGoApply: () => void;
 }) {
   return (
@@ -3195,7 +2948,7 @@ function ExportDrawer({
               disabledReason={zh.wireguard.exportFailed}
               onClick={() => downloadTextFile(state.text, `${state.peer.name}.conf`)}
             />
-          ) : state.tab === 'script' ? (
+          ) : (
             <Button
               label={zh.wireguard.downloadScript}
               icon="download"
@@ -3203,14 +2956,6 @@ function ExportDrawer({
               disabled={!state.script}
               disabledReason={state.scriptError ?? zh.wireguard.scriptUnavailable}
               onClick={() => downloadTextFile(state.script, `${state.peer.name}-install.sh`)}
-            />
-          ) : (
-            <Button
-              label={zh.wireguard.downloadScript}
-              icon="download"
-              disabled={!state.uninstall}
-              disabledReason={state.uninstallError ?? zh.wireguard.uninstallUnavailable}
-              onClick={() => downloadTextFile(state.uninstall, `${state.peer.name}-uninstall.sh`)}
             />
           )}
         </Row>
@@ -3242,13 +2987,10 @@ function ExportDrawer({
           <>
             <Tabs
           active={state.tab}
-          onChange={(key) =>
-            onTabChange(key === 'script' ? 'script' : key === 'uninstall' ? 'uninstall' : 'conf')
-          }
+          onChange={(key) => onTabChange(key === 'script' ? 'script' : 'conf')}
           items={[
             { key: 'script', label: zh.wireguard.exportTabScript },
             { key: 'conf', label: zh.wireguard.exportTabConf },
-            { key: 'uninstall', label: zh.wireguard.exportTabUninstall },
           ]}
         />
         {state.tab === 'conf' ? (
@@ -3271,32 +3013,6 @@ function ExportDrawer({
             {state.text ? <CodeBlock code={state.text} label={`${state.peer.name}.conf`} /> : null}
             <Banner tone="info" title={zh.wireguard.exportHint} />
           </>
-        ) : state.tab === 'uninstall' ? (
-          state.uninstall ? (
-            <>
-              <Banner tone="info" title={zh.wireguard.uninstallUsage} />
-              <CodeBlock
-                code={state.uninstallCommand || state.uninstall}
-                label={state.uninstallCommand ? zh.agent.commandUninstall : `${state.peer.name}-uninstall.sh`}
-              />
-              {state.uninstallCommand ? (
-                <>
-                  <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
-                  <AdvancedSection title={zh.agent.viewFullScript}>
-                    <CodeBlock code={state.uninstall} label={`${state.peer.name}-uninstall.sh`} />
-                  </AdvancedSection>
-                </>
-              ) : null}
-            </>
-          ) : state.uninstallError ? (
-            <Banner tone="warn" title={zh.wireguard.uninstallUnavailable} description={state.uninstallError} />
-          ) : (
-            <Stack gap={2}>
-              <Skeleton height={10} />
-              <Skeleton height={10} />
-              <Skeleton height={10} width="70%" />
-            </Stack>
-          )
         ) : state.script ? (
           <>
             <Banner tone="info" title={zh.wireguard.scriptUsage} />

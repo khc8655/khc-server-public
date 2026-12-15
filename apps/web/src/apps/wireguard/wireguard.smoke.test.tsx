@@ -481,22 +481,23 @@ describe('WireGuard 页', () => {
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing peer drawer');
     await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
-    await userEvent.click(within(drawer).getByRole('button', { name: '重新部署' }));
+    await userEvent.click(within(drawer).getByRole('button', { name: '重新安装' }));
   };
 
-  it('Peer 行内菜单不再出现导出配置，统一从「高级 → 重新部署」打开并默认展示一键部署与 .conf', async () => {
+  it('Peer 行内菜单不再出现导出配置，统一从「高级 → 重新安装」打开并默认展示一键安装与 .conf', async () => {
     mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
     await openPeerRowMenu('pixel-8');
     expect(screen.queryByRole('menuitem', { name: '导出配置' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '重新安装' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '重新部署' })).toBeNull();
     await userEvent.keyboard('{Escape}');
 
     await openPeerAdvancedRedeploy('pixel-8');
 
-    expect(await screen.findByText('重新部署 Peer')).toBeTruthy();
+    expect(await screen.findByText('重新安装 Peer')).toBeTruthy();
     expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
     expect(screen.getAllByText(/请勿通过不安全渠道发送/).length).toBeGreaterThan(0);
 
@@ -860,7 +861,7 @@ describe('WireGuard 页', () => {
     expect(screen.queryByText(/还没有填公网地址/)).toBeNull();
   });
 
-  it('重新部署抽屉默认展示一键部署命令，支持展开完整脚本、切换 .conf 与卸载脚本', async () => {
+  it('重新安装 Peer 抽屉仅展示一键安装与 .conf（移除卸载脚本 tab）', async () => {
     mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
@@ -870,14 +871,13 @@ describe('WireGuard 页', () => {
     await userEvent.click(screen.getByRole('button', { name: '查看完整脚本内容' }));
     expect(await screen.findByText(/echo wg-install-script/)).toBeTruthy();
 
+    expect(screen.queryByRole('tab', { name: '卸载脚本' })).toBeNull();
+
     await userEvent.click(screen.getByRole('tab', { name: '客户端 .conf' }));
     expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
-
-    await userEvent.click(screen.getByRole('tab', { name: '卸载脚本' }));
-    expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
   });
 
-  it('缺 iptables 时显示依赖提示；点击「重新部署」完成后自动 apply 恢复接口', async () => {
+  it('缺 iptables 时显示依赖提示；点击「重新安装」完成后自动 apply 恢复接口', async () => {
     let fixed = false;
     const calls = mockApi({
       peers: [peerConfig],
@@ -921,10 +921,10 @@ describe('WireGuard 页', () => {
 
     await renderWireGuard();
     expect(await screen.findByText(/节点缺少运行依赖（iptables）/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '重新部署' }));
+    await userEvent.click(screen.getByRole('button', { name: '重新安装' }));
 
     const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: '开始重新部署' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '开始重新安装' }));
 
     await waitFor(
       () => {
@@ -935,7 +935,7 @@ describe('WireGuard 页', () => {
     );
   });
 
-  it('页头更多操作支持 L2 卸载 WireGuard 并勾选彻底清空 D1 配置', async () => {
+  it('页头移除更多操作按钮，接口设置「高级」仅保留暂停与重新安装（不含卸载）', async () => {
     const calls = mockApi({
       peers: [peerConfig],
       rev: 1,
@@ -947,23 +947,25 @@ describe('WireGuard 页', () => {
 
     const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
     if (!pageHeader) throw new Error('missing page header');
-    await userEvent.click(within(pageHeader).getByRole('button', { name: '更多操作' }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: '卸载节点 WireGuard' }));
+    expect(within(pageHeader).queryByRole('button', { name: '更多操作' })).toBeNull();
 
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('卸载节点 tyo-1 上的 WireGuard 服务？')).toBeTruthy();
-    expect(within(dialog).queryByRole('textbox')).toBeNull();
-    const purgeBox = within(dialog).getByRole('checkbox', {
-      name: /同时清空节点密钥缓存与面板保存的 Peer 配置/,
-    }) as HTMLInputElement;
-    expect(purgeBox.checked).toBe(true);
-    await userEvent.click(within(dialog).getByRole('button', { name: '确认卸载' }));
+    await userEvent.click(within(pageHeader).getByRole('button', { name: '接口设置' }));
+    const ifaceDrawer = await screen.findByRole('dialog');
+    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '高级' }));
+    expect(within(ifaceDrawer).getByRole('button', { name: '暂停 WireGuard' })).toBeTruthy();
+    expect(within(ifaceDrawer).getByRole('button', { name: '重新安装' })).toBeTruthy();
+    expect(within(ifaceDrawer).queryByRole('button', { name: '卸载节点 WireGuard' })).toBeNull();
+
+    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '暂停 WireGuard' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByText('暂停 tyo-1 上的 WireGuard 服务？')).toBeTruthy();
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认暂停' }));
 
     await waitFor(() => {
-      const uninst = calls.find((c) => c.url.endsWith('/apps/wireguard/uninstall'));
-      expect(uninst).toBeTruthy();
-      expect((uninst?.body as { params?: { purge?: boolean } })?.params?.purge).toBe(true);
-      expect(calls.some((c) => c.url.endsWith('/apps/wireguard') && c.method === 'DELETE')).toBe(true);
+      const put = calls.find((c) => c.url.endsWith('/apps/wireguard') && c.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect((put?.body as { config?: { enabled?: boolean } })?.config?.enabled).toBe(false);
+      expect(calls.some((c) => c.url.endsWith('/apps/wireguard/apply'))).toBe(true);
     });
   });
 
@@ -1002,8 +1004,7 @@ describe('WireGuard 页', () => {
     if (!pageHeader) throw new Error('missing page header');
     const addPeerBtn = within(pageHeader).getByRole('button', { name: '添加 Peer' }) as HTMLButtonElement;
     expect(addPeerBtn.disabled).toBe(true);
-    const moreBtn = within(pageHeader).getByRole('button', { name: '更多操作' }) as HTMLButtonElement;
-    expect(moreBtn.disabled).toBe(false);
+    expect(within(pageHeader).queryByRole('button', { name: '更多操作' })).toBeNull();
 
     // 添加转发目标来源下拉不应列出不可用的 WireGuard Peer
     await userEvent.click(screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLElement);
@@ -1076,10 +1077,10 @@ describe('WireGuard 页', () => {
     });
     await renderWireGuard();
     expect(await screen.findByText('WireGuard 配置目录不可写（沙箱只读）')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '重新部署' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新安装' })).toBeTruthy();
   });
 
-  it('Hub「接口设置 → 高级 → 重新部署」统一在高级内，确认后强制 install 并 apply；页头更多操作移除重装项', async () => {
+  it('Hub「接口设置 → 高级 → 重新安装」确认后强制 install 并 apply；页头无更多操作按钮', async () => {
     const calls = mockApi({
       peers: [peerConfig],
       rev: 1,
@@ -1091,19 +1092,16 @@ describe('WireGuard 页', () => {
 
     const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
     if (!pageHeader) throw new Error('missing page header');
-    await userEvent.click(within(pageHeader).getByRole('button', { name: '更多操作' }));
-    expect(screen.queryByRole('menuitem', { name: '安装 / 修复运行环境' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: '重新部署' })).toBeNull();
-    await userEvent.keyboard('{Escape}');
+    expect(within(pageHeader).queryByRole('button', { name: '更多操作' })).toBeNull();
 
     await userEvent.click(within(pageHeader).getByRole('button', { name: '接口设置' }));
     const ifaceDrawer = await screen.findByRole('dialog');
     await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '高级' }));
-    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '重新部署' }));
+    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '重新安装' }));
 
     const confirmDialog = await screen.findByRole('dialog');
-    expect(within(confirmDialog).getByText('重新部署 WireGuard？')).toBeTruthy();
-    await userEvent.click(within(confirmDialog).getByRole('button', { name: '开始重新部署' }));
+    expect(within(confirmDialog).getByText('重新安装 WireGuard？')).toBeTruthy();
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '开始重新安装' }));
 
     await waitFor(
       () => {
