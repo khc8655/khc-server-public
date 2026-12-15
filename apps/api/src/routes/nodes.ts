@@ -47,6 +47,7 @@ import {
   nodeToken,
   observeNodeAgentVersion,
   requireNode,
+  toPublicApp,
   toPublicNode,
   touchNodeLastSeen,
 } from './helpers';
@@ -848,6 +849,7 @@ export function nodeRoutes(deps: AppDeps): Hono<AppBindings> {
         state: stateResult.state,
         overview,
         mode,
+        appConfigs: configs.map(toPublicApp),
       }),
     );
   });

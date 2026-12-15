@@ -229,11 +229,16 @@ class StateTests(unittest.TestCase):
         self.assertEqual(second["host"].get("publicIp"), "203.0.113.10")
         self.assertEqual(len(calls), 1)
 
-        # force 且超过 60 秒允许刷新公网 IP
+        # force 且超过 60 秒允许后台触发刷新，且已有缓存值时通过 SWR 立即返回不阻塞
         clock[0] += 65.0
         third = build_state(kernel, force=True)
-        self.assertEqual(third["host"].get("publicIp"), "2001:db8::10")
+        self.assertEqual(third["host"].get("publicIp"), "203.0.113.10")
+        ev = kernel._public_ip_cache.get("event")  # type: ignore[attr-defined]
+        if ev is not None:
+            ev.wait(timeout=2.0)
         self.assertEqual(len(calls), 2)
+        fourth = build_state(kernel)
+        self.assertEqual(fourth["host"].get("publicIp"), "2001:db8::10")
 
         # /snapshot 10 秒轮询绝不触发公网 IP 探测
         clock[0] += 4000.0
@@ -329,6 +334,21 @@ class StateTests(unittest.TestCase):
         v6_state = build_state(v6_kernel)
         self.assertEqual(v6_state["host"].get("publicIp"), "2408:4005::88")
         self.assertEqual(v6_state["host"].get("publicIpv6"), "2408:4005::88")
+
+    def test_build_state_includes_non_empty_adapter_capabilities(self) -> None:
+        class CapAdapter(ModeAdapter):
+            name = "wg-cap"
+            capabilities = {"pkgInstall": True}
+
+        kernel = make_kernel(
+            self.paths,
+            [ModeAdapter(), CapAdapter()],
+            runner=self.runner,
+        )
+        state = build_state(kernel)
+        by_name = {item["name"]: item for item in state["adapters"]}
+        self.assertNotIn("capabilities", by_name[ModeAdapter.name])
+        self.assertEqual(by_name["wg-cap"].get("capabilities"), {"pkgInstall": True})
 
 
 if __name__ == "__main__":

@@ -6,11 +6,9 @@ import { ApiError } from '../../data/client';
 import { fetchTask, friendlyAgentError, pollUntil, runPostApplyRefreshes } from '../../data/apps';
 import {
   forceRefetchHubApps,
-  hubAppsQueryOptions,
   hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
-  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import { certificatesQueryOptions, pickPreferredCertId } from '../../data/certs';
@@ -63,7 +61,7 @@ import {
 } from '../../data/sites';
 import { findOrphanPeerSites } from '../../data/wireguardCleanup';
 import { paths } from '../../registry/routes';
-import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { AdvancedSection, ConfirmAction } from '../../patterns';
 import {
@@ -426,13 +424,22 @@ export default function SitesPage() {
   };
 
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
-  const appsQuery = useQuery(hubAppsQueryOptions(hubId));
+  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
+  const {
+    appsQuery,
+    appConfigs,
+    hasAppsError,
+    isLoading: appsLoading,
+    hasAdapter,
+    hasCapability,
+    presenceOf,
+  } = useNodeAppsSummary({ needsCapabilities: true });
   const caddyQuery = useQuery(caddyConfigQueryOptions(hubId));
   const certsQuery = useQuery(certificatesQueryOptions());
-  const forwardConfigured = appsQuery.data?.apps.some((item) => item.app === PORT_FORWARD_APP);
+  const forwardConfigured = appConfigs.some((item) => item.app === PORT_FORWARD_APP);
   const forwardQuery = useQuery({
     ...forwardConfigQueryOptions(hubId),
-    enabled: appsQuery.isError ? true : Boolean(forwardConfigured),
+    enabled: hasAppsError ? true : Boolean(forwardConfigured),
   });
   // 反代上游的 Peer 列表只在打开站点抽屉时按需读取，避免跨应用预取 404。
   const [form, setForm] = useState<SiteFormState | null>(null);
@@ -440,7 +447,6 @@ export default function SitesPage() {
 
   const configState = caddyQuery.data;
   const config = configState?.config ?? emptyCaddyConfig();
-  const { channels, stateQuery, overviewQuery } = useHubChannelsContext();
   // 应用表状态点按控制面健康结论（verdict）着色（render #11）：适配器自报「已同步」不代表能访问（502 站点不再是绿点）
   const verdictBySite = useMemo(() => {
     const map = new Map<string, string>();
@@ -494,17 +500,10 @@ export default function SitesPage() {
       ? zh.sites.offlineWriteReason
       : zh.channels.unknownWriteReason
     : undefined;
-  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(appsQuery, CADDY_SITE_APP);
-  const hasHostOps = Boolean(
-    appsQuery.data?.adapters.some((adapter) => adapter.name === HOST_OPS_APP),
-  );
-  // 能力驱动：只有新 Agent 明确声明 pkgInstall 才显示「安装 Caddy」，
-  // 旧 Agent（0.1.16）不会半可用地露出按钮。
-  const canPkgInstall = Boolean(
-    (appsQuery.data?.adapters.find((adapter) => adapter.name === CADDY_SITE_APP)?.capabilities as
-      | Record<string, boolean>
-      | undefined)?.pkgInstall,
-  );
+  const { adapterMissing, adaptersLoadError } = presenceOf(CADDY_SITE_APP);
+  const hasHostOps = hasAdapter(HOST_OPS_APP);
+  // 能力驱动：只有声明 pkgInstall 才显示「安装 Caddy」（优先复用 /state 随附能力）。
+  const canPkgInstall = hasCapability(CADDY_SITE_APP, 'pkgInstall');
   const unapplied =
     configState !== undefined &&
     configState.rev !== null &&
@@ -2104,7 +2103,7 @@ export default function SitesPage() {
     });
   }
   const caddyMissing = Boolean(status && status.installed === false);
-  if (!caddyQuery.isLoading && !appsQuery.isLoading && (!configState?.exists || caddyMissing)) {
+  if (!caddyQuery.isLoading && !appsLoading && (!configState?.exists || caddyMissing)) {
     banners.push({
       key: caddyMissing ? 'not-installed' : 'not-configured',
       tone: caddyMissing ? 'warn' : 'info',

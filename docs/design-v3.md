@@ -1,6 +1,6 @@
 # khc-server v3：冻结核心 + 应用适配器 + 无损密钥轮换
 
-> 状态：现行 ｜ 最后核验：2026-12-07 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
+> 状态：现行 ｜ 最后核验：2026-12-16 ｜ 关联：ADR-0001、ADR-0012、ADR-0021
 > 范围：架构与冻结契约（核心/适配器/连接/数据模型）
 > **取代**：`design-v1.md`（现 `docs/archive/2026-11/design-v1.md`）的连接层、插件包、transports 抽象；`design-v2-simple.md`（现 `docs/archive/2026-11/design-v2-simple.md`）的接口清单。v2 的原则（按需连接、无心跳、失败要快）继续有效。
 > **定位**：面板**不是监控面板**，是"替我安装 / 卸载 / 配置常用软件"的遥控器 + 配置仓库。一个月大约打开 10 次。
@@ -92,7 +92,7 @@
 | `GET/POST /nodes`，`GET/PATCH/DELETE /nodes/:id` | 节点（名称、endpoint、绑定域名 `domain`、`accessMode`（domain/tunnel/ip）、`tunnelId`、`tlsCertId`（控制通道面板证书，0016）、`allowInsecure`、固定到期日期 `expiresAt`（YYYY-MM-DD）、主机位置 `location`（0017）、token 轮换）；tunnel 模式的 endpoint 由隧道域名推导，IP 直连必须显式 `allowInsecure`。`GET /nodes/geoip?ip=` 提供公网 IP 中文位置查询（跳过 Cloudflare 边缘段）。`GET /nodes` 与 `GET /nodes/:id` 额外携带 `summary`（D1 期望配置派生的模式/Peer/站点/转发计数，零节点连接；有配置行但条数为 0 时返回 0，未配置为 null；派生逻辑在 `lib/node-summary.ts`，读取走 `AppConfigRepo.listSummaries` 的明文 `summary_json`，旧行 NULL 才回退 `listForSummary` 解密） |
 | `POST /nodes/:id/probe` | 单节点轻量探活（并发读取节点 D1 配置/证书 + Agent `GET /state`，D1 读失败降级空数组不返 500；浏览器侧并发 pool ≤6 渐进渲染；成功才经 `waitUntil` 写 `lastSeenAt`，失败项 `reachable:false`，整体始终 200；缺位置/云厂商经 `waitUntil` 条件 `COALESCE` 后台回填） |
 | `GET /nodes/:id/state` | 转发 Agent `/state`（10s）；Agent 返回 HTTP `401/403/426` 时置 `reachable: false`（与 `/snapshot`、`/nodes/:id/probe` 口径一致） |
-| `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本；Worker 按节点 10 分钟缓存 `/adapters`） |
+| `GET /nodes/:id/apps` | 已安装应用 + Agent 上可用适配器列表（含版本；Worker 按节点 10 分钟缓存 `/adapters`；传 `?adapters=0` 时跳过连节点仅返回 D1 与缓存） |
 | `GET/PUT/DELETE /nodes/:id/apps/:app` | 读/存/删除应用配置（只写 D1 + revisions，不碰 Hub；`DELETE` 用于卸载后清理挂起配置与历史版本） |
 | `POST /nodes/:id/apps/:app/:action` | 转发 Agent；`action ∈ {plan, apply, install, uninstall, 以及适配器自定义动作}` |
 | `GET /nodes/:id/tasks/:tid` | 转发任务状态/日志 |
@@ -102,7 +102,7 @@
 
 | 路由 | 说明 | 文件 |
 |---|---|---|
-| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`publicIpv6`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次经 `waitUntil` 后台异步回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
+| `GET /nodes/:id/overview` | 节点概况聚合（D1 节点/配置 `appConfigs`/证书 + Agent `/state` + `overview` 投影（含 `publicIp`、`publicIpv6`、`installedServices`）+ `mode` 派生；`location` 为空时按有效公网 IP 首次经 `waitUntil` 后台异步回填；Agent 离线仍返回 D1 部分） | `nodes.ts` |
 | `GET /nodes/:id/mode` | 节点模式（wg/caddy/unknown，见 `docs/dual-mode.md`） | `mode.ts` |
 | `GET /nodes/:id/audit` | 节点操作审计查询 | `nodes.ts` |
 | `GET /diagnostics/hints`，`GET /nodes/:id/diagnostics` | 诊断（7 核心码，见 `docs/diagnostics.md`） | `diagnostics.ts` |
@@ -147,7 +147,7 @@
 
 **返回结构（冻结）**
 
-- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem, publicIp?, publicIpv6? }, adapters: [{ name, version, appliedRev, status }], ports: [{ proto, port, app }] }`
+- `GET /state` → `{ host: { hostname, os, kernel, uptime, load, disk, mem, publicIp?, publicIpv6? }, adapters: [{ name, version, appliedRev, status, capabilities? }], ports: [{ proto, port, app }] }`
 - `tasks`（可选，ADR-0018）→ `{ items: [{ id, app, action, state, progress, createdAt, updatedAt, logs[], errorCode?, errorMessage? }], total, truncated }`：进行中优先、最多 5 条、日志末 4 行（每行 ≤160 字符）、整段 ≤6 KiB、已脱敏；旧 Agent 不返回该字段
 - `GET /adapters` → `[{ name, version, api, schema, actions, requires_root }]`
 - 任务状态机：`pending → running → done | error | canceled`；任务状态落盘（`<data>/tasks/<id>.json`，0600），Agent 重启后 `/tasks/:id` 仍可查历史任务，未完成任务一律改写为 `error(agent_restarted)`；记录按数量上限与保留期（7 天）清理

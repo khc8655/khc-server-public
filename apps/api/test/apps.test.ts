@@ -560,5 +560,19 @@ describe('apps: rollback 终态轮询与前置校验（R1）', () => {
     };
     expect(degradedBody.adapters.map((a) => a.name)).toEqual(['wireguard']);
     expect(degradedBody.adaptersError).toBeTruthy();
+
+    // 3) ?adapters=0 只返回 D1 apps 与命中缓存，不连节点打 /adapters
+    const prevCalls = ctx.agent.requests.length;
+    ctx.agent.handler = async () => {
+      throw new Error('should not call agent');
+    };
+    const skipRes = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps?adapters=0`,
+      { headers },
+      ctx.env,
+    );
+    expect(skipRes.status).toBe(200);
+    expect(ctx.agent.requests.length).toBe(prevCalls);
+    expect(((await skipRes.json()) as { adaptersError: string | null }).adaptersError).toBeNull();
   });
 });

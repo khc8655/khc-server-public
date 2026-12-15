@@ -17,7 +17,10 @@ vi.mock('./hubs', async (importOriginal) => {
 
 import {
   HUB_PROBE_CACHE_KEY,
+  canSatisfyNodeAppsFromOverview,
+  fillHubOverviewCaches,
   forceRefetchHubApps,
+  hasAdapterCapability,
   hubAppsQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
@@ -307,5 +310,63 @@ describe('refreshHubRuntime（ui-audit A-01）', () => {
     const staleFn = opts.staleTime as (query: { state: { data?: { adaptersError?: string | null } } }) => number;
     expect(staleFn({ state: { data: { adaptersError: 'timeout' } } })).toBe(0);
     expect(staleFn({ state: { data: { adaptersError: null } } })).toBe(30_000);
+  });
+
+  it('canSatisfyNodeAppsFromOverview / hasAdapterCapability / fillHubOverviewCaches 复用 /overview 的 state 与 appConfigs', () => {
+    const client = new QueryClient();
+    const overviewBase = {
+      node: {
+        id: 'h1',
+        name: 'h1',
+        endpoint: 'https://h1.example.com:2083',
+        tunnelEndpoint: null,
+        liveEndpoint: null,
+        accessMode: 'domain' as const,
+        tunnelId: null,
+        allowInsecure: false,
+        preferredRoute: 'direct' as const,
+        status: 'online' as const,
+        lastSeenAt: 100,
+        createdAt: 1,
+        updatedAt: 100,
+      },
+      reachable: true,
+      route: 'direct' as const,
+      via: 'fetch' as const,
+      error: null,
+      tls: null,
+      state: {
+        host: { hostname: 'h1' },
+        adapters: [
+          { name: 'wireguard', version: '1.2.0', capabilities: { pkgInstall: true } },
+          { name: 'port-forward', version: '1.2.2' },
+        ],
+        ports: [],
+      },
+      overview: {
+        apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
+        peers: { enabled: false, online: 0, total: 0, offline: [], interfaceName: null, listenPort: null, items: [] },
+        forwards: { total: 0, tcpCount: 0, udpCount: 0, items: [] },
+        certs: { count: 0, soonestDaysLeft: null, expiring: [] },
+        accessCert: { daysLeft: null, tlsState: 'none' as const },
+        host: null,
+        managedServices: [],
+        failedUnits: null,
+      },
+      appConfigs: [
+        { app: 'wireguard', schemaVersion: 1, config: { enabled: true }, rev: 2, appliedRev: 2, updatedAt: 200, lastApplyError: null },
+      ],
+    };
+
+    expect(canSatisfyNodeAppsFromOverview(overviewBase, { needsCapabilities: true })).toBe(true);
+    expect(
+      hasAdapterCapability('wireguard', 'pkgInstall', overviewBase.state.adapters),
+    ).toBe(true);
+    expect(
+      resolveAdapterPresence({ data: undefined, error: null }, 'wireguard', overviewBase.state.adapters),
+    ).toEqual({ adapterMissing: false, adaptersLoadError: null });
+
+    fillHubOverviewCaches(client, 'h1', overviewBase);
+    expect(client.getQueryData<{ rev: number }>(['hubs', 'h1', 'apps', 'wireguard'])?.rev).toBe(2);
   });
 });

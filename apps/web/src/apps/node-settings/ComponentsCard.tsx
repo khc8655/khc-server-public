@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import type { TaskResponse } from '@khc/contracts';
 import { fetchTask, pollNodeTask } from '../../data/apps';
@@ -19,8 +19,8 @@ import {
   normalizeForwardStatus,
   runForwardAction,
 } from '../../data/forwards';
-import { hubAppsQueryOptions, refreshHubRuntime } from '../../data/queries';
-import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { refreshHubRuntime } from '../../data/queries';
+import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { action, type ActionRef } from '../../registry/actions';
 import { paths } from '../../registry/routes';
 import { ConfirmAction } from '../../patterns';
@@ -78,8 +78,8 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const toast = useToast();
   // 安装/卸载失败的就地错误（DS-05）
   const [actionError, setActionError] = useState<string | null>(null);
-  const appsQuery = useQuery(hubAppsQueryOptions(hubId));
   const { channels, overviewQuery, stateQuery } = useHubChannelsContext();
+  const { appConfigs, hasCapability } = useNodeAppsSummary({ needsCapabilities: true });
   const adapters = (stateQuery.data?.state?.adapters ?? []) as {
     name: string;
     status?: Record<string, unknown>;
@@ -90,17 +90,10 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const wgStatus = stateQuery.data?.state ? parseWireGuardStatus(adapters) : null;
   const pfStatus = stateQuery.data?.state ? normalizeForwardStatus(adapters) : null;
 
-  const hasPkgInstall = (name: string) =>
-    Boolean(
-      (
-        appsQuery.data?.adapters.find((item) => item.name === name)?.capabilities as
-          | Record<string, boolean>
-          | undefined
-      )?.pkgInstall,
-    );
+  const hasPkgInstall = (name: string) => hasCapability(name, 'pkgInstall');
 
-  const hasWgConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === WIREGUARD_APP);
-  const hasPfConfig = (appsQuery.data?.apps ?? []).some((item) => item.app === PORT_FORWARD_APP);
+  const hasWgConfig = appConfigs.some((item) => item.app === WIREGUARD_APP);
+  const hasPfConfig = appConfigs.some((item) => item.app === PORT_FORWARD_APP);
   const wgInstalled = wgStatus ? wgStatus.installed : null;
   const pfInstalled = pfStatus ? (pfStatus.socatAvailable ?? pfStatus.installed) : null;
 

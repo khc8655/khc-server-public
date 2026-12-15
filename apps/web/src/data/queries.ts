@@ -47,24 +47,79 @@ export const hubOverviewQueryOptions = (hubId: string) =>
   });
 
 export interface AdapterPresenceState {
-  /** 仅当 /adapters 请求成功且明确不包含该适配器时才为 true（绝不把超时/冷却误判为未安装）。 */
+  /** 仅当确认适配器清单已返回、无获取错误、且不包含该适配器时才为 true（绝不把超时/冷却误判为未安装）。 */
   adapterMissing: boolean;
   /** /adapters 拉取失败或存在 adaptersError 时的错误原因。 */
   adaptersLoadError: string | null;
 }
 
+export interface AdapterLike {
+  name: string;
+  capabilities?: Record<string, unknown>;
+}
+
+/**
+ * 判断适配器是否在节点上存在、以及是否存在拉取错误。
+ * 优先认 `/overview` 下 `/state` 已返回的 `state.adapters`，即使 `/adapters` 未调用或失败也不会误报缺失。
+ */
 export function resolveAdapterPresence(
   appsQuery: { data?: AppConfigListResponse; error?: Error | null },
   adapterName: string,
+  stateAdapters?: ReadonlyArray<AdapterLike>,
 ): AdapterPresenceState {
   const data = appsQuery.data;
   const adaptersLoadError =
     data?.adaptersError ?? (appsQuery.error instanceof Error ? appsQuery.error.message : null);
-  const hasAdapter = Boolean(data?.adapters.some((adapter) => adapter.name === adapterName));
+  const inState = Boolean(stateAdapters?.some((adapter) => adapter.name === adapterName));
+  const inApps = Boolean(data?.adapters.some((adapter) => adapter.name === adapterName));
   return {
-    adapterMissing: Boolean(data && !data.adaptersError && !hasAdapter),
+    adapterMissing: !inState && Boolean(data && !data.adaptersError && !inApps),
     adaptersLoadError,
   };
+}
+
+/** 读取指定适配器声明的布尔能力（优先 `/state` 随附能力，缺失时回退 `/adapters` 缓存）。 */
+export function hasAdapterCapability(
+  adapterName: string,
+  capability: string,
+  stateAdapters?: ReadonlyArray<AdapterLike>,
+  appsAdapters?: ReadonlyArray<AdapterLike>,
+): boolean {
+  const fromState = stateAdapters?.find((item) => item.name === adapterName)?.capabilities?.[
+    capability
+  ];
+  if (typeof fromState === 'boolean') return fromState;
+  const fromApps = appsAdapters?.find((item) => item.name === adapterName)?.capabilities?.[
+    capability
+  ];
+  return Boolean(fromApps);
+}
+
+/** 判断 `/overview` 是否已足够满足深度集成页（无需再额外请求 `/nodes/:id/apps`）。 */
+export function canSatisfyNodeAppsFromOverview(
+  overview: NodeOverviewResponse | undefined,
+  opts?: { needsCapabilities?: boolean },
+): boolean {
+  if (!overview || overview.appConfigs === undefined) return false;
+  if (!overview.reachable || !overview.state) return true;
+  if (!opts?.needsCapabilities) return true;
+  return overview.state.adapters.some((item) => item.capabilities !== undefined);
+}
+
+function backfillAppConfigsCache(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  hubId: string,
+  apps: ReadonlyArray<AppConfig>,
+  setOpts?: { updatedAt?: number },
+): void {
+  // 按 rev 单调回填单应用缓存：防止旧列表覆盖刚保存的配置（#227/#232 B1），同版本保留精确对象引用
+  for (const app of apps) {
+    queryClient.setQueryData<AppConfig | undefined>(
+      ['hubs', hubId, 'apps', app.app],
+      (old) => (old && old.rev >= app.rev ? old : app),
+      setOpts,
+    );
+  }
 }
 
 function writeBackHubAppsList(
@@ -73,12 +128,7 @@ function writeBackHubAppsList(
   list: AppConfigListResponse,
 ): AppConfigListResponse {
   queryClient.setQueryData(['hubs', hubId, 'apps'], list);
-  // 列表已含全部 app_configs，按 rev 单调回填单应用缓存，防止旧响应覆盖刚保存的配置导致偶发 409（#227/#232 B1）
-  for (const app of list.apps) {
-    queryClient.setQueryData<AppConfig | undefined>(['hubs', hubId, 'apps', app.app], (old) =>
-      old && old.rev > app.rev ? old : app,
-    );
-  }
+  backfillAppConfigsCache(queryClient, hubId, list.apps);
   return list;
 }
 
@@ -141,6 +191,9 @@ export function fillHubOverviewCaches(
   );
   if (data.mode) {
     queryClient.setQueryData(['hubs', hubId, 'mode'], data.mode, setOpts);
+  }
+  if (data.appConfigs) {
+    backfillAppConfigsCache(queryClient, hubId, data.appConfigs, setOpts);
   }
 }
 

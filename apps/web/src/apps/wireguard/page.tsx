@@ -17,15 +17,13 @@ import {
   type CaddyConfig,
   type PeerSiteImpact,
 } from '../../data/sites';
-import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import {
   forceRefetchHubApps,
-  hubAppsQueryOptions,
   hubQueryOptions,
   hubsQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
-  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import {
@@ -367,9 +365,14 @@ export default function WireGuardPage() {
   const search = useSearch({ strict: false }) as { drawer?: string };
 
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
-  const appsQuery = useQuery(hubAppsQueryOptions(hubId));
-  const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
   const { channels, stateQuery, overviewQuery, notifyTaskStarted } = useHubChannelsContext();
+  const {
+    appsQuery,
+    isLoading: appsLoading,
+    hasCapability,
+    presenceOf,
+  } = useNodeAppsSummary({ needsCapabilities: true });
+  const configQuery = useQuery(wireGuardConfigQueryOptions(hubId));
   const probedPublicIp = overviewQuery.data?.overview.publicIp ?? null;
   const modeQuery = useQuery({
     ...nodeModeQueryOptions(hubId),
@@ -395,13 +398,9 @@ export default function WireGuardPage() {
       ? zh.wireguard.offlineWriteReason
       : zh.channels.unknownWriteReason
     : undefined;
-  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(appsQuery, WIREGUARD_APP);
-  // 能力驱动：仅新 Agent 声明 pkgInstall 时展示「安装 wireguard-tools」。
-  const canPkgInstall = Boolean(
-    (appsQuery.data?.adapters.find((adapter) => adapter.name === WIREGUARD_APP)?.capabilities as
-      | Record<string, boolean>
-      | undefined)?.pkgInstall,
-  );
+  const { adapterMissing, adaptersLoadError } = presenceOf(WIREGUARD_APP);
+  // 能力驱动：优先从 /state 随附能力读取，缺失时回退 /adapters 的 pkgInstall 声明。
+  const canPkgInstall = hasCapability(WIREGUARD_APP, 'pkgInstall');
   const unapplied =
     configState !== undefined &&
     configState.rev !== null &&
@@ -1665,7 +1664,7 @@ export default function WireGuardPage() {
       status && status.installed && status.confDirPresent !== false && status.confDirWritable === false,
     );
     const confDirBlocked = confDirMissing || confDirReadonly;
-    if (!configQuery.isLoading && !appsQuery.isLoading && confDirBlocked && !activeInstallTask) {
+    if (!configQuery.isLoading && !appsLoading && confDirBlocked && !activeInstallTask) {
       banners.push({
         key: confDirMissing ? 'conf-dir-missing' : 'conf-dir-readonly',
         tone: 'danger',
@@ -1684,7 +1683,7 @@ export default function WireGuardPage() {
         priority: 1,
       });
     }
-    if (!configQuery.isLoading && !appsQuery.isLoading && (!configState?.exists || wireguardMissing)) {
+    if (!configQuery.isLoading && !appsLoading && (!configState?.exists || wireguardMissing)) {
       const missingDepsText = status?.missingDeps.length ? status.missingDeps.join('、') : '';
       banners.push({
         key: wireguardMissing ? 'not-installed' : 'not-configured',

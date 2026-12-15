@@ -295,6 +295,7 @@ describe('GET /api/v1/nodes/:id/overview', () => {
     };
     expect(bLegacy.overview.apps.total).toBe(1);
     expect(bLegacy.overview.apps.online).toBe(1);
+    expect((bLegacy as { appConfigs?: unknown[] }).appConfigs).toEqual([]);
   });
 
   it('节点冷却期间：GET /overview（不带 force）跳过旧冷却并清除冷却，后续 /snapshot 立即恢复', async () => {

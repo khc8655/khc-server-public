@@ -1,6 +1,6 @@
-import type { Certificate, Node } from '@khc/contracts';
+import { appConfigSchema, type AppConfig, type Certificate, type Node } from '@khc/contracts';
 import type { AppDeps, Env } from '../types';
-import type { CertificateRepo, NodeRepo, StoredNode } from '../domain/repos';
+import type { AppConfigRecord, CertificateRepo, NodeRepo, StoredNode } from '../domain/repos';
 import { decryptSecret } from '../lib/crypto';
 import { misconfigured, notFound } from '../lib/errors';
 import { nowSec } from '../lib/ids';
@@ -195,6 +195,11 @@ export function toPublicNode(node: StoredNode, now = nowSec()): Node {
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
   };
+}
+
+export function toPublicApp(record: AppConfigRecord): AppConfig {
+  const { nodeId: _nodeId, secretsEnc: _secretsEnc, ...rest } = record;
+  return appConfigSchema.parse(rest);
 }
 
 export async function nodeToken(env: Env, node: StoredNode): Promise<string> {

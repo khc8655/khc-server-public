@@ -751,3 +751,26 @@ class DualStackBindTests(unittest.TestCase):
             with self.assertRaises(OSError) as ctx:
                 create_server(kernel, Auth([TEST_TOKEN]), host="0.0.0.0", port=0)
         self.assertEqual(ctx.exception.errno, errno.EADDRINUSE)
+
+    def test_send_json_ignores_ssl_eof_error(self) -> None:
+        import io
+        import ssl
+        from khc.http import _Handler
+
+        handler = object.__new__(_Handler)
+        handler.close_connection = False
+        handler.request_version = "HTTP/1.1"
+        handler.command = "GET"
+        handler.requestline = "GET /state HTTP/1.1"
+        handler.headers = {}
+        handler._headers_buffer = []
+        handler.wfile = io.BytesIO()
+        handler.send_response = lambda *a, **kw: None  # type: ignore[method-assign]
+        handler.send_header = lambda *a, **kw: None  # type: ignore[method-assign]
+
+        def fail_eof() -> None:
+            raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+        handler.end_headers = fail_eof  # type: ignore[method-assign]
+        handler._send_json(200, {"ok": True})
+        self.assertTrue(handler.close_connection)
