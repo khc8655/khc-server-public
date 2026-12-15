@@ -117,7 +117,7 @@ export const actions = {
   'peer.exportConfig': {
     kind: 'read',
     label: 'peer.exportConfig',
-    icon: 'download',
+    icon: 'refresh',
   },
   'peer.rotate': {
     kind: 'update',

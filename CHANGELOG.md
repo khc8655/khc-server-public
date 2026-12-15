@@ -2,6 +2,12 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.65.1] - 2026-12-15
+### Changed
+- 统一 WireGuard 与 Peer「重新部署」命名并全部收口至各自「高级」折叠区，移除页头「安装/修复」与行菜单「导出配置」，Peer 抽屉默认展示一键部署与当前公钥。
+### Fixed
+- 修复 WireGuard（Agent `0.24.1`）内核 `wg` 公钥漂移漏同步、部署前未校验内核公钥一致及 `peer-install.sh` 缺 `ping` 误报的问题；Hub 重新部署后强制 `apply` 对齐配置。
+
 ## [0.65.0] - 2026-12-14
 ### Added
 - 新增 Hub 与 Peer「网络监听」列表（Agent `0.24.0` / `khc-host` `1.13.0` 只读动词 `net.listen`）：合并双栈、默认过滤系统底层与 UDP 临时口，Peer 支持一键复制 `<IP>:<端口>`。

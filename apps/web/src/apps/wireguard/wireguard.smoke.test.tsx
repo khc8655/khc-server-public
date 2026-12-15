@@ -476,27 +476,41 @@ describe('WireGuard 页', () => {
     expect(banner?.className).not.toContain('ui-banner-warn');
   });
 
-  it('行内菜单可打开导出配置抽屉并展示 .conf', async () => {
+  const openPeerAdvancedRedeploy = async (name: string) => {
+    await userEvent.click(screen.getAllByText(name)[0]!);
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing peer drawer');
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+    await userEvent.click(within(drawer).getByRole('button', { name: '重新部署' }));
+  };
+
+  it('Peer 行内菜单不再出现导出配置，统一从「高级 → 重新部署」打开并默认展示一键部署与 .conf', async () => {
     mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
     await openPeerRowMenu('pixel-8');
-    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
+    expect(screen.queryByRole('menuitem', { name: '导出配置' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '重新部署' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
 
-    expect(await screen.findByText('导出 Peer 配置')).toBeTruthy();
-    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
+    await openPeerAdvancedRedeploy('pixel-8');
+
+    expect(await screen.findByText('重新部署 Peer')).toBeTruthy();
+    expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
     expect(screen.getAllByText(/请勿通过不安全渠道发送/).length).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('tab', { name: '客户端 .conf' }));
+    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
   });
 
-  // 2026-11-20 走查：没填公网地址时导出必然失败，先把原因摆出来，不要等 Agent 报原始错误。
-  it('缺公网地址时导出：只给引导，不调用 Agent 生成配置', async () => {
+  // 2026-11-20 走查：没填公网地址时重新部署必然失败，先把原因摆出来，不要等 Agent 报原始错误。
+  it('缺公网地址时重新部署：只给引导，不调用 Agent 生成配置', async () => {
     const calls = mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1, publicEndpoint: '' });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await openPeerRowMenu('pixel-8');
-    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
+    await openPeerAdvancedRedeploy('pixel-8');
 
     expect(await screen.findByText(/还没有填公网地址/)).toBeTruthy();
     await waitFor(() => {
@@ -504,14 +518,13 @@ describe('WireGuard 页', () => {
     });
   });
 
-  // B-1：暂存态（有未应用的改动）导出不走 Agent，显示引导而不是「peer 不存在」。
-  it('暂存态导出：不调用 Agent，展示引导与去应用入口', async () => {
+  // B-1：暂存态（有未应用的改动）重新部署不走 Agent，显示引导而不是「peer 不存在」。
+  it('暂存态重新部署：不调用 Agent，展示引导与去应用入口', async () => {
     const calls = mockApi({ peers: [peerConfig], rev: 2, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await openPeerRowMenu('pixel-8');
-    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
+    await openPeerAdvancedRedeploy('pixel-8');
 
     expect(await screen.findByText('该 Peer 尚未下发到节点')).toBeTruthy();
     expect(screen.getByRole('button', { name: '去生效配置' })).toBeTruthy();
@@ -526,20 +539,20 @@ describe('WireGuard 页', () => {
     });
   });
 
-  // B-1：已应用态导出走 Agent，正常展示 .conf（与暂存态互为对照路径）。
-  it('已应用态导出：调用 Agent 拿到 .conf，不出现暂存引导', async () => {
+  // B-1：已应用态重新部署走 Agent，正常展示一键命令与 .conf（与暂存态互为对照路径）。
+  it('已应用态重新部署：调用 Agent 拿到脚本与 .conf，不出现暂存引导', async () => {
     const calls = mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await openPeerRowMenu('pixel-8');
-    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
+    await openPeerAdvancedRedeploy('pixel-8');
 
-    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
+    expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
     expect(screen.queryByText('该 Peer 尚未下发到节点')).toBeNull();
     expect(screen.queryByText(/peer 不存在/)).toBeNull();
     await waitFor(() => {
       expect(calls.some((call) => call.url.includes('/apps/wireguard/client_config'))).toBe(true);
+      expect(calls.some((call) => call.url.includes('/apps/wireguard/peer_install_script'))).toBe(true);
     });
   });
 
@@ -847,25 +860,24 @@ describe('WireGuard 页', () => {
     expect(screen.queryByText(/还没有填公网地址/)).toBeNull();
   });
 
-  it('ExportDrawer 安装与卸载脚本标签默认展示一行引导命令并支持展开完整脚本', async () => {
+  it('重新部署抽屉默认展示一键部署命令，支持展开完整脚本、切换 .conf 与卸载脚本', async () => {
     mockApi({ peers: [peerConfig], rev: 1, appliedRev: 1 });
     await renderWireGuard();
     await screen.findAllByText('pixel-8');
 
-    await openPeerRowMenu('pixel-8');
-    await userEvent.click(await screen.findByRole('menuitem', { name: '导出配置' }));
-    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
-
-    await userEvent.click(screen.getByRole('tab', { name: '一键安装脚本' }));
+    await openPeerAdvancedRedeploy('pixel-8');
     expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '查看完整脚本内容' }));
     expect(await screen.findByText(/echo wg-install-script/)).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('tab', { name: '一键卸载脚本' }));
+    await userEvent.click(screen.getByRole('tab', { name: '客户端 .conf' }));
+    expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('tab', { name: '卸载脚本' }));
     expect(await screen.findByText(/bootstrap\/bt_wg_/)).toBeTruthy();
   });
 
-  it('缺 iptables 时显示依赖提示；点击「安装 / 修复运行环境」完成后自动 apply 恢复接口', async () => {
+  it('缺 iptables 时显示依赖提示；点击「重新部署」完成后自动 apply 恢复接口', async () => {
     let fixed = false;
     const calls = mockApi({
       peers: [peerConfig],
@@ -909,10 +921,10 @@ describe('WireGuard 页', () => {
 
     await renderWireGuard();
     expect(await screen.findByText(/节点缺少运行依赖（iptables）/)).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '安装 / 修复运行环境' }));
+    await userEvent.click(screen.getByRole('button', { name: '重新部署' }));
 
     const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: '开始安装 / 修复' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '开始重新部署' }));
 
     await waitFor(
       () => {
@@ -1064,7 +1076,42 @@ describe('WireGuard 页', () => {
     });
     await renderWireGuard();
     expect(await screen.findByText('WireGuard 配置目录不可写（沙箱只读）')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '安装 / 修复运行环境' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新部署' })).toBeTruthy();
+  });
+
+  it('Hub「接口设置 → 高级 → 重新部署」统一在高级内，确认后强制 install 并 apply；页头更多操作移除重装项', async () => {
+    const calls = mockApi({
+      peers: [peerConfig],
+      rev: 1,
+      appliedRev: 1,
+      pkgInstall: true,
+    });
+    await renderWireGuard();
+    await screen.findByRole('heading', { name: '网络' });
+
+    const pageHeader = screen.getByRole('heading', { name: '网络' }).closest('.ui-page-head') as HTMLElement | null;
+    if (!pageHeader) throw new Error('missing page header');
+    await userEvent.click(within(pageHeader).getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '安装 / 修复运行环境' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '重新部署' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
+
+    await userEvent.click(within(pageHeader).getByRole('button', { name: '接口设置' }));
+    const ifaceDrawer = await screen.findByRole('dialog');
+    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '高级' }));
+    await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '重新部署' }));
+
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByText('重新部署 WireGuard？')).toBeTruthy();
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '开始重新部署' }));
+
+    await waitFor(
+      () => {
+        expect(calls.some((c) => c.url.endsWith('/apps/wireguard/install'))).toBe(true);
+        expect(calls.some((c) => c.url.endsWith('/apps/wireguard/apply'))).toBe(true);
+      },
+      { timeout: 4000 },
+    );
   });
 
   it('首次接口改端口「保存并生效」使用首次下发文案；D1 保存成功但下发失败时关闭弹窗并在页顶展示真实错误', async () => {

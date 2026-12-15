@@ -191,6 +191,7 @@ interface LifecycleTaskState {
 
 interface ExportState {
   peer: WgPeer;
+  publicKey: string;
   loading: boolean;
   text: string;
   error: string | null;
@@ -538,7 +539,7 @@ export default function WireGuardPage() {
         } else {
           await Promise.all([invalidateConfig(), invalidateState()]);
         }
-        if (configState?.exists && !caddyMode && (unapplied || !status?.running)) {
+        if (configState?.exists && !caddyMode) {
           await applyNow();
           toast.show({ message: zh.wireguard.reinstallAppliedToast });
         } else {
@@ -770,17 +771,8 @@ export default function WireGuardPage() {
             await Promise.all([invalidateConfig(), invalidateState()]);
           }
           const latestConfig = await fetchAppConfig(hubId, WIREGUARD_APP);
-          const freshState = queryClient.getQueryData<{ state?: { adapters?: { name: string; status?: Record<string, unknown> }[] } | null }>([
-            'hubs',
-            hubId,
-            'state',
-          ]);
-          const freshRunning = freshState?.state
-            ? Boolean(parseWireGuardStatus(freshState.state.adapters ?? [])?.running)
-            : Boolean(status?.running);
           const enabled = latestConfig && latestConfig.config.enabled !== false;
-          const dirty = Boolean(latestConfig && latestConfig.appliedRev !== latestConfig.rev);
-          if (latestConfig && enabled && (dirty || !freshRunning)) {
+          if (latestConfig && enabled) {
             await applyNow();
             toast.show({ message: zh.wireguard.reinstallAppliedToast });
           } else {
@@ -876,6 +868,13 @@ export default function WireGuardPage() {
     if (caddyMode) return;
     closePeerDrawer();
     setMigrationSource(peer);
+  };
+
+  // 重新部署同样从抽屉「高级」区进入：统一复用部署抽屉展示一键命令与 .conf 配置。
+  const requestRedeploy = (peer: WgPeer) => {
+    if (caddyMode) return;
+    closePeerDrawer();
+    void openExport(peer);
   };
 
   // 抽屉状态写入查询串（变更单 §2：?drawer=new / ?drawer=peer:<name>）
@@ -1134,9 +1133,11 @@ export default function WireGuardPage() {
   }
 
   const openExport = async (peer: WgPeer, overridePublicEndpoint?: string) => {
-    // 导出配置在 Peer 抽屉内同屏展示（ui-redesign §2.4：新建保存成功后不再回列表另找导出）
+    // 重新部署 / 客户端配置在抽屉内展示（默认「一键部署」，也可切换 .conf / 卸载脚本）
     setPeerForm(null);
-    // B-1：暂存态（rev ≠ appliedRev）导出不走 Agent——D1 侧无私钥、Agent 侧还没有
+    const activePublicKey =
+      status?.peers.find((item) => item.name === peer.name)?.publicKey || peer.publicKey || '';
+    // B-1：暂存态（rev ≠ appliedRev）不走 Agent——D1 侧无私钥、Agent 侧还没有
     // 这个 Peer，硬调只会报"peer 不存在"；改为明确引导先「应用配置」。
     // 注意保存后本函数闭包里的 unapplied 是保存前渲染的旧值（新建后必为 true 的场景
     // 会被误判为 false），这里从 queryClient 读最新配置态。
@@ -1155,13 +1156,14 @@ export default function WireGuardPage() {
     if (!effectivePublicEndpoint) {
       setExportState({
         peer,
+        publicKey: activePublicKey,
         loading: false,
         text: '',
         error: zh.wireguard.exportNeedsEndpoint,
-        tab: 'conf',
+        tab: 'script',
         script: '',
         scriptCommand: '',
-        scriptError: null,
+        scriptError: zh.wireguard.exportNeedsEndpoint,
         uninstall: '',
         uninstallCommand: '',
         uninstallError: null,
@@ -1172,10 +1174,11 @@ export default function WireGuardPage() {
     if (stagedNow) {
       setExportState({
         peer,
+        publicKey: activePublicKey,
         loading: false,
         text: '',
         error: null,
-        tab: 'conf',
+        tab: 'script',
         script: '',
         scriptCommand: '',
         scriptError: null,
@@ -1188,10 +1191,11 @@ export default function WireGuardPage() {
     }
     setExportState({
       peer,
+      publicKey: activePublicKey,
       loading: true,
       text: '',
       error: null,
-      tab: 'conf',
+      tab: 'script',
       script: '',
       scriptCommand: '',
       scriptError: null,
@@ -1696,11 +1700,7 @@ export default function WireGuardPage() {
   ];
 
   const rowActions = (row: PeerRow): ActionRef[] => {
-    const items: ActionRef[] = [
-      action('peer.update'),
-      action('peer.publishSite'),
-      action('peer.exportConfig'),
-    ];
+    const items: ActionRef[] = [action('peer.update'), action('peer.publishSite')];
     items.push(row.peer.enabled ? action('peer.disable') : action('peer.enable'));
     items.push(action('peer.delete'));
     return items;
@@ -1709,10 +1709,7 @@ export default function WireGuardPage() {
   const rowActionDisabled = (ref: ActionRef): string | undefined => {
     if (caddyMode) return zh.mode.wireguardReadOnly;
     const nodeWrite =
-      ref.id === 'peer.exportConfig' ||
-      ref.id === 'peer.disable' ||
-      ref.id === 'peer.enable' ||
-      ref.id === 'peer.delete';
+      ref.id === 'peer.disable' || ref.id === 'peer.enable' || ref.id === 'peer.delete';
     if (unreachable && nodeWrite) return writeDisabledReason;
     if (busy !== null && nodeWrite) return zh.common.saving;
     return undefined;
@@ -2006,6 +2003,9 @@ export default function WireGuardPage() {
     peerForm?.mode === 'edit' && peerForm.originalName
       ? (config.peers.find((peer) => peer.name === peerForm.originalName) ?? null)
       : null;
+  const drawerPeerRuntime = drawerPeer
+    ? (rows.find((row) => row.peer.name === drawerPeer.name)?.runtime ?? null)
+    : null;
 
   // 端口转发卡：目标来源下拉用（节点未安装或已停用 WireGuard 时过滤 Peer 目标）
   const peerTargets =
@@ -2037,7 +2037,6 @@ export default function WireGuardPage() {
                 action('wg.uninstall'),
               ]
             : [
-                action('wg.reinstall'),
                 ...(configState?.exists ? [action('wg.disable')] : []),
                 action('wg.uninstall'),
               ]
@@ -2136,6 +2135,7 @@ export default function WireGuardPage() {
           hubName={hubName}
           hubId={hubId}
           peer={drawerPeer}
+          runtimePublicKey={drawerPeerRuntime?.publicKey ?? drawerPeer?.publicKey ?? ''}
           rotationActive={Boolean(
             drawerPeer &&
               rotations.some(
@@ -2151,6 +2151,7 @@ export default function WireGuardPage() {
           onChange={(next) => setPeerForm({ ...peerForm, ...next })}
           onClose={closePeerDrawer}
           onSave={(apply) => void savePeer(apply)}
+          onRedeploy={requestRedeploy}
           onRotate={requestRotate}
           onMigrate={requestMigrate}
         />
@@ -2457,12 +2458,14 @@ function PeerDrawer({
   hubName,
   hubId,
   peer,
+  runtimePublicKey,
   rotationActive,
   peerOptions,
   customPostUp,
   onChange,
   onClose,
   onSave,
+  onRedeploy,
   onRotate,
   onMigrate,
 }: {
@@ -2474,6 +2477,7 @@ function PeerDrawer({
   hubName: string;
   hubId: string;
   peer: WgPeer | null;
+  runtimePublicKey: string;
   rotationActive: boolean;
   /** 可选为互通对象的其它 Peer（排除自己）。 */
   peerOptions: { value: string; label: string }[];
@@ -2482,6 +2486,7 @@ function PeerDrawer({
   onChange: (patch: Partial<PeerFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
+  onRedeploy: (peer: WgPeer) => void;
   onRotate: (peer: WgPeer) => void;
   onMigrate: (peer: WgPeer) => void;
 }) {
@@ -2723,20 +2728,39 @@ function PeerDrawer({
                 </Field>
                 {form.mode === 'edit' && peer ? (
                   <>
-                    <Button
-                      label={actionLabel(action('peer.rotate'))}
-                      icon="refresh"
-                      disabled={rotationActive || Boolean(offlineReason)}
-                      disabledReason={offlineReason ?? zh.wireguard.rotateActiveReason}
-                      onClick={() => onRotate(peer)}
+                    <KeyValue
+                      items={[
+                        {
+                          key: zh.wireguard.peerActivePublicKey,
+                          value: runtimePublicKey || zh.wireguard.peerActivePublicKeyMissing,
+                          mono: Boolean(runtimePublicKey),
+                          copyValue: runtimePublicKey || undefined,
+                        },
+                      ]}
                     />
-                    <Button
-                      label={actionLabel(action('peer.migrate'))}
-                      icon="arrow"
-                      disabled={rotationActive}
-                      disabledReason={zh.wireguard.rotateActiveReason}
-                      onClick={() => onMigrate(peer)}
-                    />
+                    <Row gap={2} wrap>
+                      <Button
+                        label={actionLabel(action('peer.exportConfig'))}
+                        icon="refresh"
+                        disabled={Boolean(offlineReason)}
+                        disabledReason={offlineReason}
+                        onClick={() => onRedeploy(peer)}
+                      />
+                      <Button
+                        label={actionLabel(action('peer.rotate'))}
+                        icon="refresh"
+                        disabled={rotationActive || Boolean(offlineReason)}
+                        disabledReason={offlineReason ?? zh.wireguard.rotateActiveReason}
+                        onClick={() => onRotate(peer)}
+                      />
+                      <Button
+                        label={actionLabel(action('peer.migrate'))}
+                        icon="arrow"
+                        disabled={rotationActive}
+                        disabledReason={zh.wireguard.rotateActiveReason}
+                        onClick={() => onMigrate(peer)}
+                      />
+                    </Row>
                   </>
                 ) : null}
               </Stack>
@@ -3193,10 +3217,24 @@ function ExportDrawer({
       }
     >
       <Stack gap={3}>
-        <KeyValue items={[{ key: zh.fields.name, value: state.peer.name, mode: 'end' }]} />
+        <KeyValue
+          items={[
+            { key: zh.fields.name, value: state.peer.name, mode: 'end' },
+            ...(state.publicKey
+              ? [
+                  {
+                    key: zh.wireguard.peerActivePublicKey,
+                    value: state.publicKey,
+                    mono: true,
+                    copyValue: state.publicKey,
+                  },
+                ]
+              : []),
+          ]}
+        />
         <Banner tone="warn" title={zh.wireguard.exportSensitive} />
         {state.staged ? (
-          /* B-1：暂存态导出——明确引导先应用，不再把 Agent 的"peer 不存在"直出 */
+          /* B-1：暂存态——明确引导先应用，不再把 Agent 的"peer 不存在"直出 */
           <>
             <Banner tone="info" title={zh.wireguard.exportStagedTitle} description={zh.wireguard.exportStagedDesc} />
           </>
@@ -3208,8 +3246,8 @@ function ExportDrawer({
             onTabChange(key === 'script' ? 'script' : key === 'uninstall' ? 'uninstall' : 'conf')
           }
           items={[
-            { key: 'conf', label: zh.wireguard.exportTabConf },
             { key: 'script', label: zh.wireguard.exportTabScript },
+            { key: 'conf', label: zh.wireguard.exportTabConf },
             { key: 'uninstall', label: zh.wireguard.exportTabUninstall },
           ]}
         />
