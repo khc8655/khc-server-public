@@ -14,7 +14,7 @@ import { getNodeCached, nodeToken } from './helpers';
 import { nowSec } from '../lib/ids';
 import { buildNodeMode } from '../lib/mode';
 
-const AGENT_TIMEOUT_MS = 3000;
+const AGENT_TIMEOUT_MS = 8_000;
 
 export function modeRoutes(deps: AppDeps): Hono<AppBindings> {
   const router = new Hono<AppBindings>();
@@ -31,6 +31,7 @@ export function modeRoutes(deps: AppDeps): Hono<AppBindings> {
     try {
       const response = await deps.agent.call(node, token, 'GET', '/state', undefined, {
         timeoutMs: AGENT_TIMEOUT_MS,
+        bypassCooldown: true,
       });
       if (response.status < 400) {
         reachable = true;

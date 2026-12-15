@@ -135,6 +135,7 @@ function mockApi(options: {
   pkgInstall?: boolean;
   onTaskPoll?: (taskId: string, pollCount: number) => 'pending' | 'running' | 'done' | 'error';
   applyError?: string;
+  appsResponse?: () => { adapters: unknown[]; adaptersError: string | null };
 }) {
   const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
   let taskPolls = 0;
@@ -338,7 +339,8 @@ function mockApi(options: {
           checkedAt: NOW,
         });
       }
-      if (url === '/api/v1/nodes/tyo-1/apps') {
+      if (url === '/api/v1/nodes/tyo-1/apps' || url === '/api/v1/nodes/tyo-1/apps?force=1') {
+        const extra = options.appsResponse?.();
         return json({
           apps: [
             configRecord(store.rev, store.appliedRev, store.peers),
@@ -351,7 +353,7 @@ function mockApi(options: {
               updatedAt: NOW,
             },
           ],
-          adapters: [
+          adapters: extra?.adapters ?? [
             {
               name: 'wireguard',
               version: '1.2.0',
@@ -360,7 +362,7 @@ function mockApi(options: {
             },
             { name: 'port-forward', version: '1.0.0', api: 1 },
           ],
-          adaptersError: null,
+          adaptersError: extra?.adaptersError ?? null,
         });
       }
       if (url === '/api/v1/nodes/tyo-1/overview') {
@@ -1165,5 +1167,41 @@ describe('WireGuard 页', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
     expect(await screen.findByText(/Permission denied/)).toBeTruthy();
+  });
+
+  it('/adapters 返回 adaptersError 时展示「适配器列表不可用」与重试，绝不误报未安装适配器', async () => {
+    let recover = false;
+    mockApi({
+      peers: [],
+      rev: 1,
+      appliedRev: 1,
+      appsResponse: () =>
+        recover
+          ? {
+              adapters: [
+                { name: 'wireguard', version: '1.2.0', api: 1 },
+                { name: 'port-forward', version: '1.0.0', api: 1 },
+              ],
+              adaptersError: null,
+            }
+          : {
+              adapters: [],
+              adaptersError: 'Hub 不可达（TCP 超时）',
+            },
+    });
+    await renderWireGuard();
+
+    expect((await screen.findAllByText('适配器列表不可用')).length).toBeGreaterThanOrEqual(2);
+    expect((await screen.findAllByText('Hub 不可达（TCP 超时）')).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('节点未上报 WireGuard 适配器')).toBeNull();
+    expect(screen.queryByText('节点未上报端口转发适配器')).toBeNull();
+
+    // 点击重试透传 ?force=1 并恢复正常
+    recover = true;
+    const retryBtns = screen.getAllByRole('button', { name: '重试' });
+    await userEvent.click(retryBtns[0]!);
+    await waitFor(() => {
+      expect(screen.queryByText('适配器列表不可用')).toBeNull();
+    });
   });
 });

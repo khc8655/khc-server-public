@@ -3,10 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import type { AppConfig, TaskResponse } from '@khc/contracts';
 import {
+  forceRefetchHubApps,
   hubAppsQueryOptions,
   hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
+  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import {
@@ -147,8 +149,9 @@ export function ForwardsCard({
   const config = configState?.config ?? emptyForwardConfig();
   const nodeOffline = !channels.canApply;
   const writeDisabledReason = nodeOffline ? zh.forwards.offlineWriteReason : undefined;
-  const adapterMissing = Boolean(
-    appsQuery.data && !appsQuery.data.adapters.some((adapter) => adapter.name === PORT_FORWARD_APP),
+  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(
+    appsQuery,
+    PORT_FORWARD_APP,
   );
   const unapplied =
     configState !== undefined &&
@@ -594,11 +597,11 @@ export function ForwardsCard({
     }
   };
 
+  const showAdapterNotice = channels.presence === 'managed-online' && (adapterMissing || Boolean(adaptersLoadError));
   const hasNotices = Boolean(
     configQuery.error ||
       pageError ||
-      adapterMissing ||
-      appsQuery.error ||
+      showAdapterNotice ||
       status?.error ||
       status?.socatAvailable === false ||
       unapplied ||
@@ -643,14 +646,26 @@ export function ForwardsCard({
               action={<Button label={zh.common.close} size="sm" onClick={() => setPageError(null)} />}
             />
           ) : null}
-          {adapterMissing || appsQuery.error ? (
+          {channels.presence === 'managed-online' && (adapterMissing || adaptersLoadError) ? (
             <Banner
               tone="warn"
-              title={zh.forwards.adapterMissing}
+              title={adapterMissing ? zh.forwards.adapterMissing : zh.hub.adaptersError}
               description={
-                appsQuery.error instanceof Error
-                  ? appsQuery.error.message
-                  : zh.forwards.adapterMissingDesc
+                adapterMissing
+                  ? zh.forwards.adapterMissingDesc
+                  : (adaptersLoadError ?? undefined)
+              }
+              action={
+                adaptersLoadError ? (
+                  <Button
+                    label={zh.common.retry}
+                    size="sm"
+                    loading={appsQuery.isFetching}
+                    onClick={() =>
+                      void forceRefetchHubApps(queryClient, hubId).catch(() => undefined)
+                    }
+                  />
+                ) : undefined
               }
             />
           ) : null}

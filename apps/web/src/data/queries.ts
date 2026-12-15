@@ -46,20 +46,58 @@ export const hubOverviewQueryOptions = (hubId: string) =>
     enabled: Boolean(hubId),
   });
 
+export interface AdapterPresenceState {
+  /** 仅当 /adapters 请求成功且明确不包含该适配器时才为 true（绝不把超时/冷却误判为未安装）。 */
+  adapterMissing: boolean;
+  /** /adapters 拉取失败或存在 adaptersError 时的错误原因。 */
+  adaptersLoadError: string | null;
+}
+
+export function resolveAdapterPresence(
+  appsQuery: { data?: AppConfigListResponse; error?: Error | null },
+  adapterName: string,
+): AdapterPresenceState {
+  const data = appsQuery.data;
+  const adaptersLoadError =
+    data?.adaptersError ?? (appsQuery.error instanceof Error ? appsQuery.error.message : null);
+  const hasAdapter = Boolean(data?.adapters.some((adapter) => adapter.name === adapterName));
+  return {
+    adapterMissing: Boolean(data && !data.adaptersError && !hasAdapter),
+    adaptersLoadError,
+  };
+}
+
+function writeBackHubAppsList(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  hubId: string,
+  list: AppConfigListResponse,
+): AppConfigListResponse {
+  queryClient.setQueryData(['hubs', hubId, 'apps'], list);
+  // 列表已含全部 app_configs，按 rev 单调回填单应用缓存，防止旧响应覆盖刚保存的配置导致偶发 409（#227/#232 B1）
+  for (const app of list.apps) {
+    queryClient.setQueryData<AppConfig | undefined>(['hubs', hubId, 'apps', app.app], (old) =>
+      old && old.rev > app.rev ? old : app,
+    );
+  }
+  return list;
+}
+
+/** 跳过 Worker 10 分钟 /adapters 缓存强刷一次应用与适配器列表。 */
+export async function forceRefetchHubApps(
+  queryClient: Pick<QueryClient, 'setQueryData'>,
+  hubId: string,
+): Promise<AppConfigListResponse> {
+  const list = await fetchHubApps(hubId, { force: true });
+  return writeBackHubAppsList(queryClient, hubId, list);
+}
+
 export const hubAppsQueryOptions = (hubId: string) =>
   queryOptions({
     queryKey: ['hubs', hubId, 'apps'],
-    queryFn: async ({ client }) => {
-      const list = await fetchHubApps(hubId);
-      // 列表已含全部 app_configs，按 rev 单调回填单应用缓存，防止旧响应覆盖刚保存的配置导致偶发 409（#227/#232 B1）
-      for (const app of list.apps) {
-        client.setQueryData<AppConfig | undefined>(['hubs', hubId, 'apps', app.app], (old) =>
-          old && old.rev > app.rev ? old : app,
-        );
-      }
-      return list;
-    },
-    staleTime: 30_000,
+    queryFn: async ({ client }) => writeBackHubAppsList(client, hubId, await fetchHubApps(hubId)),
+    // /adapters 失败走 HTTP 200 + adaptersError 降级；带错结果不按 30s 缓存，切回/重探立刻重拉
+    staleTime: (query) => (query.state.data?.adaptersError ? 0 : 30_000),
+    retry: 1,
     enabled: Boolean(hubId),
   });
 

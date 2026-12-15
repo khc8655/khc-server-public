@@ -133,6 +133,7 @@ export function useHubSnapshot(
   const manualRef = useRef(false);
   const lastAtRef = useRef<number | null>(null);
   const seededHubRef = useRef<string | null>(null);
+  const consecutiveFailuresRef = useRef(0);
 
   useEffect(() => {
     pollCountRef.current = 0;
@@ -141,6 +142,7 @@ export function useHubSnapshot(
     manualRef.current = false;
     lastAtRef.current = null;
     seededHubRef.current = null;
+    consecutiveFailuresRef.current = 0;
     setHidden(hiddenRef.current);
     setState(hubId ? { ...INITIAL_STATE, mode: 'forward' } : INITIAL_STATE);
   }, [hubId]);
@@ -190,6 +192,7 @@ export function useHubSnapshot(
       cappedRef.current = cappedNow;
       try {
         const snapshot = await forwardSnapshot(hubId);
+        consecutiveFailuresRef.current = 0;
         const at = Date.now();
         setState((prev) => ({
           ...prev,
@@ -205,16 +208,22 @@ export function useHubSnapshot(
         }));
         return snapshot;
       } catch (error) {
+        const nextFails = consecutiveFailuresRef.current + 1;
+        consecutiveFailuresRef.current = nextFails;
         const message = error instanceof Error ? error.message : String(error);
-        setState((prev) => ({
-          ...prev,
-          mode: 'forward',
-          lastAt: attemptAt,
-          error: message,
-          pollCount: nextCount,
-          capped: cappedNow,
-          status: cappedNow ? 'stopped' : 'fallback',
-        }));
+        setState((prev) => {
+          // 已有实时帧且仅单次自动轮询抖动时保持 live 视图不闪黄；无帧、手动刷新或连续 >=2 次失败再进入 fallback
+          const holdLive = !manual && prev.snapshot !== null && prev.status === 'live' && nextFails < 2;
+          return {
+            ...prev,
+            mode: 'forward',
+            lastAt: attemptAt,
+            error: holdLive ? prev.error : message,
+            pollCount: nextCount,
+            capped: cappedNow,
+            status: cappedNow ? 'stopped' : holdLive ? 'live' : 'fallback',
+          };
+        });
         return null;
       }
     },

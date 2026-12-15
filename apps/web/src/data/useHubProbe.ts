@@ -37,10 +37,10 @@ export const PROBE_TTL_MS = 30_000;
 const PROBE_CACHE_KEY = HUB_PROBE_CACHE_KEY;
 
 /**
- * 离线节点的有节制自动复核：60s → 120s → 240s，最多 3 次。
- * 节点真失联时只在这几个时间点打请求，不做常驻轮询；恢复或手动刷新即停。
+ * 离线节点的有节制自动复核：5s → 15s → 30s → 60s → 60s，最多 5 次。
+ * 首探遇到弱网抖动时 5 秒即可自愈，节点真失联时再逐步拉长并停手；恢复、切回前台或手动刷新即重置。
  */
-export const PROBE_RETRY_DELAYS_MS = [60_000, 120_000, 240_000] as const;
+export const PROBE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 60_000] as const;
 
 /** 第 attempt 次自动复核前的等待时长；null 表示不再复核。 */
 export function nextProbeRetryDelay(attempt: number): number | null {
@@ -250,7 +250,7 @@ export function useHubProbe() {
           }
         }
         targetIds = nodes
-          .filter((node) => !(node.id in cached.itemsById))
+          .filter((node) => !(node.id in cached.itemsById) || !cached.itemsById[node.id]?.reachable)
           .map((node) => node.id);
       } else {
         targetIds = nodes.map((node) => node.id);
@@ -393,16 +393,25 @@ export function useHubProbe() {
     void runProbe();
   }, [hasHubsData, hubsIdsKey, hubsQuery.isError, runProbe]);
 
-  // 长时间停在后台后回到页面：距上次探测超过 60 秒就补一次，避免一直显示旧结论。
+  // 回到前台且超过 60 秒全量复核；若当前仍有离线节点，超过 10 秒即重探离线节点
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return;
-      if (Date.now() - lastRunAtRef.current < 60_000) return;
-      void probe();
+      const elapsed = Date.now() - lastRunAtRef.current;
+      const hasOffline = (hubsDataRef.current ?? []).some(
+        (node) => itemsByIdRef.current[node.id]?.reachable === false,
+      );
+      if (elapsed >= 60_000) {
+        void probe();
+      } else if (hasOffline && elapsed >= 10_000) {
+        retryAttemptRef.current = 0;
+        clearRetry();
+        void runProbe({ force: true, onlyOffline: true });
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [probe]);
+  }, [clearRetry, probe, runProbe]);
 
   const hubs = useMemo<HubView[]>(() => {
     const list = hubsQuery.data ?? [];

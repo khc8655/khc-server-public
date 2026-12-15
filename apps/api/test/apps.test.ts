@@ -524,4 +524,41 @@ describe('apps: rollback 终态轮询与前置校验（R1）', () => {
     expect(ctx.agent.requests.length).toBe(before);
     expect((await ctx.apps.get(node.id, 'caddy-site'))?.rev).toBe(1);
   });
+
+  it('GET /nodes/:id/apps 使用 8s 超时并穿透冷却，且 /adapters 失败时保留同版本陈旧缓存降级', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const headers = authHeaders(cookie);
+    const { id } = await createNode(ctx, cookie);
+
+    // 1) 首次成功建立缓存，并记录参数
+    ctx.agent.handler = async () => ({
+      status: 200,
+      body: {
+        ok: true,
+        adapters: [{ name: 'wireguard', version: '1.2.0', api: 1 }],
+      },
+    });
+    const first = await ctx.app.request(`/api/v1/nodes/${id}/apps`, { headers }, ctx.env);
+    expect(first.status).toBe(200);
+    expect(ctx.agent.requests[0]?.timeoutMs).toBe(8_000);
+    expect(ctx.agent.requests[0]?.bypassCooldown).toBe(true);
+
+    // 2) ?force=1 强刷时恰好网络抖动：仍返回上一次已知适配器列表作为兜底，同时附带 adaptersError
+    ctx.agent.handler = async () => {
+      throw new Error('ECONNRESET');
+    };
+    const degraded = await ctx.app.request(
+      `/api/v1/nodes/${id}/apps?force=1`,
+      { headers },
+      ctx.env,
+    );
+    expect(degraded.status).toBe(200);
+    const degradedBody = (await degraded.json()) as {
+      adapters: Array<{ name: string }>;
+      adaptersError: string | null;
+    };
+    expect(degradedBody.adapters.map((a) => a.name)).toEqual(['wireguard']);
+    expect(degradedBody.adaptersError).toBeTruthy();
+  });
 });

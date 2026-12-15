@@ -778,3 +778,69 @@ describe('node-client: R-3 传输超时类型化标记（timedOut）', () => {
     expect((error as HubUnreachableError).timedOut).toBe(true);
   });
 });
+
+describe('node-client: 弱网幂等 GET 瞬态重试（写操作绝不自动重发）', () => {
+  const ipNode: AgentNode = {
+    id: 'nd_ip_retry',
+    endpoint: 'http://203.0.113.12:8880',
+    tunnelEndpoint: null,
+    preferredRoute: 'direct',
+  };
+
+  it('IP 直连 GET 遇瞬态断连（ECONNRESET）时重新签名补探 1 次并成功恢复', async () => {
+    const nonces: string[] = [];
+    const client = new HttpAgentClient(
+      async () => {
+        throw new Error('fetch 不应被调用');
+      },
+      async (_url, init) => {
+        nonces.push(init?.headers?.['x-khc-nonce'] ?? '');
+        if (nonces.length === 1) {
+          throw new Error('TCP 直连失败: connection reset by peer (ECONNRESET)');
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    );
+    const response = await client.call(ipNode, 'tok', 'GET', '/state');
+    expect(response.status).toBe(200);
+    expect(nonces).toHaveLength(2);
+    expect(nonces[0]).not.toBe(nonces[1]);
+  });
+
+  it('IP 直连 POST 遇瞬态断连绝不自动重试（防写动作重复执行）', async () => {
+    let calls = 0;
+    const client = new HttpAgentClient(
+      async () => {
+        throw new Error('fetch 不应被调用');
+      },
+      async () => {
+        calls += 1;
+        throw new Error('TCP 直连失败: connection reset by peer (ECONNRESET)');
+      },
+    );
+    await expect(
+      client.call(ipNode, 'tok', 'POST', '/apps/wireguard/apply', { a: 1 }),
+    ).rejects.toBeInstanceOf(HubUnreachableError);
+    expect(calls).toBe(1);
+  });
+
+  it('域名节点 fetch 瞬断 + 首个 TCP 回退瞬断时，预算充裕允许再补 1 次 TCP 成功恢复', async () => {
+    let tcpCalls = 0;
+    const client = new HttpAgentClient(
+      async () => {
+        throw new TypeError('Network connection lost.');
+      },
+      async () => {
+        tcpCalls += 1;
+        if (tcpCalls === 1) {
+          throw new TcpTimeoutError('TCP 连接超时（>5500ms）');
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    );
+    const response = await client.call(node, 'tok', 'GET', '/state');
+    expect(response.status).toBe(200);
+    expect(response.via).toBe('tcp');
+    expect(tcpCalls).toBe(2);
+  });
+});

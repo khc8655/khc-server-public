@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { deriveHubChannels, shouldRetryControlProbe } from './channels';
+import {
+  controlProbeRetryDelayMs,
+  deriveHubChannels,
+  shouldRetryControlProbe,
+} from './channels';
 
 const liveSnapshot = { ts: 123 };
 
@@ -95,23 +99,32 @@ describe('Hub 单控制面通道状态派生', () => {
   });
 });
 
-describe('控制面补探（D-03）', () => {
-  it('探测失败但快照有新帧时补探，最多 3 次', () => {
-    const base = { controlReachable: false, hasLiveFrame: true, fetching: false };
-    expect(shouldRetryControlProbe({ ...base, attempts: 0 })).toBe(true);
-    expect(shouldRetryControlProbe({ ...base, attempts: 2 })).toBe(true);
-    expect(shouldRetryControlProbe({ ...base, attempts: 3 })).toBe(false);
+describe('控制面补探（D-03 + 弱网自愈）', () => {
+  it('探测失败但快照有新帧时 0ms 立即补探（最多 3 次）', () => {
+    const base = { controlReachable: false, hasLiveFrame: true, fetching: false, lastSeenAt: 1_700_000_000 };
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 0 })).toBe(0);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 2 })).toBe(0);
+    // 第 4 次起不再 0ms 狂刷，改为退避阶梯等待
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 3 })).toBe(60_000);
   });
 
-  it('没有快照、正在请求或控制面已可达时不补探', () => {
-    expect(
-      shouldRetryControlProbe({
-        attempts: 0,
-        controlReachable: false,
-        hasLiveFrame: false,
-        fetching: false,
-      }),
-    ).toBe(false);
+  it('非指标页（无快照 hasLiveFrame=false）离线时也按 5s→15s→30s→60s 自动复核，彻底解除死锁', () => {
+    const base = {
+      controlReachable: false,
+      controlError: 'Hub 不可达',
+      hasLiveFrame: false,
+      fetching: false,
+      lastSeenAt: 1_700_000_000,
+    };
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 0 })).toBe(5_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 1 })).toBe(15_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 2 })).toBe(30_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 3 })).toBe(60_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 19 })).toBe(60_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 20 })).toBeNull();
+  });
+
+  it('正在请求、已可达或鉴权失败时不补探；未上线新节点最多尝试 3 次', () => {
     expect(
       shouldRetryControlProbe({
         attempts: 0,
@@ -128,19 +141,45 @@ describe('控制面补探（D-03）', () => {
         fetching: false,
       }),
     ).toBe(false);
+    expect(
+      shouldRetryControlProbe({
+        attempts: 0,
+        controlReachable: false,
+        controlError: 'Agent 鉴权失败（HTTP 401）',
+        hasLiveFrame: false,
+        fetching: false,
+      }),
+    ).toBe(false);
+    expect(
+      controlProbeRetryDelayMs({
+        attempts: 2,
+        controlReachable: false,
+        hasLiveFrame: false,
+        fetching: false,
+        lastSeenAt: null,
+      }),
+    ).toBe(30_000);
+    expect(
+      controlProbeRetryDelayMs({
+        attempts: 3,
+        controlReachable: false,
+        hasLiveFrame: false,
+        fetching: false,
+        lastSeenAt: null,
+      }),
+    ).toBeNull();
   });
 
-  it('请求本身失败（无 reachable 数据）时也有限补探，不依赖快照帧', () => {
+  it('请求本身失败（无 reachable 数据）时按 1.5s 起步退避补探', () => {
     const base = {
       controlReachable: null,
       hasLiveFrame: false,
       fetching: false,
       failed: true,
     };
-    expect(shouldRetryControlProbe({ ...base, attempts: 0 })).toBe(true);
-    expect(shouldRetryControlProbe({ ...base, attempts: 2 })).toBe(true);
-    expect(shouldRetryControlProbe({ ...base, attempts: 3 })).toBe(false);
-    expect(shouldRetryControlProbe({ ...base, attempts: 0, fetching: true })).toBe(false);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 0 })).toBe(1_500);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 1 })).toBe(15_000);
+    expect(controlProbeRetryDelayMs({ ...base, attempts: 0, fetching: true })).toBeNull();
   });
 
   it('请求失败但有快照帧时同样补探；未失败且无数据时不补探', () => {

@@ -19,11 +19,13 @@ import {
 } from '../../data/sites';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import {
+  forceRefetchHubApps,
   hubAppsQueryOptions,
   hubQueryOptions,
   hubsQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
+  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import {
@@ -393,9 +395,7 @@ export default function WireGuardPage() {
       ? zh.wireguard.offlineWriteReason
       : zh.channels.unknownWriteReason
     : undefined;
-  const adapterMissing = Boolean(
-    appsQuery.data && !appsQuery.data.adapters.some((adapter) => adapter.name === WIREGUARD_APP),
-  );
+  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(appsQuery, WIREGUARD_APP);
   // 能力驱动：仅新 Agent 声明 pkgInstall 时展示「安装 wireguard-tools」。
   const canPkgInstall = Boolean(
     (appsQuery.data?.adapters.find((adapter) => adapter.name === WIREGUARD_APP)?.capabilities as
@@ -1638,17 +1638,25 @@ export default function WireGuardPage() {
         priority: rotation.state === 'cutover' ? 2 : 3,
       });
     }
-    // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」。
-    if (channels.presence === 'managed-online' && (adapterMissing || appsQuery.error)) {
+    // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」；
+    // adaptersError / 请求失败只提示获取失败并提供重试，绝不误报为「未上报 WireGuard 适配器」。
+    if (channels.presence === 'managed-online' && (adapterMissing || adaptersLoadError)) {
       banners.push({
         key: 'adapter',
         tone: 'warn',
-        title: zh.wireguard.adapterMissing,
-        description:
-          appsQuery.error instanceof Error
-            ? appsQuery.error.message
-            : zh.wireguard.adapterMissingDesc,
-        priority: 4,
+        title: adapterMissing ? zh.wireguard.adapterMissing : zh.hub.adaptersError,
+        description: adapterMissing
+          ? zh.wireguard.adapterMissingDesc
+          : (adaptersLoadError ?? undefined),
+        action: adaptersLoadError ? (
+          <Button
+            label={zh.common.retry}
+            size="sm"
+            loading={appsQuery.isFetching}
+            onClick={() => void forceRefetchHubApps(queryClient, hubId).catch(() => undefined)}
+          />
+        ) : undefined,
+        priority: !adapterMissing && adaptersLoadError ? 5 : 4,
       });
     }
     const activeInstallTask = lifecycleTask?.kind === 'install' ? lifecycleTask.response : null;

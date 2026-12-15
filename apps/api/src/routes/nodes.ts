@@ -349,8 +349,6 @@ async function fetchNodeState(
       const agentMessage = (
         response.body as { error?: { message?: string } } | null
       )?.error?.message;
-      const authOrVersionBlocked =
-        response.status === 401 || response.status === 403 || response.status === 426;
       const error =
         response.status === 401 || response.status === 403
           ? `Agent 鉴权失败（HTTP ${response.status}${agentMessage ? `：${agentMessage}` : ''}）——请核对节点 token 与面板记录是否一致，稍后重试`
@@ -358,7 +356,7 @@ async function fetchNodeState(
             ? `Agent 拒绝服务：版本协商失败${agentMessage ? `（${agentMessage}）` : ''}`
             : `Agent /state 返回格式不合法（HTTP ${response.status}）`;
       return {
-        reachable: !authOrVersionBlocked,
+        reachable: false,
         route: response.route,
         via: response.via,
         state: null,
@@ -980,6 +978,32 @@ async function probeSingleNode(
         }),
       };
     }
+    const parsed = agentStateSchema.safeParse(response.body);
+    if (!parsed.success) {
+      const error = `Agent /state 返回格式不合法（HTTP ${response.status}）`;
+      const tls = classifyTlsProbe({
+        endpoint: probeEndpoint,
+        reachable: true,
+        now: probedAt,
+      });
+      const [nodeConfigs, certs] = await resolveProbeReads(configsPromise, certsPromise);
+      return {
+        id: node.id,
+        reachable: false,
+        route: response.route,
+        via: response.via,
+        error,
+        lastSeenAt: node.lastSeenAt,
+        projection: projectNodeProbe({
+          node,
+          configs: nodeConfigs,
+          certs,
+          state: null,
+          tls,
+          now: probedAt,
+        }),
+      };
+    }
     const shouldUpdateSeen =
       node.lastSeenAt === null || probedAt - node.lastSeenAt >= LAST_SEEN_THROTTLE_SEC;
     if (shouldUpdateSeen) {
@@ -987,8 +1011,7 @@ async function probeSingleNode(
       touchNodeLastSeen(deps, node.id, probedAt);
     }
     const effectiveLastSeenAt = shouldUpdateSeen ? probedAt : node.lastSeenAt;
-    const parsed = agentStateSchema.safeParse(response.body);
-    const parsedState = parsed.success ? parsed.data : null;
+    const parsedState = parsed.data;
     const probedIp = deriveNodePublicIp(node, parsedState);
     if (probedIp && (!node.location || !node.provider)) {
       probedPublicIpByNode?.set(node.id, probedIp);

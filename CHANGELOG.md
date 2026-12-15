@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.65.3] - 2026-12-16
+### Fixed
+- 优化跨境弱网连接稳定性：幂等 `GET` 支持瞬态断连/超时单次自动重连与 6s `fetch` 上限，`/apps` 与 `/mode` 放宽至 8s 并穿透冷却，`/state` 与 `/snapshot` 异常体不再伪装在线。
+- 修复面板离线死锁与适配器误报：非指标页离线改按前台 5s→60s 自动复核，首页失败复核提速至 5s 且不锁死 30s 缓存，严格区分 `adaptersError` 与真缺适配器。
+
 ## [0.65.2] - 2026-12-15
 ### Changed
 - 收口 WireGuard 生命周期入口：移除网络页头 `...` 更多操作菜单与页面内「卸载节点 WireGuard」，节点 WireGuard 卸载统一归口至「设置 → 组件」。

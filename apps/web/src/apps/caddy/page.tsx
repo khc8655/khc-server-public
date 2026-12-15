@@ -5,10 +5,12 @@ import type { AppConfig, Certificate, TaskResponse } from '@khc/contracts';
 import { ApiError } from '../../data/client';
 import { fetchTask, friendlyAgentError, pollUntil, runPostApplyRefreshes } from '../../data/apps';
 import {
+  forceRefetchHubApps,
   hubAppsQueryOptions,
   hubQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
+  resolveAdapterPresence,
   writeBackAppConfig,
 } from '../../data/queries';
 import { certificatesQueryOptions, pickPreferredCertId } from '../../data/certs';
@@ -492,9 +494,7 @@ export default function SitesPage() {
       ? zh.sites.offlineWriteReason
       : zh.channels.unknownWriteReason
     : undefined;
-  const adapterMissing = Boolean(
-    appsQuery.data && !appsQuery.data.adapters.some((adapter) => adapter.name === CADDY_SITE_APP),
-  );
+  const { adapterMissing, adaptersLoadError } = resolveAdapterPresence(appsQuery, CADDY_SITE_APP);
   const hasHostOps = Boolean(
     appsQuery.data?.adapters.some((adapter) => adapter.name === HOST_OPS_APP),
   );
@@ -2025,16 +2025,24 @@ export default function SitesPage() {
       priority: 2,
     });
   }
-  // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」。
-  if (channels.presence === 'managed-online' && (adapterMissing || appsQuery.error)) {
+  // 适配器缺失 / 列表不可用只在节点确认在线时判定：离线时 Agent 读不到，不能据此说「未安装」；
+  // adaptersError / 请求失败只提示获取失败并提供重试，绝不误报为「未上报 Caddy 站点适配器」。
+  if (channels.presence === 'managed-online' && (adapterMissing || adaptersLoadError)) {
+    const reason = friendlyAgentError(adaptersLoadError) ?? adaptersLoadError ?? undefined;
     banners.push({
       key: 'adapter',
       tone: 'warn',
-      title: zh.sites.adapterMissing,
-      description:
-        friendlyAgentError(appsQuery.error instanceof Error ? appsQuery.error.message : null) ??
-        zh.sites.adapterMissingDesc,
-      priority: 3,
+      title: adapterMissing ? zh.sites.adapterMissing : zh.hub.adaptersError,
+      description: adapterMissing ? zh.sites.adapterMissingDesc : reason,
+      action: adaptersLoadError ? (
+        <Button
+          label={zh.common.retry}
+          size="sm"
+          loading={appsQuery.isFetching}
+          onClick={() => void forceRefetchHubApps(queryClient, hubId).catch(() => undefined)}
+        />
+      ) : undefined,
+      priority: !adapterMissing && adaptersLoadError ? 4 : 3,
     });
   }
   if (orphanPeerSites.length > 0) {

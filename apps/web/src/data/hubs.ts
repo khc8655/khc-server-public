@@ -96,8 +96,12 @@ export async function probeHub(hubId: string): Promise<SingleNodeProbeResponse> 
   return singleNodeProbeResponseSchema.parse(body);
 }
 
-export async function fetchHubApps(hubId: string): Promise<AppConfigListResponse> {
-  const body = await apiRequest(`/api/v1/nodes/${encodeURIComponent(hubId)}/apps`);
+export async function fetchHubApps(
+  hubId: string,
+  options: { force?: boolean } = {},
+): Promise<AppConfigListResponse> {
+  const query = options.force ? '?force=1' : '';
+  const body = await apiRequest(`/api/v1/nodes/${encodeURIComponent(hubId)}/apps${query}`);
   return appConfigListResponseSchema.parse(body);
 }
 

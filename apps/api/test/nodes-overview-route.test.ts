@@ -262,7 +262,7 @@ describe('GET /api/v1/nodes/:id/overview', () => {
       state: unknown;
       overview: { forwards: { total: number } };
     };
-    expect(bInvalid.reachable).toBe(true);
+    expect(bInvalid.reachable).toBe(false);
     expect(bInvalid.error).toContain('返回格式不合法');
     expect(bInvalid.state).toBeNull();
     expect(bInvalid.overview.forwards.total).toBe(1);
