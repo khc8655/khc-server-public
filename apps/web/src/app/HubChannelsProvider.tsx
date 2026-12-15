@@ -14,7 +14,12 @@ import {
 } from '@tanstack/react-query';
 import type { Node, NodeOverviewResponse, NodeStateResponse } from '@khc/contracts';
 import { useHubSnapshot, type SnapshotObservation } from '../data/snapshot';
-import { deriveHubChannels, shouldRetryControlProbe, type HubChannels } from '../data/channels';
+import {
+  controlProbeRetryDelayMs,
+  deriveHubChannels,
+  isAuthErrorText,
+  type HubChannels,
+} from '../data/channels';
 import { fetchHubOverview } from '../data/hubs';
 import {
   fillHubOverviewCaches,
@@ -152,53 +157,97 @@ export function HubChannelsProvider({
     lastSeenAt: overviewQuery.data?.node ? overviewQuery.data.node.lastSeenAt : undefined,
   });
 
-  // D-03：控制面探测失败后，如果快照出现了新帧或请求异常恢复，有限自动补探 /overview（最多 3 次）。
+  // 控制面探测失败后，按退避阶梯自动补探 /overview（仅前台可见时运行；切回前台时重置再探），
+  // 同时兼顾有/无 /snapshot 的页面，避免非指标页一抖就死锁离线。
   const attempts = useRef(0);
+  const [tabHidden, setTabHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
   useEffect(() => {
     attempts.current = 0;
   }, [hubId]);
 
   const controlReachable = overviewQuery.data?.reachable;
+  const controlError = overviewQuery.data?.error ?? null;
+  const lastSeenAt = overviewQuery.data?.node?.lastSeenAt;
   const failed = overviewQuery.isError;
   const hasLiveFrame =
     (live.status === 'live' || live.status === 'stopped' || live.status === 'fallback') &&
     live.snapshot !== null;
   const lastFrameTs = live.snapshot?.ts ?? null;
 
+  // 若控制面从不可达恢复为可达，且当前应用的 /apps 缓存带着 adaptersError 或错误态，顺便自动重拉一次
+  const prevReachableRef = useRef<boolean | null | undefined>(undefined);
   useEffect(() => {
-    if (!hubId) return;
+    const prev = prevReachableRef.current;
+    prevReachableRef.current = controlReachable;
+    if (!hubId || controlReachable !== true || prev === true) return;
+    const appsState = queryClient.getQueryState<{ adaptersError?: string | null }>([
+      'hubs',
+      hubId,
+      'apps',
+    ]);
+    if (appsState?.status === 'error' || appsState?.data?.adaptersError) {
+      void queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'], exact: true });
+    }
+  }, [controlReachable, hubId, queryClient]);
+
+  useEffect(() => {
+    if (!hubId || typeof document === 'undefined') return;
+    const onVisibility = () => {
+      const hiddenNow = document.hidden;
+      setTabHidden(hiddenNow);
+      if (
+        !hiddenNow &&
+        (controlReachable === false || failed) &&
+        !isAuthErrorText(controlError) &&
+        !overviewQuery.isFetching
+      ) {
+        attempts.current = 0;
+        void overviewQuery.refetch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [controlError, controlReachable, failed, hubId, overviewQuery.isFetching, overviewQuery.refetch]);
+
+  useEffect(() => {
+    if (!hubId || tabHidden) return;
     if (controlReachable === true || (!failed && controlReachable == null)) {
       attempts.current = 0;
       return;
     }
-    if (
-      !shouldRetryControlProbe({
-        attempts: attempts.current,
-        controlReachable,
-        hasLiveFrame,
-        fetching: overviewQuery.isFetching,
-        failed,
-      })
-    ) {
-      return;
-    }
+    const delay = controlProbeRetryDelayMs({
+      attempts: attempts.current,
+      controlReachable,
+      controlError,
+      hasLiveFrame,
+      fetching: overviewQuery.isFetching,
+      failed,
+      lastSeenAt,
+    });
+    if (delay === null) return;
     const retry = () => {
       attempts.current += 1;
       void overviewQuery.refetch();
     };
-    if (failed && controlReachable !== false) {
-      const timer = setTimeout(retry, 1_500);
-      return () => clearTimeout(timer);
+    if (delay === 0) {
+      retry();
+      return;
     }
-    retry();
+    const timer = setTimeout(retry, delay);
+    return () => clearTimeout(timer);
   }, [
+    controlError,
     controlReachable,
     failed,
     hasLiveFrame,
     hubId,
     lastFrameTs,
+    lastSeenAt,
     overviewQuery.isFetching,
     overviewQuery.refetch,
+    tabHidden,
   ]);
 
   const { canApply, control, presence } = channels;

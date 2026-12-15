@@ -69,6 +69,20 @@ export function getCachedAdapters(deps: AppDeps, nodeId: string): unknown[] | nu
   return entry.adapters;
 }
 
+/**
+ * 读取同 Agent 版本下最近一次成功的 /adapters 缓存（即使已过 TTL）。
+ * 仅在本次回源失败/超时时作为只读兜底，避免短时抖动把原本已知的适配器清空成「未安装」。
+ */
+export function getStaleAdapters(deps: AppDeps, nodeId: string): unknown[] | null {
+  const entry = adaptersReadCache.get(deps.nodes)?.get(nodeId);
+  if (!entry) return null;
+  const latestVersion = observedAgentVersion.get(deps.nodes)?.get(nodeId) ?? null;
+  if (latestVersion !== null && entry.agentVersion !== latestVersion) {
+    return null;
+  }
+  return entry.adapters;
+}
+
 export function setCachedAdapters(
   deps: AppDeps,
   nodeId: string,

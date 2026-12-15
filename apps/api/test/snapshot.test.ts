@@ -191,4 +191,22 @@ describe('快照转发（无域名节点）', () => {
       nowSpy.mockRestore();
     }
   });
+
+  it('Agent /snapshot 返回格式不合法时返回 reachable=false，绝不伪造在线', async () => {
+    const ctx = makeTestContext();
+    const cookie = await loginAsAdmin(ctx);
+    const { id } = await createNode(ctx, cookie);
+    ctx.agent.handler = async () => ({ status: 200, body: { ok: true } });
+
+    const res = await ctx.app.request(
+      `/api/v1/nodes/${id}/snapshot`,
+      { headers: authHeaders(cookie) },
+      ctx.env,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { reachable: boolean; snapshot: unknown; error: string | null };
+    expect(body.reachable).toBe(false);
+    expect(body.snapshot).toBeNull();
+    expect(body.error).toContain('返回格式不合法');
+  });
 });

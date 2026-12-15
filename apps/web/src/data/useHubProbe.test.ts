@@ -82,16 +82,18 @@ describe('离线节点失联口径', () => {
 });
 
 describe('离线自动复核节奏', () => {
-  it('60s → 120s → 240s，最多 3 次后停手', () => {
-    expect(nextProbeRetryDelay(0)).toBe(60_000);
-    expect(nextProbeRetryDelay(1)).toBe(120_000);
-    expect(nextProbeRetryDelay(2)).toBe(240_000);
-    expect(nextProbeRetryDelay(3)).toBeNull();
+  it('5s → 15s → 30s → 60s → 60s，最多 5 次后停手', () => {
+    expect(nextProbeRetryDelay(0)).toBe(5_000);
+    expect(nextProbeRetryDelay(1)).toBe(15_000);
+    expect(nextProbeRetryDelay(2)).toBe(30_000);
+    expect(nextProbeRetryDelay(3)).toBe(60_000);
+    expect(nextProbeRetryDelay(4)).toBe(60_000);
+    expect(nextProbeRetryDelay(5)).toBeNull();
   });
 });
 
 describe('S-03 待接入判定', () => {
-  it('hubNotInstalled 只认本次探测不可达、从未上线、非鉴权错误', () => {
+  it('hubNotInstalled 只认本次探测不可达、从未上线、非鉴权/协议错误', () => {
     expect(hubNotInstalled(hub({ lastSeenAt: null }))).toBe(true);
     expect(hubConfirmedOffline(hub({ lastSeenAt: null }))).toBe(false);
     expect(hubNotInstalled(hub({ lastSeenAt: null, probed: false }))).toBe(false);
@@ -99,5 +101,6 @@ describe('S-03 待接入判定', () => {
     expect(hubNotInstalled(hub({ lastSeenAt: 1 }))).toBe(false);
     expect(hubConfirmedOffline(hub({ lastSeenAt: 1 }))).toBe(true);
     expect(hubNotInstalled(hub({ lastSeenAt: null, probeError: '鉴权失败' }))).toBe(false);
+    expect(hubNotInstalled(hub({ lastSeenAt: null, probeError: 'Agent /state 返回格式不合法（HTTP 200）' }))).toBe(false);
   });
 });

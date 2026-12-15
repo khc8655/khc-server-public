@@ -17,10 +17,12 @@ vi.mock('./hubs', async (importOriginal) => {
 
 import {
   HUB_PROBE_CACHE_KEY,
+  forceRefetchHubApps,
   hubAppsQueryOptions,
   markAppConfigApplied,
   refreshHubRuntime,
   removeHubFromCache,
+  resolveAdapterPresence,
   writeBackAppConfig,
   writeBackHub,
 } from './queries';
@@ -260,5 +262,50 @@ describe('refreshHubRuntime（ui-audit A-01）', () => {
       'aws-10',
       'z-node',
     ]);
+  });
+
+  it('resolveAdapterPresence 区分真缺失与 adaptersError；forceRefetchHubApps 透传 force 并更新缓存', async () => {
+    expect(
+      resolveAdapterPresence(
+        {
+          data: { apps: [], adapters: [], adaptersError: 'Hub 不可达（冷却）' },
+          error: null,
+        },
+        'wireguard',
+      ),
+    ).toEqual({
+      adapterMissing: false,
+      adaptersLoadError: 'Hub 不可达（冷却）',
+    });
+
+    expect(
+      resolveAdapterPresence(
+        {
+          data: { apps: [], adapters: [], adaptersError: null },
+          error: null,
+        },
+        'wireguard',
+      ),
+    ).toEqual({
+      adapterMissing: true,
+      adaptersLoadError: null,
+    });
+
+    const client = new QueryClient();
+    fetchHubApps.mockResolvedValue({
+      apps: [],
+      adapters: [{ name: 'wireguard', version: '1.2.0', api: 1 }],
+      adaptersError: null,
+    });
+    await forceRefetchHubApps(client, 'h1');
+    expect(fetchHubApps).toHaveBeenCalledWith('h1', { force: true });
+    expect(
+      client.getQueryData<{ adapters: Array<{ name: string }> }>(['hubs', 'h1', 'apps'])?.adapters[0]?.name,
+    ).toBe('wireguard');
+
+    const opts = hubAppsQueryOptions('h1');
+    const staleFn = opts.staleTime as (query: { state: { data?: { adaptersError?: string | null } } }) => number;
+    expect(staleFn({ state: { data: { adaptersError: 'timeout' } } })).toBe(0);
+    expect(staleFn({ state: { data: { adaptersError: null } } })).toBe(30_000);
   });
 });

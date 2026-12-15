@@ -85,7 +85,14 @@ async function callSnapshot(
       ...(force ? { bypassCooldown: true } : {}),
     });
     const parsed = agentSnapshotSchema.safeParse(response.body);
-    if (!parsed.success) {
+    if (
+      !parsed.success ||
+      response.status < 200 ||
+      response.status >= 300 ||
+      (parsed.data.ts === undefined &&
+        parsed.data.host === undefined &&
+        parsed.data.ops === undefined)
+    ) {
       const agentMessage = (
         response.body as { error?: { message?: string } } | null
       )?.error?.message;
@@ -96,8 +103,7 @@ async function callSnapshot(
             ? `Agent 拒绝服务：版本协商失败${agentMessage ? `（${agentMessage}）` : ''}`
             : `Agent /snapshot 返回格式不合法（HTTP ${response.status}）`;
       return {
-        reachable:
-          response.status !== 401 && response.status !== 403 && response.status !== 426,
+        reachable: false,
         route: response.route,
         via: response.via,
         snapshot: null,

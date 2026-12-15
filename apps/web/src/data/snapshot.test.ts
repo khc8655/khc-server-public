@@ -203,4 +203,38 @@ describe('useHubSnapshot：React Query 10s 轮询 / 可见性 / 上限 / 环形�
     expect(result.current.error).toBeNull();
     expect(result.current.snapshot).toEqual(SNAP);
   });
+
+  it('已有实时帧时单次自动轮询抖动保持 live 不闪黄，连续 2 次失败才切 fallback', async () => {
+    let mode: 'ok' | 'fail' = 'ok';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (mode === 'fail') throw new Error('jitter');
+        return new Response(JSON.stringify({ reachable: true, snapshot: SNAP }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const { result } = renderHook(() => useHubSnapshot('hub-1'), { wrapper: makeWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.status).toBe('live');
+
+    // 第 1 次失败：抗抖动保留 live 状态
+    mode = 'fail';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(result.current.status).toBe('live');
+
+    // 第 2 次连续失败：进入 fallback 并记录错误
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(result.current.status).toBe('fallback');
+    expect(result.current.error).toContain('jitter');
+  });
 });

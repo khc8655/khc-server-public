@@ -231,10 +231,15 @@ export async function signAgentRequest(
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-/** 单条路由内 fetch 阶段的超时上限：失败后要给 TCP 回退留出剩余预算 */
-const FETCH_TIMEOUT_CAP_MS = 4_500;
+/** 单条路由内 fetch 阶段的超时上限：兼顾跨境慢响应，失败后仍给 TCP 回退留出 >=4s 预算 */
+const FETCH_TIMEOUT_CAP_MS = 6_000;
+/** GET 走纯 TCP 通道时单次尝试上限（预算充裕时拆成两跳以吸收单包丢包） */
+const TCP_GET_FIRST_ATTEMPT_CAP_MS = 5_500;
 /** TCP 回退阶段的超时下限：预算耗尽时也保底给一次短探测 */
 const TCP_TIMEOUT_FLOOR_MS = 1_000;
+/** 触发幂等 GET 瞬态二次重连所需的最低剩余预算 */
+const TCP_GET_RETRY_MIN_REMAINING_MS = 1_500;
+const TCP_FALLBACK_RETRY_MIN_REMAINING_MS = 2_500;
 
 /**
  * 通道/网络错误的人话描述：自签/无效证书与普通网络不可达区分开，
@@ -409,10 +414,32 @@ export class HttpAgentClient implements AgentClient {
     let response: Response | null = null;
     let usedVia: 'fetch' | 'tcp' = via;
 
-    // 超时预算：单条路由总预算 = timeoutMs（默认 10s），fetch 上限 4.5s，
-    // TCP 回退只拿剩余预算（下限 1s）——预算不叠加，整路由耗时可控。
+    // 超时预算：单条路由总预算 = timeoutMs（默认 10s），fetch 上限 6s，
+    // TCP 回退拿剩余预算（下限 1s）；幂等 GET 在剩余预算充裕时对瞬态错多补 1 次重连。
     const budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const startedAt = Date.now();
+    const tryTcpOnce = async (timeoutMs: number): Promise<boolean> => {
+      try {
+        response = await this.tcpFetchImpl(url, {
+          method,
+          // F-M1：重新生成 nonce/ts 并重签，不复用前一次尝试已发出的签名材料
+          headers: await signFresh(),
+          body: body === undefined ? undefined : bodyText,
+          timeoutMs,
+        });
+        usedVia = 'tcp';
+        return true;
+      } catch (error) {
+        routeTimedOut ||= isTimeoutError(error);
+        if (isTransientChannelError(error)) {
+          hasTransientFailure = true;
+        } else {
+          hasHardFailure = true;
+        }
+        routeErrors.push(`tcp: ${describeChannelError(error)}`);
+        return false;
+      }
+    };
 
     if (via === 'fetch') {
       try {
@@ -454,41 +481,25 @@ export class HttpAgentClient implements AgentClient {
       }
       if (response === null) {
         const remaining = Math.max(TCP_TIMEOUT_FLOOR_MS, budget - (Date.now() - startedAt));
-        try {
-          response = await this.tcpFetchImpl(url, {
-            method,
-            // F-M1：重新生成 nonce/ts 并重签，不复用 fetch 已发出的签名材料
-            headers: await signFresh(),
-            body: body === undefined ? undefined : bodyText,
-            timeoutMs: remaining,
-          });
-          usedVia = 'tcp';
-        } catch (error) {
-          routeTimedOut ||= isTimeoutError(error);
-          if (isTransientChannelError(error)) {
-            hasTransientFailure = true;
-          } else {
-            hasHardFailure = true;
+        const ok = await tryTcpOnce(remaining);
+        if (!ok && method === 'GET' && !hasHardFailure) {
+          const retryRemaining = budget - (Date.now() - startedAt);
+          if (retryRemaining >= TCP_FALLBACK_RETRY_MIN_REMAINING_MS) {
+            await tryTcpOnce(retryRemaining);
           }
-          routeErrors.push(`tcp: ${describeChannelError(error)}`);
         }
       }
     } else {
-      try {
-        response = await this.tcpFetchImpl(url, {
-          method,
-          headers: await signFresh(),
-          body: body === undefined ? undefined : bodyText,
-          timeoutMs: budget,
-        });
-      } catch (error) {
-        routeTimedOut ||= isTimeoutError(error);
-        if (isTransientChannelError(error)) {
-          hasTransientFailure = true;
-        } else {
-          hasHardFailure = true;
+      const firstBudget =
+        method === 'GET' && budget >= 8_000
+          ? Math.min(budget, TCP_GET_FIRST_ATTEMPT_CAP_MS)
+          : budget;
+      const ok = await tryTcpOnce(firstBudget);
+      if (!ok && method === 'GET' && !hasHardFailure) {
+        const retryRemaining = budget - (Date.now() - startedAt);
+        if (retryRemaining >= TCP_GET_RETRY_MIN_REMAINING_MS) {
+          await tryTcpOnce(retryRemaining);
         }
-        routeErrors.push(`tcp: ${describeChannelError(error)}`);
       }
     }
     if (response === null) {

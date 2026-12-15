@@ -39,6 +39,7 @@ import {
   forgetNode,
   getCachedAdapters,
   getNodeCached,
+  getStaleAdapters,
   nodeToken,
   requireNode,
   setCachedAdapters,
@@ -165,7 +166,8 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
           try {
             const token = await nodeToken(c.env, node);
             const response = await deps.agent.call(node, token, 'GET', '/adapters', undefined, {
-              timeoutMs: 3_000,
+              timeoutMs: 8_000,
+              bypassCooldown: true,
             });
             const body = response.body as { adapters?: unknown[] } | null;
             if (Array.isArray(body?.adapters)) {
@@ -174,9 +176,11 @@ export function appRoutes(deps: AppDeps): Hono<AppBindings> {
                 setCachedAdapters(deps, node.id, adapters);
               }
             } else {
+              adapters = getStaleAdapters(deps, node.id) ?? [];
               adaptersError = 'Agent /adapters 返回格式不合法';
             }
           } catch (error) {
+            adapters = getStaleAdapters(deps, node.id) ?? [];
             adaptersError = unreachableMessage(error);
           }
         })();
