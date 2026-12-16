@@ -127,9 +127,20 @@ export function uniqueSiteName(
 
 export function splitUpstream(value: string): { host: string; port: number | null } {
   const item = parseList(value)[0] ?? '';
+  if (item.startsWith(':')) {
+    const port = Number(item.slice(1));
+    return {
+      host: '',
+      port: Number.isInteger(port) && port > 0 && port < 65536 ? port : null,
+    };
+  }
   const index = item.lastIndexOf(':');
   if (index <= 0) return { host: item, port: null };
-  const port = Number(item.slice(index + 1));
+  if (item.includes(']') && index < item.lastIndexOf(']')) {
+    return { host: item, port: null };
+  }
+  const suffix = item.slice(index + 1);
+  const port = suffix ? Number(suffix) : NaN;
   return {
     host: item.slice(0, index),
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : null,
@@ -137,7 +148,8 @@ export function splitUpstream(value: string): { host: string; port: number | nul
 }
 
 export function joinUpstream(host: string, port: number | null): string {
-  return `${host}:${port ?? 80}`;
+  if (!host && port === null) return '';
+  return `${host}:${port ?? ''}`;
 }
 
 export type SiteField =
@@ -275,7 +287,7 @@ export function createForm(): SiteFormState {
     domains: '',
     listenPort: DEFAULT_TLS_PORT,
     enabled: true,
-    upstreams: '',
+    upstreams: '127.0.0.1:',
     lbPolicy: 'round_robin',
     healthUri: '',
     pathRoutes: [],
@@ -467,8 +479,12 @@ export function validateSite(form: SiteFormState, ctx: SiteValidationContext): S
     });
 
   if (form.kind === 'proxy') {
+    const emptyPortOnly = upstreams.length === 1 && upstreams[0]!.endsWith(':') && !UPSTREAM_RE.test(upstreams[0]!);
     if (upstreams.length === 0 || upstreams.some((item) => !UPSTREAM_RE.test(item))) {
-      next.upstreams = upstreams.length === 0 ? zh.sites.upstreamRequired : zh.sites.invalidUpstreams;
+      next.upstreams =
+        upstreams.length === 0 || emptyPortOnly
+          ? zh.sites.upstreamRequired
+          : zh.sites.invalidUpstreams;
     }
     if (pathErrors) next.pathRoutes = zh.sites.invalidPath;
   } else if (form.kind === 'static') {

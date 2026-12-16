@@ -2493,6 +2493,47 @@ class AdapterKeyAndProbeTests(AdapterTestBase):
             self.assertFalse(result["ok"], params)
             self.assertIn(result["error"]["code"], ("E_BAD_REQUEST", "E_NOT_ONBOARDED"), params)
 
+    def test_probe_verify_succeeds_and_prefers_ed25519(self) -> None:
+        self.adapter._ensure_keypair(self.ctx, "hub1")
+        rsa_key = "ssh-rsa " + base64.b64encode(b"rsa-host-key-dummy").decode("ascii")
+        self.runner.scan_stdout = f"10.8.0.12 {rsa_key}\n10.8.0.12 {PUB_B}\n"
+        self.runner.peer_result = {"ok": True, "v": HOST_SCRIPT.SCRIPT_VERSION, "data": {"v": HOST_SCRIPT.SCRIPT_VERSION}}
+        result = self.adapter.action_probe(
+            self.ctx,
+            {"config": {}, "params": {"host": "10.8.0.12", "port": 22, "verify": True, "user": "khcops"}},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["verified"], result)
+        self.assertIsNone(result["verifyError"])
+        self.assertEqual(result["scriptVersion"], HOST_SCRIPT.SCRIPT_VERSION)
+        self.assertEqual(result["algorithm"], "ssh-ed25519")
+        ssh_cmds = self.runner.commands("ssh")
+        self.assertEqual(len(ssh_cmds), 1)
+        self.assertEqual(ssh_cmds[0][-2:], ["khcops@10.8.0.12", "version"])
+        self.assertFalse(os.path.exists(self.adapter.known_hosts_path(self.ctx)))
+
+    def test_probe_verify_reports_ssh_or_script_failure_without_failing_probe(self) -> None:
+        self.adapter._ensure_keypair(self.ctx, "hub1")
+        self.runner.scan_stdout = f"10.8.0.12 {PUB_A}\n"
+        self.runner.fail(lambda cmd: cmd[0] == "ssh", rc=255, stderr="Permission denied (publickey).")
+        result = self.adapter.action_probe(
+            self.ctx,
+            {"config": {}, "params": {"host": "10.8.0.12", "verify": True}},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["verifyError"]["code"], "E_SSH_DENIED")
+
+    def test_probe_verify_requires_hub_keypair(self) -> None:
+        self.runner.scan_stdout = f"10.8.0.12 {PUB_A}\n"
+        result = self.adapter.action_probe(
+            self.ctx,
+            {"config": {}, "params": {"host": "10.8.0.12", "verify": True}},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["verifyError"]["code"], "E_SSH_DENIED")
+
 
 # ===========================================================================
 # 适配器：onboard

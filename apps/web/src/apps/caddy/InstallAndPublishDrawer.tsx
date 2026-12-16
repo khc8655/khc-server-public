@@ -32,10 +32,11 @@ import {
   validateManifestValues,
   type AppView,
 } from '../../data/manifestApps';
+import { listOpenPortOptions } from '../../data/openPorts';
 import { refreshHubRuntime } from '../../data/queries';
 import { publishProxySite, type CaddySite } from '../../data/sites';
 import { paths } from '../../registry/routes';
-import { AdvancedSection, OpenPortPicker } from '../../patterns';
+import { AdvancedSection } from '../../patterns';
 import { formatExpiry } from '../../i18n/format';
 import { fmt, zh } from '../../i18n/zh';
 import {
@@ -44,13 +45,16 @@ import {
   Button,
   Card,
   Checkbox,
+  ComboInput,
   Drawer,
   EmptyState,
   Field,
+  HostPortRow,
   InlineError,
   Link,
   LogViewer,
   NumberInput,
+  PortComboInput,
   Row,
   Select,
   Skeleton,
@@ -860,9 +864,31 @@ export function InstallAndPublishDrawer({
                 : 'tcp';
               const val =
                 typeof values[param.key] === 'number' ? (values[param.key] as number) : null;
+              const paramPortOptions = isPortParam
+                ? listOpenPortOptions({
+                    openPorts: node?.openPorts,
+                    proto: portProto,
+                    usedPorts: portProto === 'udp' ? usedUdpPorts : usedTcpPorts,
+                    minPort: param.min ?? 1,
+                    maxPort: param.max ?? 65535,
+                  })
+                : [];
               return (
-                <Stack key={param.key} gap={2}>
-                  <Field id={id} label={label} error={fieldError}>
+                <Field key={param.key} id={id} label={label} error={fieldError}>
+                  {isPortParam ? (
+                    <PortComboInput
+                      id={id}
+                      value={val}
+                      options={paramPortOptions}
+                      min={param.min ?? 1}
+                      max={param.max ?? 65535}
+                      toggleAriaLabel={`选择${label}`}
+                      invalid={Boolean(fieldError)}
+                      onChange={(value) =>
+                        setValues((prev) => ({ ...prev, [param.key]: value }))
+                      }
+                    />
+                  ) : (
                     <NumberInput
                       id={id}
                       value={val}
@@ -873,22 +899,8 @@ export function InstallAndPublishDrawer({
                         setValues((prev) => ({ ...prev, [param.key]: value }))
                       }
                     />
-                  </Field>
-                  {isPortParam && node?.openPorts && node.openPorts.length > 0 ? (
-                    <OpenPortPicker
-                      hubId={hubId}
-                      openPorts={node.openPorts}
-                      proto={portProto}
-                      usedPorts={portProto === 'udp' ? usedUdpPorts : usedTcpPorts}
-                      currentPort={val}
-                      minPort={param.min ?? 1}
-                      maxPort={param.max ?? 65535}
-                      onSelect={(port) =>
-                        setValues((prev) => ({ ...prev, [param.key]: port }))
-                      }
-                    />
-                  ) : null}
-                </Stack>
+                  )}
+                </Field>
               );
             }
             if (param.type === 'enum' && param.options) {
@@ -1102,44 +1114,70 @@ export function InstallAndPublishDrawer({
                                 />
                               ) : null}
                               {checked ? (
-                                <Stack gap={2}>
-                                  <Field
-                                    id={`wizard-listen-port-${ep.id}`}
-                                    label={
-                                      caddyEndpoints.length > 1
-                                        ? `${zh.hosted.wizardPortLabel}（${ep.label}）`
-                                        : zh.hosted.wizardPortLabel
-                                    }
-                                    help={zh.hosted.wizardPortHelp}
-                                    error={epState?.listenError}
-                                    required
-                                  >
-                                    <NumberInput
+                                (() => {
+                                  const portOptions = listOpenPortOptions({
+                                    openPorts: node?.openPorts,
+                                    proto: 'tcp',
+                                    usedPorts: usedTcpPorts.filter(
+                                      (p) => p !== (caddyPorts[ep.id] ?? null),
+                                    ),
+                                  });
+                                  const portField = (
+                                    <Field
                                       id={`wizard-listen-port-${ep.id}`}
-                                      value={caddyPorts[ep.id] ?? null}
-                                      min={1}
-                                      max={65535}
-                                      invalid={Boolean(epState?.listenError)}
-                                      onChange={(val) =>
-                                        setCaddyPorts((prev) => ({ ...prev, [ep.id]: val }))
+                                      label={
+                                        caddyEndpoints.length > 1
+                                          ? `${zh.hosted.wizardPortLabel}（${ep.label}）`
+                                          : zh.hosted.wizardPortLabel
                                       }
-                                    />
-                                  </Field>
-                                  {node?.openPorts && node.openPorts.length > 0 ? (
-                                    <OpenPortPicker
-                                      hubId={hubId}
-                                      openPorts={node.openPorts}
-                                      proto="tcp"
-                                      usedPorts={usedTcpPorts.filter(
-                                        (p) => p !== (caddyPorts[ep.id] ?? null),
-                                      )}
-                                      currentPort={caddyPorts[ep.id] ?? null}
-                                      onSelect={(port) =>
-                                        setCaddyPorts((prev) => ({ ...prev, [ep.id]: port }))
-                                      }
-                                    />
-                                  ) : null}
-                                </Stack>
+                                      help={zh.hosted.wizardPortHelp}
+                                      error={epState?.listenError}
+                                      required
+                                    >
+                                      <PortComboInput
+                                        id={`wizard-listen-port-${ep.id}`}
+                                        value={caddyPorts[ep.id] ?? null}
+                                        options={portOptions}
+                                        toggleAriaLabel="选择对外端口"
+                                        invalid={Boolean(epState?.listenError)}
+                                        onChange={(val) =>
+                                          setCaddyPorts((prev) => ({ ...prev, [ep.id]: val }))
+                                        }
+                                      />
+                                    </Field>
+                                  );
+                                  if (caddyEndpoints.length === 1) {
+                                    return (
+                                      <HostPortRow
+                                        host={
+                                          <Field
+                                            id="wizard-domain"
+                                            label={zh.hosted.wizardDomainLabel}
+                                            help={zh.hosted.wizardDomainHelp}
+                                            error={domain ? domainError : undefined}
+                                            required
+                                          >
+                                            <ComboInput
+                                              id="wizard-domain"
+                                              value={domain}
+                                              options={domainOptions.map((item) => ({
+                                                value: item,
+                                                label: item,
+                                              }))}
+                                              mono
+                                              placeholder="app.example.com"
+                                              toggleAriaLabel="选择发布域名"
+                                              invalid={Boolean(domain && domainError)}
+                                              onChange={setDomain}
+                                            />
+                                          </Field>
+                                        }
+                                        port={portField}
+                                      />
+                                    );
+                                  }
+                                  return portField;
+                                })()
                               ) : null}
                             </>
                           ) : isDirect ? (
@@ -1185,29 +1223,29 @@ export function InstallAndPublishDrawer({
 
                   {hasCaddyPublish ? (
                     <>
-                      <Field
-                        id="wizard-domain"
-                        label={zh.hosted.wizardDomainLabel}
-                        help={zh.hosted.wizardDomainHelp}
-                        error={domain ? domainError : undefined}
-                        required
-                      >
-                        <TextInput
+                      {caddyEndpoints.length > 1 ? (
+                        <Field
                           id="wizard-domain"
-                          value={domain}
-                          mono
-                          list={domainOptions.length > 0 ? 'wizard-domain-options' : undefined}
-                          placeholder="app.example.com"
-                          onChange={setDomain}
-                        />
-                        {domainOptions.length > 0 ? (
-                          <datalist id="wizard-domain-options">
-                            {domainOptions.map((item) => (
-                              <option key={item} value={item} />
-                            ))}
-                          </datalist>
-                        ) : null}
-                      </Field>
+                          label={zh.hosted.wizardDomainLabel}
+                          help={zh.hosted.wizardDomainHelp}
+                          error={domain ? domainError : undefined}
+                          required
+                        >
+                          <ComboInput
+                            id="wizard-domain"
+                            value={domain}
+                            options={domainOptions.map((item) => ({
+                              value: item,
+                              label: item,
+                            }))}
+                            mono
+                            placeholder="app.example.com"
+                            toggleAriaLabel="选择发布域名"
+                            invalid={Boolean(domain && domainError)}
+                            onChange={setDomain}
+                          />
+                        </Field>
+                      ) : null}
 
                       <HostFirewallPortAlert
                         hubId={hubId}

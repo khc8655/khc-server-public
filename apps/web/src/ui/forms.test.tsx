@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
-import { installNumberWheelGuard, NumberInput, PortInput, TextInput } from './forms';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  ComboInput,
+  HostPortRow,
+  installNumberWheelGuard,
+  NumberInput,
+  PortComboInput,
+  PortInput,
+  TextInput,
+} from './forms';
 
 afterEach(() => {
   cleanup();
@@ -62,5 +70,51 @@ describe('forms numeric wheel protection', () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe('ComboInput / PortComboInput / HostPortRow', () => {
+  it('存在默认值时点开下拉仍展示全部候选项，并支持直接输入与选择回填', () => {
+    const onHostChange = vi.fn();
+    const onPortChange = vi.fn();
+    render(
+      <HostPortRow
+        host={
+          <ComboInput
+            id="host-input"
+            value="0.0.0.0"
+            options={[
+              { value: '0.0.0.0', label: '0.0.0.0', description: '全部地址' },
+              { value: '127.0.0.1', label: '127.0.0.1', description: '仅本机' },
+              { value: '10.99.0.2', label: 'peer-1 · 10.99.0.2' },
+            ]}
+            onChange={onHostChange}
+          />
+        }
+        port={
+          <PortComboInput
+            id="port-input"
+            value={8440}
+            options={[
+              { value: '8440', label: '8440', description: 'TCP 空闲' },
+              { value: '9008', label: '9008', description: 'TCP 空闲' },
+            ]}
+            onChange={onPortChange}
+          />
+        }
+      />,
+    );
+
+    const hostInput = document.querySelector('#host-input') as HTMLInputElement;
+    fireEvent.click(hostInput);
+    expect(screen.getByRole('option', { name: /127\.0\.0\.1/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /peer-1 · 10\.99\.0\.2/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('option', { name: /127\.0\.0\.1/ }));
+    expect(onHostChange).toHaveBeenCalledWith('127.0.0.1');
+
+    const portInput = document.querySelector('#port-input') as HTMLInputElement;
+    fireEvent.change(portInput, { target: { value: '9120' } });
+    expect(onPortChange).toHaveBeenCalledWith(9120);
   });
 });

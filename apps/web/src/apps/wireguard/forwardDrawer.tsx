@@ -1,7 +1,6 @@
 /**
  * 端口转发抽屉（B4 抽取）：内网穿透页与「对外服务」页共用同一表单与状态口径。
  */
-import { useState } from 'react';
 import type { NodeOpenPortItem } from '@khc/contracts';
 import {
   DEFAULT_LISTEN_HOST,
@@ -14,20 +13,25 @@ import {
   type ForwardStatus,
   type ForwardStatusRule,
 } from '../../data/forwards';
-import { OpenPortPicker } from '../../patterns';
+import { listOpenPortOptions, normalizeListeningProto } from '../../data/openPorts';
+import { paths } from '../../registry/routes';
 import {
   Button,
   CodeBlock,
+  ComboInput,
   Drawer,
   Field,
+  HostPortRow,
   InlineError,
-  NumberInput,
+  Link,
+  PortComboInput,
   Row,
   Select,
   Stack,
   TextInput,
   Textarea,
   Toggle,
+  type ComboOption,
   type Tone,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
@@ -67,14 +71,14 @@ export function forwardSignature(form: ForwardFormState): string {
   ]);
 }
 
-export function createForwardForm(): ForwardFormState {
+export function createForwardForm(defaultListenPort: number | null = null): ForwardFormState {
   const form: ForwardFormState = {
     mode: 'create',
     name: '',
     protocol: 'tcp',
     listenHost: DEFAULT_LISTEN_HOST,
-    listenPort: null,
-    targetHost: '',
+    listenPort: defaultListenPort,
+    targetHost: '127.0.0.1',
     targetPort: null,
     enabled: true,
     note: '',
@@ -191,6 +195,12 @@ export function buildForward(form: ForwardFormState): ForwardRule {
   };
 }
 
+export interface ForwardListeningOption {
+  proto: string;
+  port: number;
+  process?: string;
+}
+
 export function ForwardDrawer({
   open = true,
   form,
@@ -199,10 +209,12 @@ export function ForwardDrawer({
   saving,
   hubId,
   hubName,
+  hubWgIp,
   offlineReason,
   peers,
   openPorts,
   usedPorts,
+  listeningPorts = [],
   onChange,
   onClose,
   onSave,
@@ -214,23 +226,55 @@ export function ForwardDrawer({
   saving: boolean;
   hubId?: string;
   hubName: string;
+  hubWgIp?: string;
   offlineReason?: string;
   peers: { name: string; host: string }[];
   openPorts?: readonly NodeOpenPortItem[];
   usedPorts?: readonly number[];
+  listeningPorts?: readonly ForwardListeningOption[];
   onChange: (patch: Partial<ForwardFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
 }) {
   const dirty = forwardSignature(form) !== form.initial;
-  const [customTarget, setCustomTarget] = useState(
-    () => !peers.some((peer) => peer.host === form.targetHost) && form.targetHost !== '127.0.0.1',
-  );
-  const selectedTarget = customTarget
-    ? 'custom'
-    : peers.some((peer) => peer.host === form.targetHost)
-      ? form.targetHost
-      : 'local';
+  const reservedListen = new Set<number>([...RESERVED_LISTEN_PORTS, ...(usedPorts ?? [])]);
+  const listenPortOptions = listOpenPortOptions({
+    openPorts,
+    proto: form.protocol,
+    usedPorts: reservedListen,
+  });
+  const listenHostOptions: ComboOption[] = [
+    { value: '0.0.0.0', label: '0.0.0.0', description: '全部地址（默认）' },
+    { value: '127.0.0.1', label: '127.0.0.1', description: '仅本机回环' },
+    ...(hubWgIp ? [{ value: hubWgIp, label: hubWgIp, description: 'Hub WireGuard IP' }] : []),
+  ];
+  const targetHostOptions: ComboOption[] = [
+    { value: '127.0.0.1', label: '127.0.0.1', description: '本机（默认）' },
+    ...peers.map((peer) => ({
+      value: peer.host,
+      label: peer.host,
+      description: peer.name,
+    })),
+  ];
+  const targetIsLocal =
+    form.targetHost.trim() === '127.0.0.1' ||
+    form.targetHost.trim().toLowerCase() === 'localhost' ||
+    form.targetHost.trim() === '::1';
+  const targetPortOptions: ComboOption[] = targetIsLocal
+    ? listeningPorts
+        .filter((item) => normalizeListeningProto(item.proto) === form.protocol)
+        .filter(
+          (item, index, arr) =>
+            arr.findIndex((other) => other.port === item.port) === index,
+        )
+        .sort((a, b) => a.port - b.port)
+        .map((item) => ({
+          value: String(item.port),
+          label: String(item.port),
+          description: item.process ? `本机监听 · ${item.process}` : '本机监听',
+        }))
+    : [];
+  const opsPortsPath = hubId ? `${paths.hubs}/${encodeURIComponent(hubId)}/ops?seg=ports` : null;
   return (
     <Drawer
       open={open}
@@ -279,91 +323,100 @@ export function ForwardDrawer({
             onChange={(value) => onChange({ protocol: value === 'udp' ? 'udp' : 'tcp' })}
           />
         </Field>
-        <Field id="forward-listen-host" label={zh.forwards.listenHost} help={zh.forwards.listenHostHelp} error={errors.listenHost}>
-          <TextInput
-            id="forward-listen-host"
-            value={form.listenHost}
-            mono
-            onChange={(value) => onChange({ listenHost: value })}
-          />
-        </Field>
-        <Field
-          id="forward-listen"
-          label={zh.forwards.listenPort}
-          help={zh.forwards.listenPortHelp}
-          error={errors.listenPort}
-          required
-        >
-          <NumberInput
-            id="forward-listen"
-            value={form.listenPort}
-            min={1}
-            max={65535}
-            onChange={(value) => onChange({ listenPort: value })}
-          />
-        </Field>
-        {openPorts && openPorts.length > 0 ? (
-          <OpenPortPicker
-            hubId={hubId}
-            openPorts={openPorts}
-            proto={form.protocol}
-            usedPorts={usedPorts}
-            currentPort={form.listenPort}
-            onSelect={(listenPort) => onChange({ listenPort })}
-          />
-        ) : null}
-        <Field id="forward-target-source" label={zh.forwards.targetSource} help={zh.forwards.targetSourceHelp} optional>
-          <Select
-            id="forward-target-source"
-            value={selectedTarget}
-            options={[
-              ...peers.map((peer) => ({ value: peer.host, label: `${peer.name} · ${peer.host}` })),
-              { value: 'local', label: zh.sites.targetLocal },
-              { value: 'custom', label: zh.sites.targetCustom },
-            ]}
-            onChange={(value) => {
-              if (value === 'custom') {
-                setCustomTarget(true);
-                return;
-              }
-              setCustomTarget(false);
-              onChange({ targetHost: value === 'local' ? '127.0.0.1' : value });
-            }}
-          />
-        </Field>
-        <Field
-          id="forward-target-host"
-          label={zh.forwards.targetHost}
-          help={zh.forwards.targetHostHelp}
-          error={errors.targetHost}
-          required
-        >
-          {selectedTarget === 'custom' ? (
-            <TextInput
+        <HostPortRow
+          host={
+            <Field
+              id="forward-listen-host"
+              label={zh.forwards.listenHost}
+              help={zh.forwards.listenHostHelp}
+              error={errors.listenHost}
+            >
+              <ComboInput
+                id="forward-listen-host"
+                value={form.listenHost}
+                options={listenHostOptions}
+                mono
+                placeholder="0.0.0.0"
+                toggleAriaLabel="选择监听地址"
+                invalid={Boolean(errors.listenHost)}
+                onChange={(value) => onChange({ listenHost: value })}
+              />
+            </Field>
+          }
+          port={
+            <Field
+              id="forward-listen"
+              label={zh.forwards.listenPort}
+              help={zh.forwards.listenPortHelp}
+              error={errors.listenPort}
+              required
+            >
+              <PortComboInput
+                id="forward-listen"
+                value={form.listenPort}
+                options={listenPortOptions}
+                placeholder="8440"
+                toggleAriaLabel="选择对外端口"
+                invalid={Boolean(errors.listenPort)}
+                emptyText={
+                  openPorts && openPorts.length > 0
+                    ? fmt(zh.sites.openPortPickerNoFree, { proto: form.protocol.toUpperCase() })
+                    : zh.sites.openPortPickerEmpty
+                }
+                onChange={(value) => onChange({ listenPort: value })}
+              />
+            </Field>
+          }
+          footer={
+            opsPortsPath && (!openPorts || openPorts.length === 0) ? (
+              <Row gap={2} align="center" wrap>
+                <span className="ui-field-help">{zh.sites.openPortPickerEmpty}</span>
+                <Link to={opsPortsPath} label={zh.sites.openPortPickerManage} muted />
+              </Row>
+            ) : undefined
+          }
+        />
+        <HostPortRow
+          host={
+            <Field
               id="forward-target-host"
-              value={form.targetHost}
-              mono
-              onChange={(value) => onChange({ targetHost: value })}
-            />
-          ) : (
-            <div className="ui-readonly-field mono">{form.targetHost || '—'}</div>
-          )}
-        </Field>
-        <Field
-          id="forward-target-port"
-          label={zh.forwards.targetPort}
-          help={zh.forwards.targetPortHelp}
-          error={errors.targetPort}
-          required
-        >
-          <NumberInput
-            id="forward-target-port"
-            value={form.targetPort}
-            min={1}
-            max={65535}
-            onChange={(value) => onChange({ targetPort: value })}
-          />
-        </Field>
+              label={zh.forwards.targetHost}
+              help={zh.forwards.targetHostHelp}
+              error={errors.targetHost}
+              required
+            >
+              <ComboInput
+                id="forward-target-host"
+                value={form.targetHost}
+                options={targetHostOptions}
+                mono
+                placeholder="127.0.0.1 或 Peer IP / 域名"
+                toggleAriaLabel="选择目标主机"
+                invalid={Boolean(errors.targetHost)}
+                onChange={(value) => onChange({ targetHost: value })}
+              />
+            </Field>
+          }
+          port={
+            <Field
+              id="forward-target-port"
+              label={zh.forwards.targetPort}
+              help={zh.forwards.targetPortHelp}
+              error={errors.targetPort}
+              required
+            >
+              <PortComboInput
+                id="forward-target-port"
+                value={form.targetPort}
+                options={targetPortOptions}
+                placeholder="8080"
+                toggleAriaLabel="选择目标端口"
+                invalid={Boolean(errors.targetPort)}
+                onChange={(value) => onChange({ targetPort: value })}
+              />
+            </Field>
+          }
+        />
         <Field id="forward-enabled" label={zh.forwards.enabled} help={zh.forwards.enabledHelp} variant="row">
           <Toggle
             checked={form.enabled}

@@ -1,6 +1,16 @@
-import { useId, type ReactNode, type WheelEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type WheelEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
 import { Icon } from './primitives';
+import { useOverlayLayer } from './overlayStack';
 import { zh } from '../i18n/zh';
 
 function blurFocusedNumberInput(element: Element | null) {
@@ -344,6 +354,364 @@ export function Select({
       <span className="ui-select-caret" aria-hidden="true">
         <Icon name="arrow" size={14} />
       </span>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------- ComboInput */
+
+export interface ComboOption {
+  value: string;
+  label?: string;
+  description?: string;
+}
+
+export interface ComboInputProps {
+  id: string;
+  value: string;
+  options: readonly ComboOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+  mono?: boolean;
+  inputMode?: 'text' | 'numeric' | 'decimal' | 'url';
+  disabled?: boolean;
+  disabledReason?: string;
+  readOnly?: boolean;
+  invalid?: boolean;
+  autoComplete?: string;
+  ariaLabel?: string;
+  toggleAriaLabel?: string;
+  emptyText?: string;
+  onBlur?: () => void;
+}
+
+/**
+ * 可直接输入 + 可点击下拉选择的轻量组合输入框（ui-spec §4）：
+ * 不依赖浏览器原生 datalist，确保存在默认值时点下拉仍能看到全部可选项。
+ */
+export function ComboInput({
+  id,
+  value,
+  options,
+  onChange,
+  placeholder,
+  mono = false,
+  inputMode,
+  disabled = false,
+  disabledReason,
+  readOnly = false,
+  invalid = false,
+  autoComplete = 'off',
+  ariaLabel,
+  toggleAriaLabel,
+  emptyText,
+  onBlur,
+}: ComboInputProps) {
+  const [open, setOpen] = useState(false);
+  const [filterOnType, setFilterOnType] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const listboxId = useId();
+
+  const hasDropdown = !disabled && !readOnly && (options.length > 0 || Boolean(emptyText));
+  const query = filterOnType ? value.trim().toLowerCase() : '';
+  const visibleOptions = query
+    ? options.filter((opt) => {
+        const hay = `${opt.value} ${opt.label ?? ''} ${opt.description ?? ''}`.toLowerCase();
+        return hay.includes(query);
+      })
+    : options;
+
+  useEffect(() => {
+    if (!open) {
+      setFilterOnType(false);
+      setActiveIndex(-1);
+      return;
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (anchorRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !anchorRef.current || !menuRef.current) return;
+    const updatePos = () => {
+      const anchor = anchorRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.max(rect.width, 180);
+      const height = menu.offsetHeight || 220;
+      const gap = 4;
+      const margin = 8;
+      const left = Math.min(Math.max(margin, rect.left), window.innerWidth - width - margin);
+      let top = rect.bottom + gap;
+      if (top + height > window.innerHeight - margin) {
+        top = Math.max(margin, rect.top - height - gap);
+      }
+      setPos({ top, left, width });
+    };
+    updatePos();
+    const onViewportChange = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
+    return () => {
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('resize', onViewportChange);
+    };
+  }, [open, visibleOptions.length]);
+
+  useOverlayLayer(open, () => setOpen(false));
+
+  const pickOption = (option: ComboOption) => {
+    onChange(option.value);
+    setOpen(false);
+    setFilterOnType(false);
+    setActiveIndex(-1);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div
+      ref={anchorRef}
+      className={[
+        'ui-input-wrap',
+        'ui-combo-wrap',
+        mono ? 'is-mono' : '',
+        invalid ? 'is-invalid' : '',
+        readOnly ? 'is-readonly' : '',
+        disabled ? 'is-disabled' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      title={disabled && disabledReason ? disabledReason : undefined}
+    >
+      <input
+        ref={inputRef}
+        id={id}
+        className="ui-input"
+        type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        value={value}
+        placeholder={placeholder}
+        readOnly={readOnly}
+        disabled={disabled}
+        autoComplete={autoComplete}
+        inputMode={inputMode}
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? `${id}-error` : undefined}
+        onFocus={() => {
+          if (hasDropdown && options.length > 0) setOpen(true);
+        }}
+        onClick={() => {
+          if (hasDropdown && options.length > 0 && !open) setOpen(true);
+        }}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setFilterOnType(true);
+          setActiveIndex(-1);
+          if (hasDropdown) setOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (!open) {
+            if (event.key === 'ArrowDown' && hasDropdown) {
+              event.preventDefault();
+              setFilterOnType(false);
+              setOpen(true);
+            }
+            return;
+          }
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            if (visibleOptions.length > 0) {
+              setActiveIndex((prev) => (prev + 1) % visibleOptions.length);
+            }
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (visibleOptions.length > 0) {
+              setActiveIndex((prev) => (prev <= 0 ? visibleOptions.length - 1 : prev - 1));
+            }
+          } else if (event.key === 'Enter' && activeIndex >= 0 && visibleOptions[activeIndex]) {
+            event.preventDefault();
+            pickOption(visibleOptions[activeIndex]!);
+          } else if (event.key === 'Tab') {
+            setOpen(false);
+          }
+        }}
+        onBlur={() => {
+          onBlur?.();
+        }}
+      />
+      {hasDropdown ? (
+        <button
+          type="button"
+          className="ui-combo-toggle"
+          aria-label={toggleAriaLabel ?? (ariaLabel ? `${ariaLabel}候选项` : '展开可选项')}
+          aria-expanded={open}
+          tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setFilterOnType(false);
+            setOpen((prev) => !prev);
+            inputRef.current?.focus();
+          }}
+        >
+          <span className="ui-combo-caret" aria-hidden="true">
+            <Icon name="arrow" size={14} />
+          </span>
+        </button>
+      ) : null}
+      {open && hasDropdown
+        ? createPortal(
+            <div
+              ref={menuRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel ?? toggleAriaLabel ?? '可选项'}
+              className="ui-combo-menu"
+              style={
+                pos
+                  ? { top: pos.top, left: pos.left, minWidth: pos.width }
+                  : { top: -9999, left: -9999 }
+              }
+            >
+              {visibleOptions.length === 0 ? (
+                <div className="ui-combo-empty">{emptyText || '没有匹配的可选项，可直接输入'}</div>
+              ) : (
+                visibleOptions.map((option, index) => {
+                  const selected = option.value === value;
+                  const active = index === activeIndex;
+                  return (
+                    <button
+                      key={`${option.value}:${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className={`ui-combo-item${selected ? ' is-selected' : ''}${active ? ' is-active' : ''}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickOption(option)}
+                    >
+                      <span className="ui-combo-item-label mono">
+                        {option.label ?? option.value}
+                      </span>
+                      {option.description ? (
+                        <span className="ui-combo-item-desc">{option.description}</span>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------- PortComboInput */
+
+export interface PortComboInputProps {
+  id: string;
+  value: number | null;
+  options: readonly ComboOption[];
+  onChange: (value: number | null) => void;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  disabled?: boolean;
+  disabledReason?: string;
+  invalid?: boolean;
+  ariaLabel?: string;
+  toggleAriaLabel?: string;
+  emptyText?: string;
+}
+
+/** 端口组合输入框：直接输数字 + 点下拉挑开放空闲/活跃端口。 */
+export function PortComboInput({
+  id,
+  value,
+  options,
+  onChange,
+  min = 1,
+  max = 65535,
+  placeholder,
+  disabled = false,
+  disabledReason,
+  invalid = false,
+  ariaLabel,
+  toggleAriaLabel,
+  emptyText,
+}: PortComboInputProps) {
+  return (
+    <ComboInput
+      id={id}
+      value={value === null ? '' : String(value)}
+      options={options}
+      mono
+      inputMode="numeric"
+      placeholder={placeholder}
+      disabled={disabled}
+      disabledReason={disabledReason}
+      invalid={invalid}
+      ariaLabel={ariaLabel}
+      toggleAriaLabel={toggleAriaLabel}
+      emptyText={emptyText}
+      onChange={(raw) => {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+          onChange(null);
+          return;
+        }
+        if (/^\d+$/.test(trimmed)) {
+          onChange(Number(trimmed));
+        }
+      }}
+      onBlur={() => {
+        if (value === null) return;
+        if (value < min) onChange(min);
+        else if (value > max) onChange(max);
+      }}
+    />
+  );
+}
+
+/* ---------------------------------------------------------- HostPortRow */
+
+/**
+ * 统一「地址 + 端口」同行两栏布局（左宽右窄；≤639px 自动单列堆叠）。
+ */
+export function HostPortRow({
+  host,
+  port,
+  footer,
+}: {
+  host: ReactNode;
+  port: ReactNode;
+  footer?: ReactNode;
+}) {
+  return (
+    <div className="ui-host-port-group">
+      <div className="ui-host-port-row">
+        <div className="ui-host-port-host">{host}</div>
+        <div className="ui-host-port-port">{port}</div>
+      </div>
+      {footer ? <div className="ui-host-port-footer">{footer}</div> : null}
     </div>
   );
 }

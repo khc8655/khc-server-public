@@ -194,6 +194,7 @@ let peerSnapshotHostKeyChanged = false;
 let peerSnapshotSshDenied = false;
 let peerBootstrapEnabled = false;
 let peerWgScriptError: { code: string; message: string } | null = null;
+let peerProbeVerified: boolean = true;
 /** 模拟 Hub 离线（控制面探测不可达 + 节点列表离线）。 */
 let hubOffline = false;
 
@@ -282,6 +283,7 @@ function mockApi() {
   peerSnapshotSshDenied = false;
   peerBootstrapEnabled = false;
   peerWgScriptError = null;
+  peerProbeVerified = true;
   hubOffline = false;
   tuneSwapState = {
     active: false,
@@ -465,6 +467,10 @@ function mockApi() {
           ok: true,
           host: '10.99.0.2',
           port: 22,
+          verified: peerProbeVerified,
+          ...(peerProbeVerified
+            ? { verifyError: null, scriptVersion: '1.4.0' }
+            : { verifyError: { code: 'E_SSH_DENIED', message: 'Permission denied (publickey).' } }),
           keys: [
             {
               type: 'ssh-ed25519',
@@ -1529,32 +1535,62 @@ function rowOf(text: string): HTMLTableRowElement {
 }
 
 describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () => {
-  it('Peer 运维标签完成未接入向导并自动获取状态', async () => {
+  it('Peer 运维标签打开即生成一条接入命令，点击检查连接自动 TOFU 确认并进入状态面板', async () => {
     await openPeerOps();
 
     expect(await screen.findByText('接入主机运维')).toBeTruthy();
+    expect(await screen.findByText(/host-ops-onboarded/)).toBeTruthy();
     expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
-    expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
-    expect(document.querySelectorAll('.ui-step-running')).toHaveLength(0);
+    expect(screen.queryByRole('checkbox', { name: /同时安装/ })).toBeNull();
     expect(requests.some((item) => item.url.endsWith('/apps/host-ops/hub_pubkey'))).toBe(false);
     expect(
       requests.some(
         (item) => item.url.endsWith('/apps/host-ops') && item.init?.method === 'PUT',
       ),
     ).toBe(false);
-    expect(screen.getByText('SHA256:hubkey')).toBeTruthy();
-    expect(screen.getByText(/ssh-ed25519 HUBKEY/)).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: '检查连接' }));
-    expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
+    // 若 Peer 尚未执行完命令（verified=false），绝不把主机密钥写入 D1
+    peerProbeVerified = false;
+    await userEvent.click(screen.getByRole('button', { name: '已执行，立即检查' }));
+    expect(await screen.findByText(/公钥被拒/)).toBeTruthy();
+    expect(screen.getByText(/尚未检测到 Peer 接入完成/)).toBeTruthy();
+    expect(
+      requests.some(
+        (item) => item.url.endsWith('/apps/host-ops') && item.init?.method === 'PUT',
+      ),
+    ).toBe(false);
 
-    await userEvent.click(screen.getByRole('button', { name: '确认指纹' }));
+    // 执行完成后点检查连接 -> probe(verify=true) 通过后直接保存 hostKey 并切入运维面板（无二次核对指纹卡片）
+    peerProbeVerified = true;
+    await userEvent.click(screen.getByRole('button', { name: '已执行，立即检查' }));
+    expect(screen.queryByText('核对主机密钥指纹')).toBeNull();
     expect(await screen.findByRole('button', { name: '刷新' })).toBeTruthy();
     await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
     expect(screen.getByRole('button', { name: '进程' })).toBeTruthy();
     // 接入成功后只自动拉一次状态（不因 onboarded 翻转 + 手动调用而双发）
     expect(hostOpsCalls('snapshot', 'peer-1').filter((call) => !call.params.processes)).toHaveLength(1);
+  });
+
+  it('关掉抽屉再重开仍保留已生成命令（不重复调用 bootstrap），点重新生成才刷新', async () => {
+    peerBootstrapEnabled = true;
+    await openPeerOps();
+    expect(await screen.findByText(/bootstrap\/bt_peer_/)).toBeTruthy();
+    expect(requests.filter((r) => r.url === '/api/v1/bootstrap')).toHaveLength(2);
+
+    // 关闭抽屉后重新打开同一 Peer 的运维页，复用缓存的接入命令
+    const closeBtns = within(screen.getByRole('dialog')).getAllByRole('button', { name: '关闭' });
+    await userEvent.click(closeBtns[closeBtns.length - 1]!);
+    await waitFor(() => expect(screen.queryByText('接入主机运维')).toBeNull());
+    await userEvent.click(screen.getAllByText('peer-1')[0]!);
+    await userEvent.click(await screen.findByRole('tab', { name: '运维' }));
+    expect(await screen.findByText(/bootstrap\/bt_peer_/)).toBeTruthy();
+    expect(requests.filter((r) => r.url === '/api/v1/bootstrap')).toHaveLength(2);
+
+    // 显式点击「重新生成」才会再次签发新链接
+    await userEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await waitFor(() =>
+      expect(requests.filter((r) => r.url === '/api/v1/bootstrap')).toHaveLength(4),
+    );
   });
 
   it('已接入：四段渲染，不出现防火墙/定时任务/服务精简；打开只拉一次状态，顶部唯一刷新重拉状态与当前分段', async () => {
@@ -1769,24 +1805,19 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     expect(await screen.findByText(/onboard\.sh/)).toBeTruthy();
   });
 
-  it('一行接入命令闭环：可同时打包 WireGuard 安装与 khc-host 接入脚本并支持 E_HOSTKEY_CHANGED 重新接入', async () => {
+  it('一行接入命令闭环：自动附带 WireGuard 安装与 khc-host 接入脚本并支持 E_HOSTKEY_CHANGED 重新接入', async () => {
     peerBootstrapEnabled = true;
     onboardPeer();
     peerSnapshotHostKeyChanged = true;
     await openPeerOps();
 
-    // 1) E_HOSTKEY_CHANGED 报错横幅直接提供「重新接入」出口
+    // 1) E_HOSTKEY_CHANGED 报错横幅直接提供「重新接入」出口，点击即自动生成组合脚本
     const reOnboardBtn = await screen.findByRole('button', { name: '重新接入' });
     await userEvent.click(reOnboardBtn);
 
     expect(await screen.findByText('重新接入主机运维')).toBeTruthy();
-    const wgCheckbox = screen.getByRole('checkbox', {
-      name: /同时安装 \/ 恢复该 Peer 的 WireGuard 组网配置/,
-    }) as HTMLInputElement;
-    expect(wgCheckbox.checked).toBe(true);
 
-    // 2) 生成命令携带静态 scriptUrl/Sha256 + 组合 WG 安装脚本经 /api/v1/bootstrap 输出一行 curl
-    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
+    // 2) 自动生成的命令携带静态 scriptUrl/Sha256 + 组合 WG 安装脚本经 /api/v1/bootstrap 输出一行 curl
     expect(await screen.findByText(/bootstrap\/bt_peer_/)).toBeTruthy();
     const onboardReq = requests.find((r) => r.url.endsWith('/apps/host-ops/onboard'));
     expect(JSON.parse(String(onboardReq?.init?.body)).params).toMatchObject({
@@ -1802,15 +1833,13 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     await userEvent.click(screen.getByRole('button', { name: '查看完整脚本内容' }));
     expect(await screen.findByText(/echo host-ops-onboarded/)).toBeTruthy();
 
-    // 3) 探测并更新指纹 -> 退出重新接入模式并恢复状态栏
+    // 3) 一键检查通过后直接更新指纹并退出重新接入模式，恢复状态栏
     peerSnapshotHostKeyChanged = false;
-    await userEvent.click(screen.getByRole('button', { name: '检查连接并更新指纹' }));
-    expect(await screen.findByText('SHA256:peerfingerprint')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '确认指纹' }));
+    await userEvent.click(screen.getByRole('button', { name: '已执行，立即检查' }));
     await waitFor(() => expect(screen.getAllByText(/7%/).length).toBeGreaterThan(0));
   });
 
-  it('勾选同时安装 WireGuard 但节点未 apply 时直接提示先「立即生效」，不误报请求参数不合法', async () => {
+  it('节点 WireGuard 未 apply 时自动接入直接提示先「立即生效」，不误报请求参数不合法', async () => {
     peerBootstrapEnabled = true;
     peerWgScriptError = {
       code: 'not_applied',
@@ -1818,17 +1847,9 @@ describe('Peer 运维（内网穿透页 Peer 抽屉「运维」标签）', () =>
     };
     await openPeerOps();
 
-    const wgCheckbox = (await screen.findByRole('checkbox', {
-      name: /同时安装 \/ 恢复该 Peer 的 WireGuard 组网配置/,
-    })) as HTMLInputElement;
-    if (!wgCheckbox.checked) {
-      await userEvent.click(wgCheckbox);
-    }
-    await userEvent.click(screen.getByRole('button', { name: '生成一键接入命令' }));
-
     expect(
       await screen.findByText(
-        '当前 Peer 的 WireGuard 配置尚未下发到节点，请先关闭抽屉并点击「立即生效」后再生成组网接入命令。',
+        '当前 Peer 的 WireGuard 配置尚未下发到节点，请先关闭抽屉并点击「立即生效」后重试。',
       ),
     ).toBeTruthy();
     expect(screen.queryByText('请求参数不合法。')).toBeNull();

@@ -48,6 +48,7 @@ import {
 import { zh, fmt } from '../../i18n/zh';
 import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { installTaskText } from '../installTaskText';
+import { listAvailableOpenPorts } from '../../data/openPorts';
 import {
   ForwardDrawer,
   buildForward,
@@ -136,8 +137,13 @@ export function ForwardsCard({
     enabled: hasAppsError ? true : Boolean(forwardConfigured),
   });
   const liveState = stateQuery.data?.state as
-    | { adapters?: { name: string; status?: Record<string, unknown> }[] }
+    | {
+        adapters?: { name: string; status?: Record<string, unknown> }[];
+        ops?: { network?: { listening?: { items?: { proto: string; port: number; process?: string }[] } } };
+      }
     | undefined;
+  const hubWgIp = wgSubnet ? wgSubnet.split('/')[0]?.trim() || undefined : undefined;
+  const listeningPorts = liveState?.ops?.network?.listening?.items ?? [];
   const runtime = liveState
     ? { reachable: true, error: null, status: normalizeForwardStatus(liveState.adapters ?? []) }
     : null;
@@ -302,7 +308,24 @@ export function ForwardsCard({
 
   const openCreate = () => {
     onOpen();
-    setForm(createForwardForm());
+    const usedTcp = [
+      22,
+      80,
+      443,
+      8880,
+      ...config.forwards.filter((item) => item.protocol === 'tcp').map((item) => item.listenPort),
+      ...(stateQuery.data?.state?.ports ?? [])
+        .filter((p) => p.proto.toLowerCase().startsWith('tcp'))
+        .map((p) => p.port),
+    ];
+    const defaultPort =
+      listAvailableOpenPorts({
+        openPorts: hubQuery.data?.openPorts,
+        proto: 'tcp',
+        usedPorts: usedTcp,
+        limit: 1,
+      })[0] ?? null;
+    setForm(createForwardForm(defaultPort));
     setErrors({});
     setSaveError(null);
   };
@@ -783,9 +806,11 @@ export function ForwardsCard({
           saving={saving}
           hubId={hubId}
           hubName={hubName}
+          hubWgIp={hubWgIp}
           offlineReason={writeDisabledReason}
           peers={peers}
           openPorts={hubQuery.data?.openPorts}
+          listeningPorts={listeningPorts}
           usedPorts={[
             ...config.forwards
               .filter(

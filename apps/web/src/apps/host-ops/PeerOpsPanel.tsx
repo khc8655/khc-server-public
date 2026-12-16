@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState } from '@khc/contracts';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
@@ -19,7 +19,6 @@ import {
   compareVersions,
   hostOpsConfigQueryOptions,
   hostOpsQueryKey,
-  normalizeHubKey,
   normalizeOnboard,
   normalizeProbe,
   normalizeStatus,
@@ -30,9 +29,7 @@ import {
   resolvePublishedKhcHostAsset,
   upgradePeerScript,
   type HostOpsError,
-  type HostOpsHubKey,
   type HostOpsOnboard,
-  type HostOpsProbe,
   type HostOpsProcess,
   type HostOpsResult,
 } from '../../data/hostOps';
@@ -42,7 +39,6 @@ import {
   Banner,
   Button,
   Card,
-  Checkbox,
   CodeBlock,
   Drawer,
   KeyValue,
@@ -50,10 +46,8 @@ import {
   Segmented,
   Skeleton,
   Stack,
-  Steps,
   downloadTextFile,
   useToast,
-  type StepItem,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
 import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '../../i18n/format';
@@ -72,6 +66,17 @@ import { SwapTuneDrawerBody, TuneSegment } from './TuneSegment';
 import { ListeningSegment } from './ListeningSegment';
 import { HostOpsErrorBanner, OpsConfirm, hostOpsErrorTitle } from './Common';
 import { lookupProcessGuide } from './serviceGuide';
+
+interface PeerOnboardDraft {
+  onboard: HostOpsOnboard;
+  bootstrapCommands: {
+    install?: string;
+    installScript?: string;
+    uninstall?: string;
+    uninstallScript?: string;
+  };
+  wgSelfKeyFallback?: boolean;
+}
 
 /** Peer 进程段只看内存占用前 N 个（主人 2026-11-30 定的 Peer 范围：只读、不提供结束进程）。 */
 const PEER_PROCESS_TOP = 10;
@@ -157,20 +162,26 @@ export function PeerOpsPanel({
     () => wgStatus?.peers.find((item) => item.name === peer.name) ?? null,
     [wgStatus, peer.name],
   );
-  const [withWireGuard, setWithWireGuard] = useState(
-    () => peerWgRuntime?.online === false,
-  );
-  const [wgToggleDirty, setWgToggleDirty] = useState(false);
-  useEffect(() => {
-    if (!wgToggleDirty && !reOnboarding) {
-      setWithWireGuard(peerWgRuntime?.online === false);
-    }
-  }, [peerWgRuntime?.online, reOnboarding, wgToggleDirty]);
   const host = peerConfig?.host || peerHostAddress(peer.allowedIps);
   const port = peerConfig?.port ?? 22;
   const user = peerConfig?.user ?? 'khcops';
   const context = fmt(zh.hostOps.contextPeer, { peer: peer.name });
   const offline = Boolean(offlineReason) || channelReadOnly;
+
+  // 未接入命令草稿缓存在 QueryClient 中：抽屉误关重开不丢失，且无需手动「同步」或重生成。
+  const draftKey = useMemo(
+    () => ['hubs', hubId, 'host-ops', peer.name, 'onboard-draft'] as const,
+    [hubId, peer.name],
+  );
+  const draftQuery = useQuery<PeerOnboardDraft | null>({
+    queryKey: draftKey,
+    queryFn: () => null,
+    enabled: false,
+    staleTime: Infinity,
+  });
+  const draft = draftQuery.data ?? null;
+  const onboard = draft?.onboard ?? null;
+  const bootstrapCommands = draft?.bootstrapCommands ?? {};
 
   // snapshot：一次 SSH 返回 version + status，避免写锁/多次往返（#48）。
   const statusKey = hostOpsQueryKey(hubId, peer.name, 'snapshot', {});
@@ -216,14 +227,6 @@ export function PeerOpsPanel({
     | { kind: 'swap' }
   >(null);
 
-  const [onboard, setOnboard] = useState<HostOpsOnboard | null>(null);
-  const [bootstrapCommands, setBootstrapCommands] = useState<{
-    install?: string;
-    installScript?: string;
-    uninstall?: string;
-    uninstallScript?: string;
-  }>({});
-  const [hubKey, setHubKey] = useState<HostOpsHubKey | null>(null);
   const [onboardLoading, setOnboardLoading] = useState(false);
   const [onboardError, setOnboardError] = useState<HostOpsError | null>(null);
   const [showUninstall, setShowUninstall] = useState(false);
@@ -233,11 +236,10 @@ export function PeerOpsPanel({
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [upgradeError, setUpgradeError] = useState<HostOpsError | null>(null);
 
-  const [probe, setProbe] = useState<HostOpsProbe | null>(null);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probeError, setProbeError] = useState<HostOpsError | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [applyError, setApplyError] = useState<HostOpsError | null>(null);
+  const generatingRef = useRef(false);
+  const verifyingRef = useRef(false);
 
   const readOnly = version?.root === false;
   const versionValue =
@@ -275,179 +277,281 @@ export function PeerOpsPanel({
     void queryClient.invalidateQueries({ queryKey: statusKey, exact: true });
   };
 
-  const generate = async (options?: { includeWireGuard?: boolean }): Promise<boolean> => {
-    if (!host) {
-      setOnboardError({
-        code: 'E_BAD_REQUEST',
-        message: zh.hostOps.commandMissing,
-        details: null,
-      });
-      return false;
-    }
-    setOnboardLoading(true);
-    setOnboardError(null);
-    try {
-      const targetVersion =
-        latestResult?.expectedVersion ?? stateExpectedVersion ?? null;
-      const asset = await resolvePublishedKhcHostAsset(targetVersion);
-      let onboardResult = await onboardHostOps(hubId, {
-        host,
-        port,
-        user,
-        ...(asset ?? {}),
-      });
-      if (!onboardResult.ok && asset && onboardResult.error?.code === 'E_BAD_REQUEST') {
-        onboardResult = await onboardHostOps(hubId, { host, port, user });
-      }
-      if (!onboardResult.ok) {
-        setOnboardError(onboardResult.error);
-        return false;
-      }
-      const normalized = normalizeOnboard(onboardResult.data);
-      if (!normalized) {
+  const generate = useCallback(
+    async (options?: { includeWireGuard?: boolean }): Promise<PeerOnboardDraft | null> => {
+      if (!host) {
         setOnboardError({
-          code: 'E_UNKNOWN',
-          message: zh.hostOps.onboardFailed,
+          code: 'E_BAD_REQUEST',
+          message: zh.hostOps.commandMissing,
           details: null,
         });
-        return false;
+        return null;
       }
-
-      const baseInstall = normalized.installScript || normalized.installCommand;
-      const baseUninstall = normalized.uninstallScript || normalized.uninstallCommand;
-      let combinedInstall = baseInstall;
-      const includeWg =
-        options?.includeWireGuard ?? ((!onboarded || reOnboarding) && withWireGuard);
-      if (includeWg) {
-        const wgEnv = await runWireGuardAction(hubId, 'peer_install_script', {
-          peer: peer.name,
+      if (generatingRef.current) return null;
+      generatingRef.current = true;
+      setOnboardLoading(true);
+      setOnboardError(null);
+      try {
+        const targetVersion =
+          latestResult?.expectedVersion ?? stateExpectedVersion ?? null;
+        const asset = await resolvePublishedKhcHostAsset(targetVersion);
+        let onboardResult = await onboardHostOps(hubId, {
+          host,
+          port,
+          user,
+          ...(asset ?? {}),
         });
-        const wgScript = wgEnv.ok ? clientConfigText(wgEnv) : '';
-        if (!wgScript) {
-          const wgErrCode = wgEnv.error?.code;
-          const wgMessage =
-            wgErrCode === 'not_applied' || wgErrCode === 'peer_not_found'
-              ? zh.hostOps.wgNeedApply
-              : wgEnv.error?.message || zh.hostOps.wgScriptMissing;
-          setOnboardError({
-            code: 'E_WG_SCRIPT',
-            message: wgMessage,
-            details: wgErrCode ? `wireguard_error: ${wgErrCode}` : null,
-          });
-          return false;
+        if (!onboardResult.ok && asset && onboardResult.error?.code === 'E_BAD_REQUEST') {
+          onboardResult = await onboardHostOps(hubId, { host, port, user });
         }
-        const tailBody = baseInstall.replace(/^#![^\n]*\n/, '').trimStart();
-        combinedInstall = `${wgScript.trimEnd()}\n\n${tailBody}`;
+        if (!onboardResult.ok) {
+          setOnboardError(onboardResult.error);
+          return null;
+        }
+        const normalized = normalizeOnboard(onboardResult.data);
+        if (!normalized) {
+          setOnboardError({
+            code: 'E_UNKNOWN',
+            message: zh.hostOps.onboardFailed,
+            details: null,
+          });
+          return null;
+        }
+
+        const baseInstall = normalized.installScript || normalized.installCommand;
+        const baseUninstall = normalized.uninstallScript || normalized.uninstallCommand;
+        let combinedInstall = baseInstall;
+        let wgSelfKeyFallback = false;
+        // WG 离线（或重接入且 WG 未在线）时自动附带幂等 WG 脚本；已在线则跳过，不抖动现网隧道。
+        const shouldIncludeWg =
+          options?.includeWireGuard ??
+          ((!onboarded || reOnboarding) && peerWgRuntime?.online !== true);
+        if (shouldIncludeWg) {
+          const wgEnv = await runWireGuardAction(hubId, 'peer_install_script', {
+            peer: peer.name,
+          });
+          const wgScript = wgEnv.ok ? clientConfigText(wgEnv) : '';
+          if (wgScript) {
+            const tailBody = baseInstall.replace(/^#![^\n]*\n/, '').trimStart();
+            combinedInstall = `${wgScript.trimEnd()}\n\n${tailBody}`;
+          } else {
+            const wgErrCode = wgEnv.error?.code;
+            if (wgErrCode === 'not_applied' || wgErrCode === 'peer_not_found') {
+              setOnboardError({
+                code: 'E_WG_SCRIPT',
+                message: zh.hostOps.wgNeedApply,
+                details: `wireguard_error: ${wgErrCode}`,
+              });
+              return null;
+            }
+            wgSelfKeyFallback = true;
+          }
+        }
+
+        const [installBoot, uninstallBoot] = await Promise.allSettled([
+          createBootstrapCommand({
+            script: combinedInstall,
+            kind: 'peer-onboard',
+            nodeId: hubId,
+            sudo: true,
+          }),
+          createBootstrapCommand({
+            script: baseUninstall,
+            kind: 'peer-uninstall',
+            nodeId: hubId,
+            sudo: true,
+          }),
+        ]);
+
+        const nextDraft: PeerOnboardDraft = {
+          onboard: normalized,
+          bootstrapCommands: {
+            install:
+              installBoot.status === 'fulfilled'
+                ? installBoot.value.command
+                : shouldIncludeWg && !wgSelfKeyFallback
+                  ? combinedInstall
+                  : normalized.installCommand,
+            installScript: combinedInstall,
+            uninstall:
+              uninstallBoot.status === 'fulfilled'
+                ? uninstallBoot.value.command
+                : normalized.uninstallCommand,
+            uninstallScript: baseUninstall,
+          },
+          wgSelfKeyFallback,
+        };
+        queryClient.setQueryData(draftKey, nextDraft);
+        return nextDraft;
+      } finally {
+        generatingRef.current = false;
+        setOnboardLoading(false);
       }
-
-      const [installBoot, uninstallBoot] = await Promise.allSettled([
-        createBootstrapCommand({
-          script: combinedInstall,
-          kind: 'peer-onboard',
-          nodeId: hubId,
-          sudo: true,
-        }),
-        createBootstrapCommand({
-          script: baseUninstall,
-          kind: 'peer-uninstall',
-          nodeId: hubId,
-          sudo: true,
-        }),
-      ]);
-
-      setOnboard(normalized);
-      setBootstrapCommands({
-        install:
-          installBoot.status === 'fulfilled'
-            ? installBoot.value.command
-            : includeWg
-              ? combinedInstall
-              : normalized.installCommand,
-        installScript: combinedInstall,
-        uninstall:
-          uninstallBoot.status === 'fulfilled'
-            ? uninstallBoot.value.command
-            : normalized.uninstallCommand,
-        uninstallScript: baseUninstall,
-      });
-      setHubKey(normalizeHubKey(onboardResult.data));
-      return true;
-    } finally {
-      setOnboardLoading(false);
-    }
-  };
+    },
+    [
+      draftKey,
+      host,
+      hubId,
+      latestResult?.expectedVersion,
+      onboarded,
+      peer.name,
+      peerWgRuntime?.online,
+      port,
+      queryClient,
+      reOnboarding,
+      stateExpectedVersion,
+      user,
+    ],
+  );
 
   const startReOnboard = () => {
     setReOnboarding(true);
-    setWgToggleDirty(false);
-    setWithWireGuard(true);
-    setOnboard(null);
-    setBootstrapCommands({});
-    setProbe(null);
-    setOnboardError(null);
     setProbeError(null);
-    setApplyError(null);
+    setOnboardError(null);
     setShowUninstall(false);
     setShowUpdate(false);
+    setShowAccess(false);
+    queryClient.setQueryData(draftKey, null);
   };
 
-  const checkConnection = async () => {
-    setProbeLoading(true);
-    setProbeError(null);
-    try {
-      const result = await probeHostOps(hubId, { host, port });
-      if (!result.ok) {
-        setProbeError(result.error);
-        return;
+  /**
+   * 首次 / 重新接入的 TOFU 自动确认：
+   * 探测 Peer 指纹并验证 SSH + khc-host 就绪后，直接保存 hostKey 并切入运维面板。
+   */
+  const checkConnection = useCallback(
+    async ({ silent = false }: { silent?: boolean } = {}) => {
+      if (!host || offline) return;
+      if (verifyingRef.current) return;
+      verifyingRef.current = true;
+      if (!silent) {
+        setProbeLoading(true);
+        setProbeError(null);
       }
-      const normalized = normalizeProbe(result.data);
-      if (!normalized) {
-        setProbeError({
-          code: 'E_UNKNOWN',
-          message: zh.hostOps.fingerprintMissing,
-          details: null,
+      try {
+        const result = await probeHostOps(hubId, {
+          host,
+          port,
+          verify: true,
+          user,
         });
-        return;
-      }
-      setProbe(normalized);
-    } finally {
-      setProbeLoading(false);
-    }
-  };
+        if (!result.ok) {
+          if (!silent) setProbeError(result.error);
+          return;
+        }
+        const normalized = normalizeProbe(result.data);
+        if (!normalized || (!normalized.hostKey && !normalized.fingerprint)) {
+          if (!silent) {
+            setProbeError({
+              code: 'E_UNKNOWN',
+              message: zh.hostOps.fingerprintMissing,
+              details: null,
+            });
+          }
+          return;
+        }
+        // 新版 Agent 返回 verified=false 说明对端尚未执行完接入命令（例如 SSH 公钥被拒/缺脚本），绝不脏写 D1。
+        if (normalized.verified === false) {
+          if (!silent) {
+            const detailMsg = normalized.verifyError?.message || zh.hostOps.probeFailed;
+            setProbeError({
+              code: normalized.verifyError?.code || 'E_SSH_DENIED',
+              message: fmt(zh.hostOps.onboardPendingVerify, { reason: detailMsg }),
+              details: null,
+            });
+          }
+          return;
+        }
+        // 老版本 Agent（无 verified 字段）仅在用户主动点检查时信任写入，避免后台静默误写未接入主机。
+        if (silent && normalized.verified !== true) {
+          return;
+        }
 
-  const confirmFingerprint = async () => {
-    if (!probe) return;
-    setConfirming(true);
-    setApplyError(null);
-    try {
-      const nextConfig = {
-        peers: {
-          ...config.peers,
-          [peer.name]: {
-            enabled: true,
-            host,
-            port,
-            user,
-            hostKey: probe.hostKey || probe.fingerprint,
+        const nextConfig = {
+          peers: {
+            ...config.peers,
+            [peer.name]: {
+              enabled: true,
+              host,
+              port,
+              user,
+              hostKey: normalized.hostKey || normalized.fingerprint,
+            },
           },
-        },
-      };
-      const result = await applyHostOpsConfig(hubId, nextConfig);
-      if (!result.ok) {
-        setApplyError(result.error);
-        return;
+        };
+        const applyResult = await applyHostOpsConfig(hubId, nextConfig);
+        if (!applyResult.ok) {
+          if (!silent) setProbeError(applyResult.error);
+          return;
+        }
+        setLocalOnboarded(true);
+        setReOnboarding(false);
+        setProbeError(null);
+        if (!silent) {
+          toast.show({ message: zh.hostOps.onboardSuccess });
+        }
+        await refreshHubRuntime(queryClient, hubId, { force: true, apps: ['host-ops'] });
+        void configQuery.refetch();
+      } finally {
+        verifyingRef.current = false;
+        if (!silent) setProbeLoading(false);
       }
-      setLocalOnboarded(true);
-      setReOnboarding(false);
-      setProbe(null);
-      toast.show({ message: zh.hostOps.onboardSuccess });
-      await refreshHubRuntime(queryClient, hubId, { force: true, apps: ['host-ops'] });
-      // 接入后 onboarded 变真，状态查询自动拉一次；这里不再手动重复请求。
-      void configQuery.refetch();
-    } finally {
-      setConfirming(false);
+    },
+    [
+      config.peers,
+      configQuery,
+      host,
+      hubId,
+      offline,
+      peer.name,
+      port,
+      queryClient,
+      toast,
+      user,
+    ],
+  );
+
+  // 未接入（或重新接入）打开本页时自动生成一条接入命令；WG 已在线时静默检查是否早已装好。
+  useEffect(() => {
+    if (configQuery.isLoading || configQuery.error) return;
+    if (onboarded && !reOnboarding) return;
+    if (!host || offline) return;
+    if (!draft && !onboardLoading && !onboardError) {
+      void generate();
     }
-  };
+  }, [
+    configQuery.error,
+    configQuery.isLoading,
+    draft,
+    generate,
+    host,
+    offline,
+    onboardError,
+    onboardLoading,
+    onboarded,
+    reOnboarding,
+  ]);
+
+  // 当 Peer WG 在线且尚未完成接入时，开页即检测一次，并在抽屉停留期间每 5 秒温和轮询一次。
+  useEffect(() => {
+    if (configQuery.isLoading || configQuery.error) return;
+    if (onboarded || reOnboarding) return;
+    if (!host || offline || peerWgRuntime?.online !== true) return;
+
+    void checkConnection({ silent: true });
+    const timer = window.setInterval(() => {
+      void checkConnection({ silent: true });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [
+    checkConnection,
+    configQuery.error,
+    configQuery.isLoading,
+    host,
+    offline,
+    onboarded,
+    peerWgRuntime?.online,
+    reOnboarding,
+  ]);
 
   const toggleUninstall = async () => {
     if (showUninstall) {
@@ -514,12 +618,8 @@ export function PeerOpsPanel({
     setShowUninstall(false);
     setShowUpdate(false);
     setShowAccess(false);
-    setOnboard(null);
-    setBootstrapCommands({});
-    setProbe(null);
     setOnboardError(null);
     setProbeError(null);
-    setApplyError(null);
     queryClient.removeQueries({ queryKey: ['hubs', hubId, 'host-ops', peer.name] });
     toast.show({ message: zh.hostOps.disconnectSuccess });
     await Promise.all([
@@ -551,20 +651,6 @@ export function PeerOpsPanel({
   }
 
   if (!onboarded || reOnboarding) {
-    const stepItems: StepItem[] = [
-      {
-        label: zh.hostOps.generateCommand,
-        state: onboard ? 'done' : onboardLoading ? 'running' : 'todo',
-      },
-      {
-        label: zh.hostOps.stepRun,
-        state: probe ? 'done' : 'todo',
-      },
-      {
-        label: zh.hostOps.stepCheck,
-        state: probeLoading || confirming ? 'running' : 'todo',
-      },
-    ];
     const displayedInstall = bootstrapCommands.install || onboard?.installCommand || '';
     const fullInstall = bootstrapCommands.installScript || onboard?.installCommand || '';
     const displayedUninstall = bootstrapCommands.uninstall || onboard?.uninstallCommand || '';
@@ -575,93 +661,42 @@ export function PeerOpsPanel({
           <Stack gap={3}>
             <Banner
               tone="info"
-              title={reOnboarding ? zh.hostOps.reOnboardIntro : zh.hostOps.intro}
+              title={reOnboarding ? zh.hostOps.reOnboardIntro : zh.hostOps.onboardIntro}
               description={zh.hostOps.onboardNote}
             />
-            <Steps items={stepItems} />
-            <Checkbox
-              checked={withWireGuard}
-              onChange={(checked) => {
-                setWgToggleDirty(true);
-                setWithWireGuard(checked);
-                setOnboard(null);
-                setBootstrapCommands({});
-              }}
-              label={zh.hostOps.withWireGuardLabel}
-              description={zh.hostOps.withWireGuardHelp}
-            />
-            {!onboard ? (
-              <Row gap={2} wrap>
-                <Button
-                  label={
-                    onboardLoading ? zh.hostOps.generating : zh.hostOps.generateCommand
-                  }
-                  icon="terminal"
-                  variant="primary"
-                  loading={onboardLoading}
-                  onClick={() => void generate()}
-                />
-                {onboarded && reOnboarding ? (
-                  <Button
-                    label={zh.hostOps.cancelReOnboard}
-                    variant="ghost"
-                    onClick={() => {
-                      setReOnboarding(false);
-                      setOnboardError(null);
-                      setProbeError(null);
-                    }}
-                  />
-                ) : null}
-              </Row>
-            ) : (
+            {onboardLoading && !onboard ? (
+              <Stack gap={2}>
+                <Skeleton height={44} />
+                <span className="ui-field-help">{zh.hostOps.generating}</span>
+              </Stack>
+            ) : null}
+            {onboard ? (
               <>
                 <CodeBlock code={displayedInstall} label={zh.hostOps.installCommand} />
-                {bootstrapCommands.install && bootstrapCommands.install !== fullInstall ? (
-                  <p className="ui-field-help">{zh.agent.bootstrapTtlHint}</p>
+                {draft?.wgSelfKeyFallback ? (
+                  <p className="ui-field-help">{zh.hostOps.wgSelfKeyNote}</p>
                 ) : null}
-                <KeyValue
-                  items={[
-                    { key: zh.hostOps.hostAddress, value: `${host}:${port}`, mono: true },
-                    { key: zh.hostOps.hostUser, value: user, mono: true },
-                    ...(hubKey
-                      ? [
-                          {
-                            key: zh.hostOps.hubKeyFingerprint,
-                            value: hubKey.fingerprint || '—',
-                            mono: true,
-                          },
-                          {
-                            key: zh.hostOps.hubPublicKey,
-                            value: hubKey.publicKey,
-                            mono: true,
-                            mode: 'middle' as const,
-                            copyValue: hubKey.publicKey,
-                          },
-                        ]
-                      : []),
-                    ...(onboard.scriptVersion
-                      ? [
-                          {
-                            key: zh.hostOps.scriptVersion,
-                            value: onboard.scriptVersion,
-                            mono: true,
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
                 <Row gap={2} wrap>
                   <Button
-                    label={
-                      probeLoading
-                        ? zh.hostOps.checking
-                        : reOnboarding
-                          ? zh.hostOps.checkAndUpdateFingerprint
-                          : zh.hostOps.checkConnection
-                    }
+                    label={probeLoading ? zh.hostOps.checking : zh.hostOps.checkConnection}
                     icon="refresh"
+                    variant="primary"
                     loading={probeLoading}
-                    onClick={() => void checkConnection()}
+                    disabled={probeLoading || Boolean(offlineReason) || !host}
+                    disabledReason={!host ? zh.hostOps.commandMissing : offlineReason}
+                    onClick={() => void checkConnection({ silent: false })}
+                  />
+                  <Button
+                    label={onboardLoading ? zh.hostOps.generating : zh.hostOps.generateCommand}
+                    icon="terminal"
+                    variant="ghost"
+                    loading={onboardLoading}
+                    disabled={onboardLoading || Boolean(offlineReason)}
+                    disabledReason={offlineReason}
+                    onClick={() => {
+                      queryClient.setQueryData(draftKey, null);
+                      void generate();
+                    }}
                   />
                   <Button
                     label={zh.agent.downloadScript}
@@ -694,58 +729,47 @@ export function PeerOpsPanel({
                   </AdvancedSection>
                 ) : null}
               </>
-            )}
+            ) : !onboardLoading ? (
+              <Row gap={2} wrap>
+                <Button
+                  label={zh.common.retry}
+                  icon="refresh"
+                  variant="primary"
+                  onClick={() => void generate()}
+                />
+                {onboarded && reOnboarding ? (
+                  <Button
+                    label={zh.hostOps.cancelReOnboard}
+                    variant="ghost"
+                    onClick={() => {
+                      setReOnboarding(false);
+                      setOnboardError(null);
+                      setProbeError(null);
+                    }}
+                  />
+                ) : null}
+              </Row>
+            ) : null}
             {onboardError ? (
               <HostOpsErrorBanner
                 error={onboardError}
                 title={onboardError.code === 'E_WG_SCRIPT' ? onboardError.message : undefined}
               />
             ) : null}
+            {probeError ? (
+              <HostOpsErrorBanner
+                error={probeError}
+                description={
+                  probeError.message &&
+                  probeError.message !== hostOpsErrorTitle(probeError)
+                    ? probeError.message
+                    : undefined
+                }
+              />
+            ) : null}
           </Stack>
         </Card>
 
-        {probe ? (
-          <Card title={zh.hostOps.fingerprintTitle}>
-            <Stack gap={3}>
-              <Banner tone="warn" title={zh.hostOps.fingerprintHint} />
-              <KeyValue
-                items={[
-                  {
-                    key: zh.hostOps.hubKeyFingerprint,
-                    value: probe.fingerprint || '—',
-                    mono: true,
-                    copyValue: probe.fingerprint || undefined,
-                  },
-                  { key: zh.hostOps.algorithm, value: probe.algorithm || '—', mono: true },
-                  {
-                    key: zh.hostOps.hostKey,
-                    value: probe.hostKey || '—',
-                    mono: true,
-                    mode: 'middle',
-                    copyValue: probe.hostKey || undefined,
-                  },
-                ]}
-              />
-              <Row gap={2}>
-                <Button
-                  label={zh.hostOps.confirmFingerprint}
-                  variant="primary"
-                  loading={confirming}
-                  disabled={confirming || Boolean(offlineReason) || !host}
-                  disabledReason={
-                    !host ? zh.hostOps.commandMissing : offlineReason
-                  }
-                  onClick={() => void confirmFingerprint()}
-                />
-              </Row>
-            </Stack>
-          </Card>
-        ) : null}
-
-        {probeError ? <HostOpsErrorBanner error={probeError} /> : null}
-        {applyError ? (
-          <HostOpsErrorBanner error={applyError} onRetry={() => void confirmFingerprint()} />
-        ) : null}
         {showUninstall && onboard ? (
           <Card title={zh.hostOps.uninstallCommand}>
             <Stack gap={3}>

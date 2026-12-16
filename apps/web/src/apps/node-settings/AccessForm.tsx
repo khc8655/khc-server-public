@@ -39,7 +39,9 @@ import {
   Banner,
   Button,
   Checkbox,
+  ComboInput,
   Field,
+  HostPortRow,
   InlineError,
   Link,
   Row,
@@ -47,7 +49,18 @@ import {
   Select,
   Stack,
   TextInput,
+  type ComboOption,
 } from '../../ui';
+
+const DIRECT_HTTP_PORT_OPTIONS: readonly ComboOption[] = [
+  { value: '8880', label: '8880', description: '默认 / CF HTTP' },
+  { value: '8080', label: '8080', description: 'CF HTTP' },
+  { value: '80', label: '80', description: '标准 HTTP' },
+  { value: '2052', label: '2052', description: 'CF HTTP' },
+  { value: '2082', label: '2082', description: 'CF HTTP' },
+  { value: '2086', label: '2086', description: 'CF HTTP' },
+  { value: '2095', label: '2095', description: 'CF HTTP' },
+];
 import { zh, fmt } from '../../i18n/zh';
 import { toErrorText } from '../../i18n/errors';
 import { formatExpiry } from '../../i18n/format';
@@ -958,30 +971,67 @@ export function AccessForm({
               ) : null}
 
               {draft.domain ? (
-                <Field id="access-domain" label={zh.access.currentDomainLabel}>
-                  <TextInput id="access-domain" value={draft.domain} readOnly onChange={() => {}} />
+                <HostPortRow
+                  host={
+                    <Field id="access-domain" label={zh.access.currentDomainLabel}>
+                      <TextInput id="access-domain" value={draft.domain} readOnly onChange={() => {}} />
+                    </Field>
+                  }
+                  port={
+                    <Field id="access-domain-port" label={zh.access.domainPortLabel} help={zh.access.domainPortHelp}>
+                      <Select
+                        id="access-domain-port"
+                        value={draft.domainPort}
+                        options={HTTPS_PORT_OPTIONS.map((port) => ({ value: port, label: port }))}
+                        onChange={(domainPort) => update({ domainPort })}
+                      />
+                    </Field>
+                  }
+                />
+              ) : (
+                <Field id="access-domain-port" label={zh.access.domainPortLabel} help={zh.access.domainPortHelp}>
+                  <Select
+                    id="access-domain-port"
+                    value={draft.domainPort}
+                    options={HTTPS_PORT_OPTIONS.map((port) => ({ value: port, label: port }))}
+                    onChange={(domainPort) => update({ domainPort })}
+                  />
                 </Field>
-              ) : null}
+              )}
               </>
             )
           ) : (
             <Stack gap={3}>
-              <Field
-                id="access-domain-input"
-                label={zh.access.domainInputLabel}
-                help={zh.access.domainInputHelp}
-                error={manualDomainError ?? undefined}
-                required
-              >
-                <TextInput
-                  id="access-domain-input"
-                  value={draft.domain}
-                  invalid={Boolean(manualDomainError)}
-                  mono
-                  placeholder={zh.access.domainInputPlaceholder}
-                  onChange={(value) => update({ domain: value })}
-                />
-              </Field>
+              <HostPortRow
+                host={
+                  <Field
+                    id="access-domain-input"
+                    label={zh.access.domainInputLabel}
+                    help={zh.access.domainInputHelp}
+                    error={manualDomainError ?? undefined}
+                    required
+                  >
+                    <TextInput
+                      id="access-domain-input"
+                      value={draft.domain}
+                      invalid={Boolean(manualDomainError)}
+                      mono
+                      placeholder={zh.access.domainInputPlaceholder}
+                      onChange={(value) => update({ domain: value })}
+                    />
+                  </Field>
+                }
+                port={
+                  <Field id="access-domain-port" label={zh.access.domainPortLabel} help={zh.access.domainPortHelp}>
+                    <Select
+                      id="access-domain-port"
+                      value={draft.domainPort}
+                      options={HTTPS_PORT_OPTIONS.map((port) => ({ value: port, label: port }))}
+                      onChange={(domainPort) => update({ domainPort })}
+                    />
+                  </Field>
+                }
+              />
               {occupiedNode ? (
                 <Banner
                   tone="warn"
@@ -991,15 +1041,6 @@ export function AccessForm({
               ) : null}
             </Stack>
           )}
-
-          <Field id="access-domain-port" label={zh.access.domainPortLabel} help={zh.access.domainPortHelp}>
-            <Select
-              id="access-domain-port"
-              value={draft.domainPort}
-              options={HTTPS_PORT_OPTIONS.map((port) => ({ value: port, label: port }))}
-              onChange={(domainPort) => update({ domainPort })}
-            />
-          </Field>
 
           {domainReady ? (
             <>
@@ -1162,35 +1203,43 @@ export function AccessForm({
 
       {draft.accessMode === 'ip' ? (
         <Stack gap={3}>
-          <Field id="access-ip-host" label={zh.access.ipHostLabel} error={ipHostError} required>
-            <TextInput
-              id="access-ip-host"
-              value={draft.ipHost}
-              invalid={Boolean(ipHostError)}
-              mono
-              placeholder={zh.access.ipHostPlaceholder}
-              onChange={(value) => update({ ipHost: value })}
-              onBlur={() => {
-                if (
-                  (!draftRef.current.location.trim() || !draftRef.current.provider.trim()) &&
-                  isLiteralIp(draftRef.current.ipHost)
-                ) {
-                  void lookupAndFillGeo(draftRef.current.ipHost, { auto: true });
-                }
-              }}
-            />
-          </Field>
-          <Field id="access-ip-port" label={zh.access.ipPortLabel} error={ipPortError} required>
-            <TextInput
-              id="access-ip-port"
-              value={draft.ipPort}
-              invalid={Boolean(ipPortError)}
-              mono
-              inputMode="numeric"
-              placeholder="8880"
-              onChange={(value) => update({ ipPort: value })}
-            />
-          </Field>
+          <HostPortRow
+            host={
+              <Field id="access-ip-host" label={zh.access.ipHostLabel} error={ipHostError} required>
+                <TextInput
+                  id="access-ip-host"
+                  value={draft.ipHost}
+                  invalid={Boolean(ipHostError)}
+                  mono
+                  placeholder={zh.access.ipHostPlaceholder}
+                  onChange={(value) => update({ ipHost: value })}
+                  onBlur={() => {
+                    if (
+                      (!draftRef.current.location.trim() || !draftRef.current.provider.trim()) &&
+                      isLiteralIp(draftRef.current.ipHost)
+                    ) {
+                      void lookupAndFillGeo(draftRef.current.ipHost, { auto: true });
+                    }
+                  }}
+                />
+              </Field>
+            }
+            port={
+              <Field id="access-ip-port" label={zh.access.ipPortLabel} error={ipPortError} required>
+                <ComboInput
+                  id="access-ip-port"
+                  value={draft.ipPort}
+                  options={DIRECT_HTTP_PORT_OPTIONS}
+                  invalid={Boolean(ipPortError)}
+                  mono
+                  inputMode="numeric"
+                  placeholder="8880"
+                  toggleAriaLabel="选择直连端口"
+                  onChange={(value) => update({ ipPort: value })}
+                />
+              </Field>
+            }
+          />
           <Banner tone="warn" title={zh.access.ipWarning} />
           <Checkbox
             checked={draft.insecureConfirmed}

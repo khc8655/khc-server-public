@@ -8,22 +8,27 @@ import type { Node, NodeStateResponse } from '@khc/contracts';
 import { DEFAULT_REDIRECT_CODE, parseList, type CaddySite } from '../../data/sites';
 import { pickPreferredCertId } from '../../data/certs';
 import { hubStateQueryOptions } from '../../data/queries';
+import { listOpenPortOptions, normalizeListeningProto } from '../../data/openPorts';
 import { paths } from '../../registry/routes';
-import { AdvancedSection, OpenPortPicker } from '../../patterns';
+import { AdvancedSection } from '../../patterns';
 import {
   Banner,
   Button,
   CodeBlock,
+  ComboInput,
   Drawer,
   Field,
+  HostPortRow,
   InlineError,
   Link,
   NumberInput,
+  PortComboInput,
   Row,
   Select,
   Stack,
   TextInput,
   Toggle,
+  type ComboOption,
   type Tone,
 } from '../../ui';
 import { zh, fmt } from '../../i18n/zh';
@@ -253,17 +258,10 @@ export function SiteDrawer({
   const sourcePeerMismatch = Boolean(
     form.sourcePeer && sourcePeerHost && upstreamHost && upstreamHost !== sourcePeerHost,
   );
-  const [customTarget, setCustomTarget] = useState(
-    () =>
-      Boolean(upstreamHost) &&
-      !peers.some((peer) => peer.host === upstreamHost) &&
-      upstreamHost !== '127.0.0.1',
-  );
-  const selectedTarget = customTarget
-    ? 'custom'
-    : peers.some((peer) => peer.host === upstreamHost)
-      ? upstreamHost
-      : 'local';
+  const isComplexUpstream =
+    parseList(form.upstreams).length > 1 || /^(https?:\/\/|unix:)/i.test(form.upstreams.trim());
+  const [forceFullUpstream, setForceFullUpstream] = useState(false);
+  const useFullUpstream = isComplexUpstream || forceFullUpstream;
   const selectedCert = certificates.find((cert) => cert.id === form.certId) ?? null;
   const siteDomains = parseList(form.domains);
   // 证书跟着域名走：手动模式只列覆盖当前站点域名的证书；还没填域名时保持完整列表。
@@ -341,21 +339,46 @@ export function SiteDrawer({
       : '';
   const previewTarget =
     form.kind === 'proxy'
-      ? form.upstreams.trim() || zh.sites.previewNoTarget
+      ? (isComplexUpstream || (upstreamHost.trim().length > 0 && upstreamPort !== null)
+          ? form.upstreams.trim()
+          : zh.sites.previewNoTarget)
       : form.kind === 'static'
         ? form.root.trim() || zh.sites.previewNoTarget
         : form.redirectTo.trim() || zh.sites.previewNoTarget;
   const nonPublicDomains = siteDomains.filter(isNonPublicDomain);
   const nodeDomainIsPublic = Boolean(node?.domain && !isNonPublicDomain(node.domain));
-  const applyTarget = (target: string) => {
-    if (target === 'custom') {
-      setCustomTarget(true);
-      return;
-    }
-    setCustomTarget(false);
-    const host = target === 'local' ? '127.0.0.1' : target;
-    onChange({ upstreams: joinUpstream(host, upstreamPort) });
-  };
+  const tcpPortOptions = listOpenPortOptions({
+    openPorts: node?.openPorts,
+    proto: 'tcp',
+    usedPorts: usedTcpPorts,
+  });
+  const targetHostOptions: ComboOption[] = [
+    { value: '127.0.0.1', label: '127.0.0.1', description: '本机（默认）' },
+    ...peers.map((peer) => ({
+      value: peer.host,
+      label: peer.host,
+      description: peer.name,
+    })),
+  ];
+  const opsPortsPath = hubId ? `${paths.hubs}/${encodeURIComponent(hubId)}/ops?seg=ports` : null;
+  const localListeningItems =
+    ((cachedState as unknown as {
+      ops?: { network?: { listening?: { items?: { proto: string; port: number; process?: string }[] } } };
+    })?.ops?.network?.listening?.items ?? []);
+  const targetPortOptions: ComboOption[] = isLocalUpstreamHost(upstreamHost || '127.0.0.1')
+    ? localListeningItems
+        .filter((item) => normalizeListeningProto(item.proto) === 'tcp')
+        .filter(
+          (item, index, arr) =>
+            arr.findIndex((other) => other.port === item.port) === index,
+        )
+        .sort((a, b) => a.port - b.port)
+        .map((item) => ({
+          value: String(item.port),
+          label: String(item.port),
+          description: item.process ? `本机监听 · ${item.process}` : '本机监听',
+        }))
+    : [];
   const handleDomainsChange = (value: string) => {
     const patch: Partial<SiteFormState> = { domains: value };
     const nextDomains = parseList(value);
@@ -479,57 +502,65 @@ export function SiteDrawer({
               }
             />
           </Field>
-          <Field id="site-domains" label={zh.fields.domains} help={zh.sites.domainsHelp} error={errors.domains} required>
-            <TextInput
-              id="site-domains"
-              value={form.domains}
-              mono
-              list={domainOptions.length > 0 ? 'site-domain-options' : undefined}
-              onChange={handleDomainsChange}
-            />
-            {domainOptions.length > 0 ? (
-              <datalist id="site-domain-options">
-                {domainOptions.map((domain) => (
-                  <option key={domain} value={domain} />
-                ))}
-              </datalist>
-            ) : null}
-          </Field>
-          <Field
-            id="site-port"
-            label={zh.sites.listenPort}
-            help={zh.sites.listenPortHelp}
-            error={portFieldError}
-            required
-          >
-            <NumberInput
-              id="site-port"
-              value={form.listenPort}
-              min={1}
-              max={65535}
-              invalid={Boolean(portFieldError)}
-              onChange={(value) => onChange({ listenPort: value })}
-            />
-          </Field>
-          {node?.openPorts && node.openPorts.length > 0 ? (
-            <OpenPortPicker
-              hubId={hubId}
-              openPorts={node.openPorts}
-              proto="tcp"
-              usedPorts={usedTcpPorts}
-              currentPort={form.listenPort}
-              onSelect={(port) => onChange({ listenPort: port })}
-            />
-          ) : null}
-          {portFieldError ? (
-            <Row gap={2}>
-              <Button
-                label={fmt(zh.sites.useRecommendedPort, { port: String(recommendedPort) })}
-                size="sm"
-                onClick={() => onChange({ listenPort: recommendedPort })}
-              />
-            </Row>
-          ) : null}
+          <HostPortRow
+            host={
+              <Field id="site-domains" label={zh.fields.domains} help={zh.sites.domainsHelp} error={errors.domains} required>
+                <ComboInput
+                  id="site-domains"
+                  value={form.domains}
+                  options={domainOptions.map((domain) => ({ value: domain, label: domain }))}
+                  mono
+                  placeholder={node?.domain || 'app.example.com'}
+                  toggleAriaLabel="选择域名"
+                  invalid={Boolean(errors.domains)}
+                  onChange={handleDomainsChange}
+                />
+              </Field>
+            }
+            port={
+              <Field
+                id="site-port"
+                label={zh.sites.listenPort}
+                help={zh.sites.listenPortHelp}
+                error={portFieldError}
+                required
+              >
+                <PortComboInput
+                  id="site-port"
+                  value={form.listenPort}
+                  options={tcpPortOptions}
+                  placeholder={String(recommendedPort)}
+                  toggleAriaLabel="选择对外端口"
+                  invalid={Boolean(portFieldError)}
+                  emptyText={
+                    node?.openPorts && node.openPorts.length > 0
+                      ? fmt(zh.sites.openPortPickerNoFree, { proto: 'TCP' })
+                      : zh.sites.openPortPickerEmpty
+                  }
+                  onChange={(value) => onChange({ listenPort: value })}
+                />
+              </Field>
+            }
+            footer={
+              <>
+                {opsPortsPath && (!node?.openPorts || node.openPorts.length === 0) ? (
+                  <Row gap={2} wrap align="center">
+                    <span className="ui-field-help">{zh.sites.openPortPickerEmpty}</span>
+                    <Link to={opsPortsPath} label={zh.sites.openPortPickerManage} muted />
+                  </Row>
+                ) : null}
+                {portFieldError ? (
+                  <Row gap={2}>
+                    <Button
+                      label={fmt(zh.sites.useRecommendedPort, { port: String(recommendedPort) })}
+                      size="sm"
+                      onClick={() => onChange({ listenPort: recommendedPort })}
+                    />
+                  </Row>
+                ) : null}
+              </>
+            }
+          />
           <HostFirewallPortAlert
             hubId={hubId ?? ''}
             port={form.listenPort}
@@ -556,23 +587,6 @@ export function SiteDrawer({
 
         {form.kind === 'proxy' ? (
           <GroupCard title={zh.sites.groupProxy}>
-            <Field
-              id="site-target"
-              label={zh.sites.target}
-              help={peers.length > 0 ? zh.sites.targetHelp : zh.sites.targetHelpNoPeers}
-              required
-            >
-              <Select
-                id="site-target"
-                value={selectedTarget}
-                options={[
-                  ...peers.map((peer) => ({ value: peer.host, label: `${peer.name} · ${peer.host}` })),
-                  { value: 'local', label: zh.sites.targetLocal },
-                  { value: 'custom', label: zh.sites.targetCustom },
-                ]}
-                onChange={applyTarget}
-              />
-            </Field>
             {form.sourcePeer ? (
               <Field
                 id="site-source-peer"
@@ -585,45 +599,95 @@ export function SiteDrawer({
                 </div>
               </Field>
             ) : null}
-            {selectedTarget !== 'custom' ? (
-              <Field
-                id="site-target-port"
-                label={selectedTarget === 'local' ? zh.sites.localListenPort : zh.sites.targetPort}
-                help={
-                  selectedTarget === 'local'
-                    ? zh.sites.localListenPortHelp
-                    : peers.length > 0
-                      ? zh.sites.targetPortHelp
-                      : zh.sites.targetPortHelpNoPeers
+            {!useFullUpstream ? (
+              <HostPortRow
+                host={
+                  <Field
+                    id="site-target-host"
+                    label={zh.forwards.targetHost}
+                    help={peers.length > 0 ? zh.sites.targetHelp : zh.sites.targetHelpNoPeers}
+                    error={errors.upstreams}
+                    required
+                  >
+                    <ComboInput
+                      id="site-target-host"
+                      value={upstreamHost}
+                      options={targetHostOptions}
+                      mono
+                      placeholder="127.0.0.1"
+                      toggleAriaLabel="选择目标主机"
+                      invalid={Boolean(errors.upstreams)}
+                      onChange={(nextHost) => {
+                        const trimmed = nextHost.trim();
+                        if (/^(https?:\/\/|unix:)/i.test(trimmed) || trimmed.includes(',')) {
+                          onChange({ upstreams: nextHost });
+                          return;
+                        }
+                        onChange({ upstreams: joinUpstream(nextHost, upstreamPort) });
+                      }}
+                    />
+                  </Field>
                 }
-                error={errors.upstreams}
-                required
-              >
-                <NumberInput
-                  id="site-target-port"
-                  value={upstreamPort}
-                  min={1}
-                  max={65535}
-                  onChange={(value) =>
-                    onChange({ upstreams: joinUpstream(upstreamHost || '127.0.0.1', value) })
-                  }
-                />
-              </Field>
+                port={
+                  <Field
+                    id="site-target-port"
+                    label={zh.sites.targetPort}
+                    help={
+                      isLocalUpstreamHost(upstreamHost || '127.0.0.1')
+                        ? zh.sites.localListenPortHelp
+                        : zh.sites.targetPortHelpNoPeers
+                    }
+                    required
+                  >
+                    <PortComboInput
+                      id="site-target-port"
+                      value={upstreamPort}
+                      options={targetPortOptions}
+                      placeholder="8080"
+                      toggleAriaLabel="选择目标端口"
+                      invalid={Boolean(errors.upstreams)}
+                      onChange={(value) => onChange({ upstreams: joinUpstream(upstreamHost, value) })}
+                    />
+                  </Field>
+                }
+                footer={
+                  <Row gap={2} justify="start">
+                    <Button
+                      label="多上游 / HTTPS 上游格式"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setForceFullUpstream(true)}
+                    />
+                  </Row>
+                }
+              />
             ) : (
-              <Field
-                id="site-upstreams"
-                label={zh.sites.upstreams}
-                help={zh.sites.upstreamsHelp}
-                error={errors.upstreams}
-                required
-              >
-                <TextInput
+              <Stack gap={2}>
+                <Field
                   id="site-upstreams"
-                  value={form.upstreams}
-                  mono
-                  onChange={(value) => onChange({ upstreams: value })}
-                />
-              </Field>
+                  label={zh.sites.upstreams}
+                  help={zh.sites.upstreamsHelp}
+                  error={errors.upstreams}
+                  required
+                >
+                  <TextInput
+                    id="site-upstreams"
+                    value={form.upstreams}
+                    mono
+                    onChange={(value) => onChange({ upstreams: value })}
+                  />
+                </Field>
+                {!isComplexUpstream ? (
+                  <Row gap={2} justify="start">
+                    <Button
+                      label="切回地址 + 端口输入"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setForceFullUpstream(false)}
+                    />
+                  </Row>
+                ) : null}
+              </Stack>
             )}
           </GroupCard>
         ) : null}

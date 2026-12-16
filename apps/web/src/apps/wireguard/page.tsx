@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AgentState, AppConfig, Node, TaskResponse } from '@khc/contracts';
+import type { AgentState, AppConfig, Node, NodeOpenPortItem, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ApiError } from '../../data/client';
 import { createBootstrapCommand } from '../../data/agent';
 import { fetchAppConfig, fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import { nodeModeQueryOptions, saveWireGuardEnabled } from '../../data/mode';
+import { listOpenPortOptions } from '../../data/openPorts';
 import {
   CADDY_SITE_APP,
   envelopeErrorText,
@@ -68,14 +69,17 @@ import {
   Button,
   Checkbox,
   CodeBlock,
+  ComboInput,
   Tabs,
   Drawer,
   Field,
+  HostPortRow,
   InlineError,
   KeyValue,
   Link,
   NumberInput,
   PageHeader,
+  PortComboInput,
   Row,
   SecretField,
   Select,
@@ -87,6 +91,7 @@ import {
   downloadTextFile,
   useToast,
   type ColumnDef,
+  type ComboOption,
   type SyncStatusProps,
   type Tone,
 } from '../../ui';
@@ -1968,6 +1973,9 @@ export default function WireGuardPage() {
           canPause={Boolean(configState?.exists)}
           hubName={hubName}
           publicKey={config.interface.publicKey}
+          openPorts={hubQuery.data?.openPorts}
+          probedPublicIp={probedPublicIp}
+          nodeDomain={hubQuery.data?.domain ?? null}
           onChange={(next) => setIfaceForm({ ...ifaceForm, ...next })}
           onClose={() => setIfaceForm(null)}
           onSave={(apply) => void saveInterface(apply)}
@@ -2748,6 +2756,9 @@ function InterfaceDrawer({
   canPause,
   hubName,
   publicKey,
+  openPorts,
+  probedPublicIp,
+  nodeDomain,
   onChange,
   onClose,
   onSave,
@@ -2762,6 +2773,9 @@ function InterfaceDrawer({
   canPause: boolean;
   hubName: string;
   publicKey: string;
+  openPorts?: readonly NodeOpenPortItem[];
+  probedPublicIp?: string | null;
+  nodeDomain?: string | null;
   onChange: (patch: Partial<IfaceFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
@@ -2772,6 +2786,22 @@ function InterfaceDrawer({
   const currentSignature = interfaceSignature(form);
   const hasChanges = currentSignature !== form.savedSignature;
   const userEdited = currentSignature !== form.openedSignature;
+  const endpointPort = form.listenPort ?? 51820;
+  const endpointOptions: ComboOption[] = [
+    ...(form.endpointAutoHost
+      ? [{ value: `${form.endpointAutoHost}:${endpointPort}`, label: `${form.endpointAutoHost}:${endpointPort}`, description: '自动推荐' }]
+      : []),
+    ...(probedPublicIp && probedPublicIp !== form.endpointAutoHost
+      ? [{ value: `${probedPublicIp}:${endpointPort}`, label: `${probedPublicIp}:${endpointPort}`, description: '节点公网 IP' }]
+      : []),
+    ...(nodeDomain && nodeDomain !== form.endpointAutoHost
+      ? [{ value: `${nodeDomain}:${endpointPort}`, label: `${nodeDomain}:${endpointPort}`, description: '节点域名' }]
+      : []),
+  ];
+  const udpPortOptions = listOpenPortOptions({
+    openPorts,
+    proto: 'udp',
+  });
   const endpointHelp =
     form.endpointAuto && form.endpointAutoSource === 'ip'
       ? zh.wireguard.publicEndpointAutoIpHelp
@@ -2829,24 +2859,55 @@ function InterfaceDrawer({
             onChange={(value) => onChange({ address: value })}
           />
         </Field>
-        <Field id="iface-port" label={zh.wireguard.listenPort} error={errors.listenPort}>
-          <NumberInput
-            id="iface-port"
-            value={form.listenPort}
-            min={1}
-            max={65535}
-            onChange={(value) => {
-              const nextEndpoint = syncPublicEndpointPort(
-                form.publicEndpoint,
-                form.listenPort,
-                value,
-                form.endpointAutoHost,
-                form.endpointAuto,
-              );
-              onChange({ listenPort: value, publicEndpoint: nextEndpoint });
-            }}
-          />
-        </Field>
+        <HostPortRow
+          host={
+            <Field
+              id="iface-endpoint"
+              label={zh.wireguard.publicEndpoint}
+              help={endpointHelp}
+              error={errors.publicEndpoint}
+            >
+              <ComboInput
+                id="iface-endpoint"
+                value={form.publicEndpoint}
+                options={endpointOptions}
+                mono
+                placeholder={probedPublicIp ? `${probedPublicIp}:${endpointPort}` : 'vpn.example.com:51820'}
+                toggleAriaLabel="选择公网地址"
+                invalid={Boolean(errors.publicEndpoint)}
+                onChange={(value) =>
+                  onChange({
+                    publicEndpoint: value,
+                    endpointAuto: false,
+                    endpointAutoSource: null,
+                  })
+                }
+              />
+            </Field>
+          }
+          port={
+            <Field id="iface-port" label={zh.wireguard.listenPort} error={errors.listenPort}>
+              <PortComboInput
+                id="iface-port"
+                value={form.listenPort}
+                options={udpPortOptions}
+                placeholder="51820"
+                toggleAriaLabel="选择监听端口"
+                invalid={Boolean(errors.listenPort)}
+                onChange={(value) => {
+                  const nextEndpoint = syncPublicEndpointPort(
+                    form.publicEndpoint,
+                    form.listenPort,
+                    value,
+                    form.endpointAutoHost,
+                    form.endpointAuto,
+                  );
+                  onChange({ listenPort: value, publicEndpoint: nextEndpoint });
+                }}
+              />
+            </Field>
+          }
+        />
         <Field id="iface-mtu" label={zh.wireguard.mtu} error={errors.mtu}>
           <NumberInput
             id="iface-mtu"
@@ -2862,25 +2923,6 @@ function InterfaceDrawer({
             value={form.extIface}
             mono
             onChange={(value) => onChange({ extIface: value })}
-          />
-        </Field>
-        <Field
-          id="iface-endpoint"
-          label={zh.wireguard.publicEndpoint}
-          help={endpointHelp}
-          error={errors.publicEndpoint}
-        >
-          <TextInput
-            id="iface-endpoint"
-            value={form.publicEndpoint}
-            mono
-            onChange={(value) =>
-              onChange({
-                publicEndpoint: value,
-                endpointAuto: false,
-                endpointAutoSource: null,
-              })
-            }
           />
         </Field>
         <SecretField

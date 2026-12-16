@@ -47,6 +47,7 @@ import py_compile
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Mapping, Optional
@@ -1128,6 +1129,12 @@ class HostOps(Adapter):
         try:
             host = normalize_host(params.get("host") or (peer["host"] if peer else ""))
             port = self._port_param(params, peer["port"] if peer else DEFAULT_PORT)
+            verify = bool(params.get("verify"))
+            user = (
+                normalize_user(params.get("user") or (peer["user"] if peer else DEFAULT_USER))
+                if verify
+                else None
+            )
         except ValidationFailed as exc:
             return self._err("E_BAD_REQUEST", exc.message, peerId=peer_id or None)
 
@@ -1154,7 +1161,17 @@ class HostOps(Adapter):
         if configured_fingerprint:
             matches = configured_fingerprint in fingerprints
             changed = not matches
-        primary = keys[0]
+        primary = next((item for item in keys if item.get("type") == "ssh-ed25519"), keys[0])
+        extra: dict[str, Any] = {}
+        if verify and user is not None:
+            verified, verify_error, script_version = self._verify_peer_probe(
+                ctx, host=host, port=port, user=user, host_key=primary["key"]
+            )
+            extra = {
+                "verified": verified,
+                "verifyError": verify_error,
+                "scriptVersion": script_version,
+            }
         return self._ok(
             peerId=peer_id or None,
             host=host,
@@ -1168,6 +1185,72 @@ class HostOps(Adapter):
             configuredFingerprint=configured_fingerprint,
             matches=matches,
             changed=changed,
+            **extra,
+        )
+
+    def _verify_peer_probe(
+        self,
+        ctx: Ctx,
+        *,
+        host: str,
+        port: int,
+        user: str,
+        host_key: str,
+    ) -> tuple[bool, Optional[dict[str, str]], Optional[str]]:
+        """首次 TOFU 接入校验：用临时 known_hosts 试跑一次 ``ssh ... version``，确认私钥与脚本都已就绪。"""
+
+        if not os.path.isfile(self.key_path(ctx)):
+            return (
+                False,
+                {
+                    "code": "E_SSH_DENIED",
+                    "message": "Hub 运维密钥尚未初始化，请重新生成接入命令",
+                },
+                None,
+            )
+        mux_dir = os.path.join(ctx.data, "ssh")
+        ensure_dir(mux_dir, 0o700)
+        known_content = build_known_hosts(
+            {"probe": {"enabled": True, "host": host, "port": port, "hostKey": host_key}}
+        )
+        tmp_path: Optional[str] = None
+        started = _monotonic()
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=mux_dir,
+                prefix=".probe-kh-",
+                delete=False,
+            ) as handle:
+                handle.write(known_content)
+                tmp_path = handle.name
+            os.chmod(tmp_path, 0o600)
+            argv = self._ssh_argv(
+                ctx,
+                {"host": host, "port": port, "user": user},
+                "version",
+                known_hosts_path=tmp_path,
+            )
+            result = ctx.run(argv, input="{}", timeout=SSH_TIMEOUT, check=False)
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        interpreted = self._interpret_call(result, host, "version", False, {}, started)
+        if interpreted.get("ok") is True:
+            version = _text(interpreted.get("scriptVersion")) or _text(interpreted.get("v")) or None
+            return True, None, version
+        err = interpreted.get("error") if isinstance(interpreted.get("error"), Mapping) else {}
+        return (
+            False,
+            {
+                "code": _text(err.get("code")) or "E_BAD_REQUEST",
+                "message": _text(err.get("message")) or "Peer 运维连通校验失败",
+            },
+            None,
         )
 
     @staticmethod
@@ -1450,7 +1533,14 @@ class HostOps(Adapter):
     # ------------------------------------------------------------------
     # 动作：call（self 直接跑脚本 / peer 固定 SSH 参数）
     # ------------------------------------------------------------------
-    def _ssh_argv(self, ctx: Ctx, peer: Mapping[str, Any], verb: str) -> list[str]:
+    def _ssh_argv(
+        self,
+        ctx: Ctx,
+        peer: Mapping[str, Any],
+        verb: str,
+        *,
+        known_hosts_path: Optional[str] = None,
+    ) -> list[str]:
         mux_dir = os.path.join(ctx.data, "ssh")
         ensure_dir(mux_dir, 0o700)
         return [
@@ -1472,7 +1562,7 @@ class HostOps(Adapter):
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
-            f"UserKnownHostsFile={self.known_hosts_path(ctx)}",
+            f"UserKnownHostsFile={known_hosts_path or self.known_hosts_path(ctx)}",
             "-o",
             "ConnectTimeout=4",
             "-o",

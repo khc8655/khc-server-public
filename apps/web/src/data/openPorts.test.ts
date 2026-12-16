@@ -4,6 +4,7 @@ import {
   buildOpenPortPoolStatus,
   collectListeningItems,
   listAvailableOpenPorts,
+  listOpenPortOptions,
   mergeListeningIntoOpenPorts,
   normalizeOpenPortItems,
   parseOpenPortSpecs,
@@ -107,5 +108,15 @@ describe('openPorts 端口池工具函数', () => {
         limit: 8,
       }),
     ).toEqual([20000, 20002, 20003, 51820]);
+
+    const fullPool = [{ port: '8440-8460', proto: 'tcp' as const, note: '' }];
+    const fullOptions = listOpenPortOptions({
+      openPorts: fullPool,
+      proto: 'tcp',
+      usedPorts: [8442],
+    });
+    expect(fullOptions).toHaveLength(20);
+    expect(fullOptions[0]).toEqual({ value: '8440', label: '8440', description: 'TCP 空闲' });
+    expect(fullOptions[fullOptions.length - 1]?.value).toBe('8460');
   });
 });
