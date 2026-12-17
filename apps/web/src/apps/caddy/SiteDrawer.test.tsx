@@ -176,35 +176,41 @@ describe('站点抽屉上游配置（精简版）', () => {
     vi.unstubAllGlobals();
   });
 
-  it('本机目标使用「本机监听端口」并精简掉重复域名下拉、启用开关、向导横幅与只读上游灰框', async () => {
+  it('反代目标直接同行显示目标主机与目标端口，默认 127.0.0.1 并实时更新顶部路由预览', async () => {
     renderDrawer({ domains: 'svc.example.com', listenPort: 2083 });
 
-    expect((screen.getByLabelText('目标来源') as HTMLSelectElement).value).toBe('local');
-    expect(screen.queryByLabelText('上游来源')).toBeNull();
+    expect((screen.getByLabelText(/^目标主机/) as HTMLInputElement).value).toBe('127.0.0.1');
+    expect(screen.queryByLabelText('目标来源')).toBeNull();
     expect(screen.queryByLabelText(/从已有域名选择/)).toBeNull();
     expect(screen.queryByRole('button', { name: '打开安装并发布向导' })).toBeNull();
     expect(screen.queryByText('启用')).toBeNull();
-    expect(screen.queryByText('上游地址')).toBeNull();
     expect(document.getElementById('site-upstreams')).toBeNull();
 
-    const portInput = screen.getByLabelText(/^本机监听端口/) as HTMLInputElement;
+    const portInput = screen.getByLabelText(/^目标端口/) as HTMLInputElement;
     await userEvent.clear(portInput);
     await userEvent.type(portInput, '3430');
     expect(screen.getByText('127.0.0.1:3430')).toBeTruthy();
   });
 
-  it('目标指向 Peer 时不渲染向导与只读上游框，并实时更新顶部路由预览', async () => {
+  it('目标主机下拉可选 Peer 并实时更新预览，支持手输任意自定义地址', async () => {
     renderDrawer({ domains: 'svc.example.com', listenPort: 2083 });
-    await userEvent.selectOptions(screen.getByLabelText('目标来源'), '10.20.30.40');
+    await userEvent.click(screen.getByRole('button', { name: '选择目标主机' }));
+    await userEvent.click(screen.getByRole('option', { name: /10\.20\.30\.40/ }));
 
-    expect(screen.queryByRole('button', { name: '打开安装并发布向导' })).toBeNull();
     expect(document.getElementById('site-upstreams')).toBeNull();
-    expect(screen.getByText(/10\.20\.30\.40:/)).toBeTruthy();
+    expect((screen.getByLabelText(/^目标主机/) as HTMLInputElement).value).toBe('10.20.30.40');
+    await userEvent.type(screen.getByLabelText(/^目标端口/), '9000');
+    expect(screen.getByText('10.20.30.40:9000')).toBeTruthy();
+
+    // 支持直接手输其它内网/域名地址（无需切模式），且复杂多上游格式保留完整编辑入口
+    await userEvent.clear(screen.getByLabelText(/^目标主机/));
+    await userEvent.type(screen.getByLabelText(/^目标主机/), '192.168.1.10');
+    expect(screen.getByText('192.168.1.10:9000')).toBeTruthy();
   });
 
-  it('编辑已有站点展示「启用」开关，且路径路由收纳进「高级」；自定义上游才显示上游地址输入', async () => {
+  it('编辑已有站点展示「启用」开关，且路径路由收纳进「高级」；支持多上游切换', async () => {
     renderDrawer({ domains: 'new.example.com', listenPort: 2083 });
-    expect((screen.getByLabelText('目标来源') as HTMLSelectElement).value).toBe('local');
+    expect((screen.getByLabelText(/^目标主机/) as HTMLInputElement).value).toBe('127.0.0.1');
     expect(screen.getByLabelText('应用名称')).toBeTruthy();
     expect(screen.queryByText('路径路由')).toBeNull();
 
@@ -216,11 +222,13 @@ describe('站点抽屉上游配置（精简版）', () => {
       listenPort: 2083,
       upstreams: '192.168.1.10:8080',
     });
-    expect((screen.getByLabelText('目标来源') as HTMLSelectElement).value).toBe('custom');
-    expect(screen.queryByLabelText(/^本机监听端口/)).toBeNull();
-    expect(screen.getByLabelText(/^上游地址/)).toBeTruthy();
+    expect((screen.getByLabelText(/^目标主机/) as HTMLInputElement).value).toBe('192.168.1.10');
+    expect((screen.getByLabelText(/^目标端口/) as HTMLInputElement).value).toBe('8080');
     expect(screen.getByText('启用')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '打开安装并发布向导' })).toBeNull();
+    // 可按需切换为多上游格式输入
+    await userEvent.click(screen.getByRole('button', { name: /多上游/ }));
+    expect(screen.getByLabelText(/^上游地址/)).toBeTruthy();
     // 瘦身：精简掉低频企业反代细项与抽屉内重复删除
     expect(screen.getByLabelText('应用名称')).toBeTruthy();
     expect(screen.queryByLabelText('站点名称')).toBeNull();
@@ -313,10 +321,11 @@ describe('站点抽屉上游配置（精简版）', () => {
     );
 
     const domainInput = screen.getByLabelText(/^域名/) as HTMLInputElement;
-    expect(domainInput.getAttribute('list')).toBe('site-domain-options');
-    expect(document.querySelector('#site-domain-options option[value="hw.16666.cyou"]')).toBeTruthy();
+    expect(domainInput.getAttribute('role')).toBe('combobox');
+    await userEvent.click(screen.getByRole('button', { name: '选择域名' }));
+    expect(screen.getByRole('option', { name: 'hw.16666.cyou' })).toBeTruthy();
 
-    await userEvent.type(domainInput, 'hw.16666.cyou');
+    await userEvent.click(screen.getByRole('option', { name: 'hw.16666.cyou' }));
     expect((screen.getByLabelText(/^TLS 模式/) as HTMLSelectElement).value).toBe('manual');
     expect((screen.getByLabelText(/^证书/) as HTMLSelectElement).value).toBe('cert-wild');
 
@@ -358,7 +367,7 @@ describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
     expect(advancedSectionHasError({ name: 'bad', upstreams: 'bad' })).toBe(false);
   });
 
-  it('节点声明开放端口池后，在对外端口栏显示空闲快捷选填按钮并可一键填入', async () => {
+  it('节点声明开放端口池后，在对外端口下拉完整列出全部空闲端口并可一键填入', async () => {
     renderDrawer(
       { domains: 'svc.example.com', listenPort: 2083 },
       {
@@ -367,16 +376,17 @@ describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
           openPorts: [
             { port: '443', proto: 'both', note: 'web' },
             { port: '2053', proto: 'tcp', note: 'agent' },
-            { port: '8443', proto: 'tcp', note: 'alt' },
+            { port: '8440-8450', proto: 'tcp', note: 'pool' },
           ],
         },
       },
     );
-    expect(screen.getByText('已开放空闲端口')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '选择对外端口' }));
     // 2053 是节点 Agent 端口，应从候选里排除
-    expect(screen.queryByRole('button', { name: '2053' })).toBeNull();
-    const chip8443 = screen.getByRole('button', { name: '8443' });
-    await userEvent.click(chip8443);
-    expect((screen.getByLabelText(/^对外端口/) as HTMLInputElement).value).toBe('8443');
+    expect(screen.queryByRole('option', { name: /^2053\b/ })).toBeNull();
+    // 超过 8 个限制的 8449/8450 也应全部出现
+    expect(screen.getByRole('option', { name: /^8449\b/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('option', { name: /^8450\b/ }));
+    expect((screen.getByLabelText(/^对外端口/) as HTMLInputElement).value).toBe('8450');
   });
 });

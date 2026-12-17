@@ -1010,12 +1010,12 @@ describe('WireGuard 页', () => {
     expect(addPeerBtn.disabled).toBe(true);
     expect(within(pageHeader).queryByRole('button', { name: '更多操作' })).toBeNull();
 
-    // 添加转发目标来源下拉不应列出不可用的 WireGuard Peer
+    // 添加转发目标主机下拉不应列出不可用的 WireGuard Peer
     await userEvent.click(screen.getAllByRole('button', { name: '添加转发' })[0] as HTMLElement);
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing forward drawer');
-    const targetSelect = within(drawer).getByLabelText(/目标来源/);
-    expect(within(targetSelect).queryByRole('option', { name: /pixel-8/ })).toBeNull();
+    await userEvent.click(within(drawer).getByRole('button', { name: '选择目标主机' }));
+    expect(screen.queryByRole('option', { name: /pixel-8/ })).toBeNull();
   });
 
   it('未安装 WireGuard 且 0 Peer 时不渲染「还没有 Peer」空表重复引导', async () => {

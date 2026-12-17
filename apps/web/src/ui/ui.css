@@ -1267,6 +1267,102 @@
   display: inline-flex;
 }
 
+.ui-combo-wrap {
+  padding-right: var(--s1);
+}
+
+.ui-combo-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.ui-combo-toggle:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ui-combo-caret {
+  display: inline-flex;
+  transform: rotate(90deg);
+  transition: transform var(--t-base) var(--ease);
+}
+
+.ui-combo-toggle[aria-expanded='true'] .ui-combo-caret {
+  transform: rotate(-90deg);
+}
+
+.ui-combo-menu {
+  position: fixed;
+  max-width: min(360px, calc(100vw - var(--s4)));
+  max-height: var(--max-popover);
+  overflow: auto;
+  padding: var(--s1);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-overlay);
+  z-index: 22;
+}
+
+.ui-combo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s25);
+  width: 100%;
+  min-height: var(--h-control);
+  padding: var(--s1) var(--s2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-combo-item:hover,
+.ui-combo-item.is-active {
+  background: var(--surface-2);
+}
+
+.ui-combo-item.is-selected {
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+}
+
+.ui-combo-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-combo-item-desc {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-combo-empty {
+  padding: var(--s2) var(--s25);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
 .ui-textarea {
   width: 100%;
   padding: var(--s2) var(--s25);
@@ -2050,10 +2146,35 @@
   align-items: start;
 }
 
+.ui-host-port-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s15);
+}
+
+.ui-host-port-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 152px;
+  gap: var(--s25);
+  align-items: start;
+}
+
+.ui-host-port-host,
+.ui-host-port-port {
+  min-width: 0;
+}
+
+.ui-host-port-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s15);
+}
+
 @media (max-width: 639px) {
   .ui-drawer-grid-2,
   .ui-drawer-grid-proto,
-  .ui-drawer-grid-3 {
+  .ui-drawer-grid-3,
+  .ui-host-port-row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

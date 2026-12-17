@@ -245,6 +245,9 @@ export interface HostOpsProbe {
   hostKey: string;
   fingerprint: string;
   algorithm: string;
+  verified?: boolean;
+  verifyError?: HostOpsError | null;
+  scriptVersion?: string | null;
 }
 
 export interface HostOpsHubKey {
@@ -273,6 +276,8 @@ interface HostOpsEnvelope extends AgentEnvelope {
   hostKey?: unknown;
   fingerprint?: unknown;
   algorithm?: unknown;
+  verified?: unknown;
+  verifyError?: unknown;
   token?: unknown;
   result?: NonNullable<AgentEnvelope['result']> & Record<string, unknown>;
 }
@@ -701,7 +706,9 @@ export async function onboardHostOps(
 
 export async function probeHostOps(
   hubId: string,
-  params: { peerId: string } | { host: string; port?: number },
+  params:
+    | { peerId: string; verify?: boolean; user?: string }
+    | { host: string; port?: number; verify?: boolean; user?: string },
 ): Promise<HostOpsResult<HostOpsProbe>> {
   return hostOpsAction<HostOpsProbe>(hubId, 'probe', params);
 }
@@ -1396,6 +1403,18 @@ export function normalizeOnboard(data: unknown): HostOpsOnboard | null {
 
 export function normalizeProbe(data: unknown): HostOpsProbe | null {
   const record = asRecord(data);
+  const verified =
+    typeof record.verified === 'boolean' ? record.verified : undefined;
+  const rawVerifyErr = asRecord(record.verifyError);
+  const verifyError =
+    verified === false && asString(rawVerifyErr.code)
+      ? {
+          code: asString(rawVerifyErr.code),
+          message: asString(rawVerifyErr.message) || asString(rawVerifyErr.code),
+          details: null,
+        }
+      : null;
+  const scriptVersion = asString(record.scriptVersion) || null;
   // probe 返回 keys[]（每个类型一个）；优先 ed25519，否则取第一把。
   const keys = Array.isArray(record.keys)
     ? record.keys.flatMap((item) => {
@@ -1413,7 +1432,12 @@ export function normalizeProbe(data: unknown): HostOpsProbe | null {
       })
     : [];
   if (keys.length > 0) {
-    return keys.find((key) => key.algorithm.includes('ed25519')) ?? keys[0] ?? null;
+    const picked = keys.find((key) => key.algorithm.includes('ed25519')) ?? keys[0];
+    if (!picked) return null;
+    return {
+      ...picked,
+      ...(verified !== undefined ? { verified, verifyError, scriptVersion } : {}),
+    };
   }
   const fingerprint =
     asString(record.fingerprint) || asString(record.hostKeyFingerprint);
@@ -1423,6 +1447,7 @@ export function normalizeProbe(data: unknown): HostOpsProbe | null {
     hostKey,
     fingerprint,
     algorithm: asString(record.algorithm) || asString(record.type),
+    ...(verified !== undefined ? { verified, verifyError, scriptVersion } : {}),
   };
 }
 

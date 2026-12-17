@@ -315,3 +315,59 @@ export function listAvailableOpenPorts(opts: {
 
   return Array.from(picked).sort((a, b) => a - b).slice(0, limit);
 }
+
+export interface OpenPortOptionItem {
+  value: string;
+  label: string;
+  description: string;
+}
+
+/** 列出端口池内全部可用空闲端口供下拉选择（不再截断为 8 个）。 */
+export function listOpenPortOptions(opts: {
+  openPorts?: readonly NodeOpenPortItem[];
+  proto: 'tcp' | 'udp';
+  usedPorts?: ReadonlySet<number> | readonly number[];
+  minPort?: number;
+  maxPort?: number;
+  limit?: number;
+}): OpenPortOptionItem[] {
+  const openPorts = opts.openPorts ?? [];
+  if (openPorts.length === 0) return [];
+  const used =
+    opts.usedPorts instanceof Set
+      ? opts.usedPorts
+      : new Set<number>(opts.usedPorts ?? []);
+  const minPort = opts.minPort ?? 1;
+  const maxPort = opts.maxPort ?? 65535;
+  const limit = opts.limit ?? MAX_OPEN_PORTS;
+  const noteByPort = new Map<number, string>();
+
+  for (const item of openPorts) {
+    if (!specMatchesProto(item.proto, opts.proto)) continue;
+    const bounds = portSpecBounds(item.port);
+    if (!bounds) continue;
+    const start = Math.max(bounds.start, minPort);
+    const end = Math.min(bounds.end, maxPort);
+    if (start > end) continue;
+    const note = item.note.trim();
+    for (let port = start; port <= end; port += 1) {
+      if (used.has(port)) continue;
+      if (!noteByPort.has(port) || (note && !noteByPort.get(port))) {
+        noteByPort.set(port, note);
+      }
+      if (noteByPort.size >= limit * 2) break;
+    }
+  }
+
+  return Array.from(noteByPort.keys())
+    .sort((a, b) => a - b)
+    .slice(0, limit)
+    .map((port) => {
+      const note = noteByPort.get(port) ?? '';
+      return {
+        value: String(port),
+        label: String(port),
+        description: note || `${opts.proto.toUpperCase()} 空闲`,
+      };
+    });
+}

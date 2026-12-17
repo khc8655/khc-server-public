@@ -167,6 +167,7 @@ let pfInstalled = true;
 /** socat 是否在节点上；false 时给出「安装 socat」入口。 */
 let socatOk = true;
 let wgPeersOverride: typeof wireguardApp.config.peers | null = null;
+let nodeOpenPortsOverride: { port: string; proto: 'tcp' | 'udp' | 'both'; note: string }[] = [];
 let currentApp = app();
 let requests: { url: string; init?: RequestInit }[] = [];
 
@@ -179,6 +180,7 @@ function mockApi() {
   pfInstalled = true;
   socatOk = true;
   wgPeersOverride = null;
+  nodeOpenPortsOverride = [];
   currentApp = app();
   requests = [];
   vi.stubGlobal(
@@ -187,8 +189,8 @@ function mockApi() {
       const url = String(input);
       requests.push({ url, init });
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
-      if (url === '/api/v1/nodes') return json({ nodes: [node] });
-      if (url === '/api/v1/nodes/tyo-1') return json({ node });
+      if (url === '/api/v1/nodes') return json({ nodes: [{ ...node, openPorts: nodeOpenPortsOverride }] });
+      if (url === '/api/v1/nodes/tyo-1') return json({ node: { ...node, openPorts: nodeOpenPortsOverride } });
       if (url === '/api/v1/nodes/tyo-1/mode') {
         return json({
           nodeId: 'tyo-1',
@@ -202,7 +204,7 @@ function mockApi() {
       }
       if (url === '/api/v1/nodes/tyo-1/overview') {
         return json({
-          node,
+          node: { ...node, openPorts: nodeOpenPortsOverride },
           ...state(emptyMode),
           overview: {
             apps: { online: 0, total: 0, issues: [], staticCount: 0, redirectCount: 0, items: [] },
@@ -383,17 +385,24 @@ describe('网络页 · 端口转发卡', () => {
     expect(body.config.forwards.find((item) => item.name === 'web')?.listenPort).toBe(8080);
   });
 
-  it('目标来源选择「自定义」后可编辑目标主机', async () => {
+  it('目标主机可直接输入与下拉选本机或 Peer，无需先切自定义模式', async () => {
     await renderWireGuard();
     await userEvent.click((await screen.findAllByText('ssh'))[0] as HTMLElement);
 
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing forward drawer');
-    fireEvent.change(within(drawer).getByLabelText(/目标来源/), { target: { value: 'custom' } });
-
-    const target = await within(drawer).findByLabelText('目标主机');
+    const target = within(drawer).getByLabelText(/^目标主机/) as HTMLInputElement;
     expect(target.tagName).toBe('INPUT');
-    expect((target as HTMLInputElement).value).toBe('10.99.0.2');
+    expect(target.value).toBe('10.99.0.2');
+
+    // 点开下拉能看见默认本机与全部 Peer，即使当前框内已有值也不会被过滤隐藏
+    await userEvent.click(within(drawer).getByRole('button', { name: '选择目标主机' }));
+    expect(screen.getByRole('option', { name: /127\.0\.0\.1/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('option', { name: /127\.0\.0\.1/ }));
+    expect(target.value).toBe('127.0.0.1');
+
+    fireEvent.change(target, { target: { value: '10.20.30.40' } });
+    expect(target.value).toBe('10.20.30.40');
   });
 
   it('保留端口与自环目标在表单层被拦截', async () => {
@@ -563,5 +572,26 @@ describe('网络页 · 端口转发卡', () => {
       expect(latestSshRow?.querySelector('.ui-dot-pulse')).toBeNull();
     });
     expect(currentApp.config.forwards.find((f) => f.name === 'ssh')?.enabled).toBe(true);
+  });
+
+  it('端口池超过 8 个空闲端口时，添加转发「对外端口」默认带入首个空闲并完整下拉全部端口', async () => {
+    nodeOpenPortsOverride = [
+      { port: '8440-8450', proto: 'tcp', note: 'pool-1' },
+      { port: '9000-9008', proto: 'tcp', note: 'pool-2' },
+    ];
+    await renderWireGuard();
+    await userEvent.click((await screen.findAllByRole('button', { name: '添加转发' }))[0] as HTMLElement);
+
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing forward drawer');
+    const portInput = within(drawer).getByLabelText(/^对外端口/) as HTMLInputElement;
+    // 默认带入首个可用空闲端口
+    expect(portInput.value).toBe('8440');
+
+    await userEvent.click(within(drawer).getByRole('button', { name: '选择对外端口' }));
+    expect(screen.getByRole('option', { name: /^8448\b/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /^9008\b/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('option', { name: /^9008\b/ }));
+    expect(portInput.value).toBe('9008');
   });
 });

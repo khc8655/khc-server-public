@@ -1,6 +1,6 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2026-12-16 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
@@ -252,7 +252,7 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 | 动作 | 模式 | 说明 |
 |---|---|---|
 | `hub_pubkey` | sync 读 | Hub 运维公钥 |
-| `probe` | sync 读 | `ssh-keyscan` 取 Peer 主机密钥指纹，供首次接入时人工核对 |
+| `probe` | sync 读 | `ssh-keyscan` 取 Peer 主机密钥指纹；传入 `verify: true` 时用临时 `known_hosts` 试跑一次 `version` 验证接入就绪 |
 | `call` | sync，读/写由动词决定 | `{ target: "self" \| "<peerId>", verb, params }`；写动词记审计（target、verb、参数摘要、结果） |
 | `install_nftables` | task 写（仅 Hub `self`） | 固定白名单调用 `khc.pkg.ensure_packages(["nftables"])` 安装系统包，不接受外部包名参数；Peer 目标返回 `E_PEER_FORBIDDEN` |
 
@@ -283,10 +283,9 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 
 ## 9. 首次接入流程（每台 Peer 一次）
 
-1. 界面“运维”标签显示“未接入”，点“接入”；
-2. 界面展示**一条命令**（内含脚本、Hub 公钥、Hub WG IP，`gzip` + `base64` 内联，不依赖任何下载）；主人复制后在 Peer 上以 root 执行一次。命令**首步做 `python3` 前置检查**，缺失时打印安装提示并以 `exit 90` 中止（不落地半截配置）；随后创建 `<ssh-user>`、写 sudoers（`visudo -c` 校验）、放置脚本、写入受限公钥；命令整体必须小于内核单参数上限（`MAX_ARG_STRLEN` 128 KiB），超过时返回 `E_COMMAND_TOO_LONG` 而不是给出一条必然失败的命令；
-3. 界面调用 `probe` 显示 Peer 主机密钥指纹，主人确认后写入配置（plan/apply）；
-4. 自动调用 `version` + `status`，成功即接入完成。
+1. 未接入 Peer 打开「运维」标签后，自动生成并展示**一条命令**（内含脚本、Hub 公钥、Hub WG IP，`gzip` + `base64` 内联，不依赖任何下载；WireGuard 未上线且非自持私钥时自动前置幂等 WG 安装脚本）。主人复制后在 Peer 上以 root 执行一次。命令**首步做 `python3` 前置检查**，缺失时打印安装提示并以 `exit 90` 中止（不落地半截配置）；随后创建 `<ssh-user>`、写 sudoers（`visudo -c` 校验）、放置脚本、写入受限公钥；命令整体必须小于内核单参数上限（`MAX_ARG_STRLEN` 128 KiB），超过时返回 `E_COMMAND_TOO_LONG` 而不是给出一条必然失败的命令；
+2. 面板通过 `probe(..., { verify: true })`（TOFU 首次接入）检查 SSH 连通与 `khc-host version`；真正就绪后自动保存 `hostKey` 并写入配置（plan/apply），直接进入运维面板，不再需要人工核对指纹（后续密钥变更仍按 `E_HOSTKEY_CHANGED` 拦截）。
+3. 自动拉取 `status`，显示 Peer 运维状态。
 
 卸载命令同样在界面提供：删受限公钥、脚本、sudoers、`<ssh-user>`、`khc_fw` 表与 `khc-fw.service`。
 

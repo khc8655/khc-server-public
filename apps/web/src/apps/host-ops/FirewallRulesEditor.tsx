@@ -1,5 +1,11 @@
 import type { HostOpsFirewallRule } from '../../data/hostOps';
-import { Badge, Banner, Button, Field, InlineError, Row, Select, Stack, TextInput } from '../../ui';
+import { Badge, Banner, Button, ComboInput, Field, InlineError, Row, Select, Stack, TextInput } from '../../ui';
+
+const FIREWALL_SOURCE_OPTIONS = [
+  { value: '0.0.0.0/0', label: '0.0.0.0/0', description: '全部 IPv4 来源' },
+  { value: '::/0', label: '::/0', description: '全部 IPv6 来源' },
+  { value: '10.99.0.0/24', label: '10.99.0.0/24', description: 'WireGuard 内网段' },
+];
 import { zh, fmt } from '../../i18n/zh';
 import { portError, sourceError, type FirewallFieldErrors } from './firewallPreview';
 
@@ -185,12 +191,14 @@ export function FirewallRulesEditor({
                           : undefined
                       }
                     >
-                      <TextInput
+                      <ComboInput
                         id={`hostops-fw-source-${index}`}
                         ariaLabel={zh.hostOps.firewallRules.source}
                         placeholder={zh.hostOps.firewallRules.sourcePlaceholder}
                         mono
                         value={rule.source}
+                        options={FIREWALL_SOURCE_OPTIONS}
+                        toggleAriaLabel="选择常用来源网段"
                         invalid={Boolean(errors?.source)}
                         onChange={(value) => onUpdate(rule.id, { source: value })}
                       />

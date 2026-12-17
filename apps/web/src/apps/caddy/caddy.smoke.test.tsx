@@ -327,7 +327,7 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     await userEvent.click(screen.getByRole('button', { name: '添加站点' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.type(within(drawer).getByLabelText(/^域名/), 'bad.example.com');
-    const targetPort = within(drawer).getByLabelText(/^本机监听端口/) as HTMLInputElement;
+    const targetPort = within(drawer).getByLabelText(/^目标端口/) as HTMLInputElement;
     await userEvent.clear(targetPort);
     await userEvent.type(targetPort, '9999');
 
@@ -348,7 +348,7 @@ describe('站点抽屉与列表交互规范（T3）', () => {
     await userEvent.click(screen.getByRole('button', { name: '添加站点' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.type(within(drawer).getByLabelText(/^域名/), 'draft.example.com');
-    const targetPort = within(drawer).getByLabelText(/^本机监听端口/) as HTMLInputElement;
+    const targetPort = within(drawer).getByLabelText(/^目标端口/) as HTMLInputElement;
     await userEvent.clear(targetPort);
     await userEvent.type(targetPort, '9100');
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
@@ -494,7 +494,8 @@ describe('应用页分段与本机监听端口（U3）', () => {
     expect((document.getElementById('site-name') as HTMLInputElement).value).toBe('node');
     expect((document.getElementById('site-domains') as HTMLInputElement).value).toBe('vm.example.com');
     expect((document.getElementById('site-port') as HTMLInputElement).value).toBe('8443');
-    expect((document.getElementById('site-upstreams') as HTMLInputElement).value).toBe('[::1]:9500');
+    expect((document.getElementById('site-target-host') as HTMLInputElement).value).toBe('[::1]');
+    expect((document.getElementById('site-target-port') as HTMLInputElement).value).toBe('9500');
   });
 
   it('站点表指向目标与访问链接：宽屏独立列，窄屏并入应用列第二段（390 不丢项）', async () => {
@@ -539,7 +540,7 @@ describe('应用页分段与本机监听端口（U3）', () => {
     expect((within(drawer).getByLabelText('对外端口') as HTMLInputElement).value).toBe('2083');
 
     await userEvent.type(within(drawer).getByLabelText(/^应用名称/), 'magpie');
-    const targetPort = within(drawer).getByLabelText(/^本机监听端口/) as HTMLInputElement;
+    const targetPort = within(drawer).getByLabelText(/^目标端口/) as HTMLInputElement;
     await userEvent.clear(targetPort);
     await userEvent.type(targetPort, '3430');
 
@@ -792,7 +793,7 @@ describe('应用页分段与本机监听端口（U3）', () => {
     await userEvent.click(await screen.findByRole('button', { name: '添加站点' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.type(within(drawer).getByLabelText(/^应用名称/), 'magpie');
-    const targetPort = within(drawer).getByLabelText(/^本机监听端口/) as HTMLInputElement;
+    const targetPort = within(drawer).getByLabelText(/^目标端口/) as HTMLInputElement;
     await userEvent.clear(targetPort);
     await userEvent.type(targetPort, '3430');
 
