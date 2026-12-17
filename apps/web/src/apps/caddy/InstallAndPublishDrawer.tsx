@@ -880,6 +880,12 @@ export function InstallAndPublishDrawer({
                       id={id}
                       value={val}
                       options={paramPortOptions}
+                      layout="grid"
+                      summary={
+                        paramPortOptions.length > 0
+                          ? `空闲端口（${paramPortOptions.length}）· 输入可筛选`
+                          : undefined
+                      }
                       min={param.min ?? 1}
                       max={param.max ?? 65535}
                       toggleAriaLabel={`选择${label}`}
@@ -1138,6 +1144,12 @@ export function InstallAndPublishDrawer({
                                         id={`wizard-listen-port-${ep.id}`}
                                         value={caddyPorts[ep.id] ?? null}
                                         options={portOptions}
+                                        layout="grid"
+                                        summary={
+                                          portOptions.length > 0
+                                            ? `空闲端口（${portOptions.length}）· 输入可筛选`
+                                            : undefined
+                                        }
                                         toggleAriaLabel="选择对外端口"
                                         invalid={Boolean(epState?.listenError)}
                                         onChange={(val) =>

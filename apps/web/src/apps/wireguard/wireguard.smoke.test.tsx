@@ -595,9 +595,11 @@ describe('WireGuard 页', () => {
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing peer drawer');
 
-    // 默认必须是仅 Hub（新建 Peer 不该被动看到别人），出网保持原状
-    expect((within(drawer).getByLabelText('可达范围') as HTMLSelectElement).value).toBe('hub');
-    expect((within(drawer).getByLabelText('出网方式') as HTMLSelectElement).value).toBe('internal');
+    // 默认必须是仅 Hub（新建 Peer 不该被动看到别人），出网方式收进高级区且默认安全值
+    const reachGroup = within(drawer).getByRole('group', { name: '可达范围' });
+    expect(within(reachGroup).getByRole('button', { name: '仅 Hub' }).getAttribute('aria-pressed')).toBe('true');
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+    expect(within(drawer).getByLabelText('出网方式').getAttribute('data-value')).toBe('internal');
   });
 
   it('「全部流量走 Hub」置灰不可选（出网问题未解决前不开放）', async () => {
@@ -611,15 +613,16 @@ describe('WireGuard 页', () => {
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing peer drawer');
 
-    const select = within(drawer).getByLabelText('出网方式') as HTMLSelectElement;
-    const option = Array.from(select.options).find((item) => item.value === 'all');
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+    const select = within(drawer).getByLabelText('出网方式');
+    await userEvent.click(select);
+    const option = (await screen.findByRole('option', { name: /暂不可用/ })) as HTMLButtonElement;
     expect(option).toBeTruthy();
-    expect(option?.disabled).toBe(true);
-    expect(option?.textContent).toContain('暂不可用');
+    expect(option.disabled).toBe(true);
 
-    // 选中被禁用的选项不会改变值，也不会弹确认框
-    await userEvent.selectOptions(select, 'all');
-    expect(select.value).toBe('internal');
+    // 点击被禁用的选项不会改变值，也不会弹确认框
+    await userEvent.click(option);
+    expect(select.getAttribute('data-value')).toBe('internal');
   });
 
   it('Peer 抽屉高级区可发起轮换密钥，确认按钮禁用', async () => {
@@ -813,10 +816,10 @@ describe('WireGuard 页', () => {
 
     const drawer = (await screen.findAllByRole('dialog')).at(-1);
     if (!drawer) throw new Error('missing peer drawer');
-    const reachSelect = within(drawer).getByLabelText('可达范围') as HTMLSelectElement;
-    expect(reachSelect.value).toBe('all');
+    const reachGroup = within(drawer).getByRole('group', { name: '可达范围' });
+    expect(within(reachGroup).getByRole('button', { name: 'Hub + 所有 Peer' }).getAttribute('aria-pressed')).toBe('true');
 
-    await userEvent.selectOptions(reachSelect, 'hub');
+    await userEvent.click(within(reachGroup).getByRole('button', { name: '仅 Hub' }));
     await userEvent.click(within(drawer).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
@@ -832,7 +835,8 @@ describe('WireGuard 页', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: '编辑' }));
     const reopened = (await screen.findAllByRole('dialog')).at(-1);
     if (!reopened) throw new Error('missing reopened peer drawer');
-    expect((within(reopened).getByLabelText('可达范围') as HTMLSelectElement).value).toBe('hub');
+    const reopenedGroup = within(reopened).getByRole('group', { name: '可达范围' });
+    expect(within(reopenedGroup).getByRole('button', { name: '仅 Hub' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('0168-hk 回归：域名节点公网地址留空时首添 Peer 自动带入公网 IP:51820 且无报错', async () => {

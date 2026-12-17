@@ -326,10 +326,12 @@ describe('添加节点：统一接入表单', () => {
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'node-9');
     await userEvent.click(screen.getByRole('button', { name: '域名（HTTPS）' }));
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
-    await userEvent.selectOptions(await screen.findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    await userEvent.click(await screen.findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /manual\.example\.com/ }));
 
-    expect((screen.getByLabelText('Agent 监听端口') as HTMLSelectElement).value).toBe('2053');
+    expect(screen.getByLabelText('Agent 监听端口').getAttribute('data-value')).toBe('2053');
     expect(
       (screen.getByLabelText('Agent 接入地址（自动生成）') as HTMLInputElement).value,
     ).toBe('https://manual.example.com:2053');
@@ -421,7 +423,8 @@ describe('添加节点：统一接入表单', () => {
     // 有账户时默认「已有解析记录」，可显式切到手填。
     await userEvent.click(await screen.findByRole('button', { name: '手动输入域名' }));
     await userEvent.type(await screen.findByLabelText('域名'), 'custom.example.org');
-    await userEvent.selectOptions(screen.getByLabelText('Agent 监听端口'), '8443');
+    await userEvent.click(screen.getByLabelText('Agent 监听端口'));
+    await userEvent.click(await screen.findByRole('option', { name: '8443' }));
 
     expect((screen.getByLabelText('Agent 接入地址（自动生成）') as HTMLInputElement).value).toBe(
       'https://custom.example.org:8443',
@@ -478,8 +481,9 @@ describe('添加节点：统一接入表单', () => {
     zones = [{ id: 'z1', name: 'example.com', accountId: 'acc-1', accountName: '主账号' }];
     await userEvent.click(screen.getByRole('button', { name: '刷新域名' }));
 
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
-    expect((screen.getByLabelText('Zone') as HTMLSelectElement).value).toBe('z1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    expect(screen.getByLabelText('Zone').getAttribute('data-value')).toBe('z1');
     // 从手动域名切回「已有解析记录」应清掉手填域名，不串台
     await userEvent.click(screen.getByRole('button', { name: '手动输入域名' }));
     await userEvent.type(await screen.findByLabelText('域名'), 'stale.other.net');
@@ -487,7 +491,8 @@ describe('添加节点：统一接入表单', () => {
     await userEvent.click(within(sourceGroup).getByRole('button', { name: '已有解析记录' }));
     expect(screen.queryByDisplayValue('stale.other.net')).toBeNull();
 
-    await userEvent.selectOptions(await screen.findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await screen.findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /app\.example\.com/ }));
     expect((screen.getByLabelText('Agent 接入地址（自动生成）') as HTMLInputElement).value).toBe(
       'https://app.example.com:2053',
     );
@@ -522,7 +527,8 @@ describe('添加节点：统一接入表单', () => {
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'node-9');
     await userEvent.click(screen.getByRole('button', { name: '域名（HTTPS）' }));
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
 
     // 该 Zone 没有 A/AAAA 记录：不让人卡在这里，直接给切换到手动输入的入口
     expect(await screen.findByText(/该 Zone 下还没有可用的 A\/AAAA 记录/)).toBeTruthy();
@@ -571,8 +577,10 @@ describe('添加节点：统一接入表单', () => {
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'node-9');
     await userEvent.click(screen.getByRole('button', { name: '域名（HTTPS）' }));
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
-    await userEvent.selectOptions(await screen.findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    await userEvent.click(await screen.findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /app\.example\.com/ }));
 
     // 已移除「自动发布 HTTPS」与「+ 新建解析记录」
     expect(screen.queryByText(/安装完成后自动发布 HTTPS/)).toBeNull();
@@ -580,8 +588,8 @@ describe('添加节点：统一接入表单', () => {
     expect(screen.queryByRole('button', { name: '+ 新建解析记录' })).toBeNull();
 
     // 自动匹配并选中面板证书
-    const certSelect = (await screen.findByLabelText(/控制通道证书/)) as HTMLSelectElement;
-    await waitFor(() => expect(certSelect.value).toBe('cert-wild'));
+    const certSelect = await screen.findByLabelText(/控制通道证书/);
+    await waitFor(() => expect(certSelect.getAttribute('data-value')).toBe('cert-wild'));
 
     await submitCreate();
     const createReq = requests.find(
@@ -628,8 +636,10 @@ describe('添加节点：统一接入表单', () => {
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'node-9');
     await userEvent.click(screen.getByRole('button', { name: '域名（HTTPS）' }));
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
-    await userEvent.selectOptions(await screen.findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    await userEvent.click(await screen.findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /app\.example\.com/ }));
 
     expect(await screen.findByText('当前域名尚未匹配到面板证书')).toBeTruthy();
     expect(screen.getByRole('link', { name: '前往域名管理签发' })).toBeTruthy();
@@ -653,7 +663,8 @@ describe('添加节点：统一接入表单', () => {
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'node-9');
     await userEvent.click(screen.getByRole('button', { name: 'Tunnel' }));
-    await userEvent.selectOptions(await screen.findByLabelText('隧道配置'), 't1');
+    await userEvent.click(await screen.findByLabelText('隧道配置'));
+    await userEvent.click(await screen.findByRole('option', { name: /家庭出口/ }));
 
     expect((screen.getByLabelText('对外地址（自动生成）') as HTMLInputElement).value).toBe(
       'https://agent.example.com',
@@ -721,10 +732,8 @@ describe('添加节点：统一接入表单', () => {
     await userEvent.click(screen.getByRole('button', { name: 'IP 直连' }));
     await userEvent.type(screen.getByLabelText('主机 / IP'), '198.51.100.20');
     await userEvent.click(screen.getByRole('checkbox', { name: /我确认这是明文 HTTP/ }));
-    await userEvent.selectOptions(
-      await screen.findByLabelText('自动创建 DNS 记录（可选）'),
-      'z1',
-    );
+    await userEvent.click(await screen.findByLabelText('自动创建 DNS 记录（可选）'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
     await submitCreate();
 
     await screen.findByText('节点已创建');
@@ -823,8 +832,10 @@ describe('添加节点：统一接入表单', () => {
     await openCreateDrawer();
 
     await userEvent.type(screen.getByLabelText('节点名称'), 'edge-node');
-    await userEvent.selectOptions(await screen.findByLabelText('Zone'), 'z1');
-    await userEvent.selectOptions(await screen.findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await screen.findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    await userEvent.click(await screen.findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /edge\.example\.com/ }));
 
     const dialog = screen.getByRole('dialog');
     await waitFor(() => {

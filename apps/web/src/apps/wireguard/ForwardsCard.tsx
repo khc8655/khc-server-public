@@ -49,6 +49,7 @@ import { zh, fmt } from '../../i18n/zh';
 import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { installTaskText } from '../installTaskText';
 import { listAvailableOpenPorts } from '../../data/openPorts';
+import { CADDY_SITE_APP, caddyConfigQueryOptions } from '../../data/sites';
 import {
   ForwardDrawer,
   buildForward,
@@ -132,18 +133,28 @@ export function ForwardsCard({
   // 未配置 port-forward 时不预取配置（避免每次打开内网穿透页产生 404 噪音）；
   // 已配置或应用清单读取失败时才按需拉取。
   const forwardConfigured = appConfigs.some((item) => item.app === PORT_FORWARD_APP);
+  const caddyConfigured = appConfigs.some((item) => item.app === CADDY_SITE_APP);
   const configQuery = useQuery({
     ...forwardConfigQueryOptions(hubId),
     enabled: hasAppsError ? true : Boolean(forwardConfigured),
   });
+  const caddyQuery = useQuery({
+    ...caddyConfigQueryOptions(hubId),
+    enabled: hasAppsError ? true : Boolean(caddyConfigured),
+  });
   const liveState = stateQuery.data?.state as
     | {
         adapters?: { name: string; status?: Record<string, unknown> }[];
-        ops?: { network?: { listening?: { items?: { proto: string; port: number; process?: string }[] } } };
       }
     | undefined;
   const hubWgIp = wgSubnet ? wgSubnet.split('/')[0]?.trim() || undefined : undefined;
-  const listeningPorts = liveState?.ops?.network?.listening?.items ?? [];
+  const caddySites = (caddyQuery.data?.config.sites ?? [])
+    .filter((site) => site.enabled && Number.isInteger(site.listenPort) && site.listenPort > 0)
+    .map((site) => ({
+      name: site.name,
+      domain: site.domain || site.domains[0] || '',
+      listenPort: site.listenPort,
+    }));
   const runtime = liveState
     ? { reachable: true, error: null, status: normalizeForwardStatus(liveState.adapters ?? []) }
     : null;
@@ -810,19 +821,33 @@ export function ForwardsCard({
           offlineReason={writeDisabledReason}
           peers={peers}
           openPorts={hubQuery.data?.openPorts}
-          listeningPorts={listeningPorts}
-          usedPorts={[
-            ...config.forwards
-              .filter(
-                (item) =>
-                  item.name !== activeForm.originalName &&
-                  item.protocol === activeForm.protocol,
-              )
-              .map((item) => item.listenPort),
-            ...(stateQuery.data?.state?.ports ?? [])
-              .filter((p) => p.proto.toLowerCase().startsWith(activeForm.protocol))
-              .map((p) => p.port),
-          ]}
+          caddySites={caddySites}
+          usedPorts={(() => {
+            const editingRule =
+              activeForm.mode === 'edit'
+                ? config.forwards.find((item) => item.name === activeForm.originalName) ?? null
+                : null;
+            return [
+              ...config.forwards
+                .filter(
+                  (item) =>
+                    item.name !== activeForm.originalName &&
+                    item.protocol === activeForm.protocol,
+                )
+                .map((item) => item.listenPort),
+              ...(stateQuery.data?.state?.ports ?? [])
+                .filter(
+                  (p) =>
+                    p.proto.toLowerCase().startsWith(activeForm.protocol) &&
+                    !(
+                      editingRule &&
+                      editingRule.protocol === activeForm.protocol &&
+                      p.port === editingRule.listenPort
+                    ),
+                )
+                .map((p) => p.port),
+            ];
+          })()}
           onChange={(patch) => setForm((prev) => (prev ? { ...prev, ...patch } : prev))}
           onClose={closeDrawer}
           onSave={(apply) => void save(apply)}

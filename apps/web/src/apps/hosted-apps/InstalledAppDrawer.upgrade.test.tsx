@@ -286,8 +286,8 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     const secret = within(drawer).getByLabelText('访问密钥') as HTMLInputElement;
     expect(secret.type).toBe('password');
     expect(secret.placeholder).toBe('留空保持原值');
-    const verbose = within(drawer).getByLabelText('详细日志') as HTMLSelectElement;
-    expect(verbose.value).toBe('');
+    const verbose = within(drawer).getByLabelText('详细日志');
+    expect(verbose.getAttribute('data-value')).toBe('');
     expect(within(drawer).getByLabelText('访问地址')).toBeTruthy();
     expect(within(drawer).getByText('安装时自动推导，升级不会重新推导')).toBeTruthy();
 
@@ -320,7 +320,8 @@ describe('已装应用抽屉：升级沿用安装参数、单元状态与 v1 条
     expect(within(drawer).queryByText('请填写访问密钥')).toBeNull();
 
     await userEvent.clear(within(drawer).getByLabelText('端口'));
-    await userEvent.selectOptions(within(drawer).getByLabelText('详细日志'), '是');
+    await userEvent.click(within(drawer).getByLabelText('详细日志'));
+    await userEvent.click(await screen.findByRole('option', { name: '是' }));
     await userEvent.click(within(drawer).getByRole('button', { name: '确认更新' }));
     await waitFor(() => expect(upgradeCallsOf(calls)).toHaveLength(1));
     expect(upgradeCallsOf(calls)[0]!.body!.params!.values).toEqual({ verbose: true });

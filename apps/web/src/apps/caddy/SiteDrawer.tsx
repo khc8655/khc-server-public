@@ -9,6 +9,7 @@ import { DEFAULT_REDIRECT_CODE, parseList, type CaddySite } from '../../data/sit
 import { pickPreferredCertId } from '../../data/certs';
 import { hubStateQueryOptions } from '../../data/queries';
 import { listOpenPortOptions, normalizeListeningProto } from '../../data/openPorts';
+import { MIN_PUBLISH_PORT, RESERVED_PUBLISH_PORTS } from '../../data/services';
 import { paths } from '../../registry/routes';
 import { AdvancedSection } from '../../patterns';
 import {
@@ -24,6 +25,7 @@ import {
   NumberInput,
   PortComboInput,
   Row,
+  Segmented,
   Select,
   Stack,
   TextInput,
@@ -365,9 +367,37 @@ export function SiteDrawer({
     ((cachedState as unknown as {
       ops?: { network?: { listening?: { items?: { proto: string; port: number; process?: string }[] } } };
     })?.ops?.network?.listening?.items ?? []);
+  const cachedPorts = cachedState?.ports ?? [];
+  const excludedUpstreamPorts = new Set<number>([
+    ...RESERVED_PUBLISH_PORTS,
+    ...(nodeAgentPort !== null ? [nodeAgentPort] : []),
+    ...existingSites.map((site) => site.listenPort).filter((port) => Number.isInteger(port) && port > 0),
+    ...cachedPorts
+      .filter((entry) =>
+        ['caddy', 'caddy-site', 'port-forward', 'khc-agent'].includes(entry.app),
+      )
+      .map((entry) => entry.port),
+  ]);
+  const isFilteredInfraProcess = (processName?: string): boolean => {
+    const clean = (processName ?? '').trim().toLowerCase();
+    if (!clean) return false;
+    return (
+      clean === 'caddy' ||
+      clean === 'socat' ||
+      clean === 'sshd' ||
+      clean.startsWith('systemd') ||
+      clean.startsWith('khc')
+    );
+  };
   const targetPortOptions: ComboOption[] = isLocalUpstreamHost(upstreamHost || '127.0.0.1')
     ? localListeningItems
         .filter((item) => normalizeListeningProto(item.proto) === 'tcp')
+        .filter(
+          (item) =>
+            item.port >= MIN_PUBLISH_PORT &&
+            !excludedUpstreamPorts.has(item.port) &&
+            !isFilteredInfraProcess(item.process),
+        )
         .filter(
           (item, index, arr) =>
             arr.findIndex((other) => other.port === item.port) === index,
@@ -376,7 +406,7 @@ export function SiteDrawer({
         .map((item) => ({
           value: String(item.port),
           label: String(item.port),
-          description: item.process ? `本机监听 · ${item.process}` : '本机监听',
+          description: item.process ? `应用监听 · ${item.process}` : '应用监听',
         }))
     : [];
   const handleDomainsChange = (value: string) => {
@@ -489,8 +519,8 @@ export function SiteDrawer({
             />
           </Field>
           <Field id="site-kind" label={zh.sites.kind} help={zh.sites.kindHelp}>
-            <Select
-              id="site-kind"
+            <Segmented
+              ariaLabel={zh.sites.kind}
               value={form.kind}
               options={[
                 { value: 'proxy', label: zh.sites.kindProxy },
@@ -529,6 +559,12 @@ export function SiteDrawer({
                   id="site-port"
                   value={form.listenPort}
                   options={tcpPortOptions}
+                  layout="grid"
+                  summary={
+                    tcpPortOptions.length > 0
+                      ? `空闲端口（${tcpPortOptions.length}）· 输入可筛选`
+                      : undefined
+                  }
                   placeholder={String(recommendedPort)}
                   toggleAriaLabel="选择对外端口"
                   invalid={Boolean(portFieldError)}

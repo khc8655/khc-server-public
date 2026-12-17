@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { Node } from '@khc/contracts';
+import { hubStateQueryOptions } from '../../data/queries';
 import { SiteDrawer } from './SiteDrawer';
 import {
   advancedSectionHasError,
@@ -149,11 +150,33 @@ function renderDrawer(
     existingSites?: import('../../data/sites').CaddySite[];
     certificates?: { id: string; name: string; domains: string[]; notAfter: number | null }[];
     existingDomains?: string[];
+    listeningItems?: { proto: string; address: string; port: number; process?: string }[];
     saveError?: string | { message: string; details?: string | null; hint?: string | null } | null;
     errors?: SiteErrors;
   },
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (options?.listeningItems) {
+    client.setQueryData(hubStateQueryOptions(node.id).queryKey, {
+      reachable: true,
+      route: 'direct',
+      via: 'fetch',
+      error: null,
+      state: {
+        host: {},
+        adapters: [],
+        ports: [
+          { proto: 'tcp', port: 8440, app: 'caddy' },
+          { proto: 'tcp', port: 9000, app: 'port-forward' },
+        ],
+        ops: {
+          network: {
+            listening: { items: options.listeningItems },
+          },
+        },
+      },
+    });
+  }
   render(
     <QueryClientProvider client={client}>
       <Harness
@@ -326,8 +349,8 @@ describe('站点抽屉上游配置（精简版）', () => {
     expect(screen.getByRole('option', { name: 'hw.16666.cyou' })).toBeTruthy();
 
     await userEvent.click(screen.getByRole('option', { name: 'hw.16666.cyou' }));
-    expect((screen.getByLabelText(/^TLS 模式/) as HTMLSelectElement).value).toBe('manual');
-    expect((screen.getByLabelText(/^证书/) as HTMLSelectElement).value).toBe('cert-wild');
+    expect(screen.getByLabelText(/^TLS 模式/).getAttribute('data-value')).toBe('manual');
+    expect(screen.getByLabelText(/^证书/).getAttribute('data-value')).toBe('cert-wild');
 
     expect(screen.getByText('应用失败，已自动回滚：caddy reload 失败')).toBeTruthy();
     expect(screen.getByText(/caddy\.service is not active, cannot reload\./)).toBeTruthy();
@@ -388,5 +411,28 @@ describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
     expect(screen.getByRole('option', { name: /^8449\b/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('option', { name: /^8450\b/ }));
     expect((screen.getByLabelText(/^对外端口/) as HTMLInputElement).value).toBe('8450');
+  });
+
+  it('目标端口指向本机时过滤掉系统端口与 Caddy/Agent/socat 进程，仅留应用监听端口', async () => {
+    renderDrawer(
+      { domains: 'svc.example.com', listenPort: 8441 },
+      {
+        listeningItems: [
+          { proto: 'tcp', address: '0.0.0.0', port: 22, process: 'sshd' },
+          { proto: 'tcp', address: '127.0.0.53', port: 53, process: 'systemd-resolved' },
+          { proto: 'tcp', address: '127.0.0.1', port: 2019, process: 'caddy' },
+          { proto: 'tcp', address: '0.0.0.0', port: 2053, process: 'python3' },
+          { proto: 'tcp', address: '0.0.0.0', port: 8440, process: 'caddy' },
+          { proto: 'tcp', address: '0.0.0.0', port: 9000, process: 'socat' },
+          { proto: 'tcp', address: '0.0.0.0', port: 9120, process: 'hermes' },
+        ],
+      },
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: '选择目标端口' }));
+    expect(screen.getByRole('option', { name: /9120.*hermes/ })).toBeTruthy();
+    for (const noisePort of ['22', '53', '2019', '2053', '8440', '9000']) {
+      expect(screen.queryByRole('option', { name: new RegExp(`^${noisePort}\\b`) })).toBeNull();
+    }
   });
 });

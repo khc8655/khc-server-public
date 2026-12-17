@@ -348,12 +348,14 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     ).toBe('http://203.0.113.10:8880');
 
     await userEvent.click(within(dialog).getByRole('button', { name: '域名（HTTPS）' }));
-    await userEvent.selectOptions(await within(dialog).findByLabelText('Zone'), 'z1');
-    await userEvent.selectOptions(await within(dialog).findByLabelText('已有解析记录'), 'rec-1');
+    await userEvent.click(await within(dialog).findByLabelText('Zone'));
+    await userEvent.click(await screen.findByRole('option', { name: /example\.com/ }));
+    await userEvent.click(await within(dialog).findByLabelText('已有解析记录'));
+    await userEvent.click(await screen.findByRole('option', { name: /agent\.example\.com/ }));
     expect((within(dialog).getByLabelText('当前域名') as HTMLInputElement).value).toBe(
       'agent.example.com',
     );
-    expect((within(dialog).getByLabelText('Agent 监听端口') as HTMLSelectElement).value).toBe('2053');
+    expect(within(dialog).getByLabelText('Agent 监听端口').getAttribute('data-value')).toBe('2053');
     expect(
       (within(dialog).getByLabelText('Agent 接入地址（自动生成）') as HTMLInputElement).value,
     ).toBe('https://agent.example.com:2053');
@@ -511,7 +513,8 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(await screen.findByText(/cert-old/)).toBeTruthy();
     await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const dialog = await screen.findByRole('dialog');
-    await userEvent.selectOptions(await within(dialog).findByLabelText('控制通道证书'), 'cert-2');
+    await userEvent.click(await within(dialog).findByLabelText('控制通道证书'));
+    await userEvent.click(await screen.findByRole('option', { name: /cert-new/ }));
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
@@ -561,10 +564,8 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     await renderRoute('/hubs/tyo-1/settings');
     await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const offlineDialog = await screen.findByRole('dialog');
-    await userEvent.selectOptions(
-      await within(offlineDialog).findByLabelText('控制通道证书'),
-      'cert-1',
-    );
+    await userEvent.click(await within(offlineDialog).findByLabelText('控制通道证书'));
+    await userEvent.click(await screen.findByRole('option', { name: /cert-old/ }));
     await userEvent.click(within(offlineDialog).getByRole('button', { name: '保存' }));
     expect(await within(offlineDialog).findByText(/接入参数或证书已变更/)).toBeTruthy();
     expect(await within(offlineDialog).findByRole('button', { name: '我已完成安装' })).toBeTruthy();

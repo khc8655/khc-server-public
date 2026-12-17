@@ -167,6 +167,7 @@ let pfInstalled = true;
 /** socat 是否在节点上；false 时给出「安装 socat」入口。 */
 let socatOk = true;
 let wgPeersOverride: typeof wireguardApp.config.peers | null = null;
+let caddySitesOverride: { name: string; domain: string; listenPort: number; enabled: boolean }[] | null = null;
 let nodeOpenPortsOverride: { port: string; proto: 'tcp' | 'udp' | 'both'; note: string }[] = [];
 let currentApp = app();
 let requests: { url: string; init?: RequestInit }[] = [];
@@ -180,6 +181,7 @@ function mockApi() {
   pfInstalled = true;
   socatOk = true;
   wgPeersOverride = null;
+  caddySitesOverride = null;
   nodeOpenPortsOverride = [];
   currentApp = app();
   requests = [];
@@ -223,12 +225,31 @@ function mockApi() {
           ? { ...wireguardApp, config: { ...wireguardApp.config, peers: wgPeersOverride } }
           : wireguardApp;
         return json({
-          apps: [wg, currentApp],
+          apps: [
+            wg,
+            currentApp,
+            ...(caddySitesOverride
+              ? [{ app: 'caddy-site', schemaVersion: 1, config: { sites: caddySitesOverride }, rev: 1, appliedRev: 1, updatedAt: NOW }]
+              : []),
+          ],
           adapters: [
             { name: 'wireguard', version: '1.0.0', api: 1 },
             { name: 'port-forward', version: '1.0.0', api: 1 },
+            ...(caddySitesOverride ? [{ name: 'caddy-site', version: '1.0.0', api: 1 }] : []),
           ],
           adaptersError: null,
+        });
+      }
+      if (url === '/api/v1/nodes/tyo-1/apps/caddy-site') {
+        return json({
+          app: {
+            app: 'caddy-site',
+            schemaVersion: 1,
+            config: { sites: caddySitesOverride ?? [] },
+            rev: 1,
+            appliedRev: 1,
+            updatedAt: NOW,
+          },
         });
       }
       if (url === '/api/v1/nodes/tyo-1/apps/wireguard') {
@@ -593,5 +614,34 @@ describe('网络页 · 端口转发卡', () => {
     expect(screen.getByRole('option', { name: /^9008\b/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('option', { name: /^9008\b/ }));
     expect(portInput.value).toBe('9008');
+  });
+
+  it('目标端口在指向 127.0.0.1 时仅显示 Caddy 站点端口且精简主界面字段', async () => {
+    caddySitesOverride = [
+      { name: 'hermes-app', domain: 'ali.16666.cyou', listenPort: 8440, enabled: true },
+      { name: 'disabled-app', domain: 'off.example.com', listenPort: 8449, enabled: false },
+    ];
+    await renderWireGuard();
+    await userEvent.click((await screen.findAllByRole('button', { name: '添加转发' }))[0] as HTMLElement);
+
+    const drawer = (await screen.findAllByRole('dialog')).at(-1);
+    if (!drawer) throw new Error('missing forward drawer');
+
+    // 新建主表单精简：启用隐藏，监听地址/备注收纳进「高级」
+    expect(within(drawer).queryByText('监听地址')).toBeNull();
+    expect(within(drawer).queryByText('备注')).toBeNull();
+    expect(within(drawer).queryByText('启用')).toBeNull();
+    expect(within(drawer).getByRole('group', { name: '协议' })).toBeTruthy();
+
+    await userEvent.click(await within(drawer).findByRole('button', { name: '选择目标端口' }));
+    expect(await screen.findByRole('option', { name: /8440.*hermes-app/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /^22\b/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /^2019\b/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /^2053\b/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /^8449\b/ })).toBeNull();
+
+    await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));
+    expect(within(drawer).getByLabelText('监听地址')).toBeTruthy();
+    expect(within(drawer).getByLabelText(/^备注/)).toBeTruthy();
   });
 });

@@ -423,7 +423,7 @@ describe('C3 页面', () => {
     await userEvent.click(screen.getByRole('button', { name: '签发证书' }));
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => {
-      expect((within(dialog).getByLabelText('Cloudflare 账号') as HTMLSelectElement).value).toBe('acc_1');
+      expect(within(dialog).getByLabelText('Cloudflare 账号').getAttribute('data-value')).toBe('acc_1');
     });
     expect(within(dialog).queryByLabelText('节点')).toBeNull();
 
@@ -563,9 +563,10 @@ describe('C3 页面', () => {
     await userEvent.click(screen.getByRole('button', { name: '添加站点' }));
     const drawer = await screen.findByRole('dialog');
     expect(within(drawer).getAllByText('反代').length).toBeGreaterThan(0);
-    await userEvent.selectOptions(within(drawer).getByLabelText('类型'), 'static');
+    const kindGroup = within(drawer).getByRole('group', { name: '类型' });
+    await userEvent.click(within(kindGroup).getByRole('button', { name: '静态' }));
     expect(await within(drawer).findByText('根目录')).toBeTruthy();
-    await userEvent.selectOptions(within(drawer).getByLabelText('类型'), 'redirect');
+    await userEvent.click(within(kindGroup).getByRole('button', { name: '跳转' }));
     expect(await within(drawer).findByText('跳转目标')).toBeTruthy();
     await userEvent.click(within(drawer).getByRole('button', { name: '取消' }));
 
@@ -588,9 +589,13 @@ describe('C3 页面', () => {
     const drawer = screen.getAllByRole('dialog').at(-1);
     if (!drawer) throw new Error('missing site drawer');
     expect(within(drawer).queryByText('站点名称')).toBeNull();
-    await userEvent.selectOptions(within(drawer).getByLabelText('TLS 模式'), 'manual');
-    expect(within(drawer).getByLabelText('证书')).toBeTruthy();
-    expect(within(drawer).getAllByText(/blog.example.dev · 5 天后/).length).toBeGreaterThan(0);
+    await userEvent.click(within(drawer).getByLabelText('TLS 模式'));
+    await userEvent.click(await screen.findByRole('option', { name: '全局证书库' }));
+    const certSelect = within(drawer).getByLabelText('证书');
+    expect(certSelect).toBeTruthy();
+    await userEvent.click(certSelect);
+    expect(await screen.findByRole('option', { name: /blog\.example\.dev · 5 天后/ })).toBeTruthy();
+    await userEvent.click(certSelect);
 
     // 安全分组收进抽屉「高级」折叠区（ui-redesign ⑤）；已移除「启用观测入口」开关
     await userEvent.click(within(drawer).getByRole('button', { name: '高级' }));

@@ -8,6 +8,7 @@ import {
   NumberInput,
   PortComboInput,
   PortInput,
+  Select,
   TextInput,
 } from './forms';
 
@@ -116,5 +117,63 @@ describe('ComboInput / PortComboInput / HostPortRow', () => {
     const portInput = document.querySelector('#port-input') as HTMLInputElement;
     fireEvent.change(portInput, { target: { value: '9120' } });
     expect(onPortChange).toHaveBeenCalledWith(9120);
+  });
+
+  it('Select 使用与 ComboInput 一致的自绘 listbox 菜单并跳过禁用项', () => {
+    const onSelect = vi.fn();
+    render(
+      <Select
+        id="proto-select"
+        ariaLabel="协议"
+        value="tcp"
+        options={[
+          { value: 'tcp', label: 'TCP' },
+          { value: 'udp', label: 'UDP', description: '数据报' },
+          { value: 'quic', label: 'QUIC', disabled: true, description: '暂不可用' },
+        ]}
+        onChange={onSelect}
+      />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: '协议' });
+    expect(trigger.tagName).toBe('BUTTON');
+    expect(trigger.getAttribute('data-value')).toBe('tcp');
+
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    const disabledOpt = screen.getByRole('option', { name: /QUIC/ }) as HTMLButtonElement;
+    expect(disabledOpt.disabled).toBe(true);
+    fireEvent.click(disabledOpt);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('option', { name: /UDP/ }));
+    expect(onSelect).toHaveBeenCalledWith('udp');
+  });
+
+  it('PortComboInput layout="grid" 按分组平铺全部端口并显示摘要', () => {
+    const onPortChange = vi.fn();
+    render(
+      <PortComboInput
+        id="grid-port"
+        value={null}
+        layout="grid"
+        summary="空闲端口（4）"
+        options={[
+          { value: '8441', label: '8441', description: 'pool-1' },
+          { value: '8442', label: '8442', description: 'pool-1' },
+          { value: '9002', label: '9002', description: 'pool-2' },
+          { value: '9008', label: '9008', description: 'pool-2' },
+        ]}
+        onChange={onPortChange}
+      />,
+    );
+
+    fireEvent.click(document.querySelector('#grid-port') as HTMLInputElement);
+    expect(screen.getByText('空闲端口（4）')).toBeTruthy();
+    expect(screen.getByText('pool-1')).toBeTruthy();
+    expect(screen.getByText('pool-2')).toBeTruthy();
+    expect(document.querySelectorAll('.ui-combo-port-grid')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('option', { name: '9008' }));
+    expect(onPortChange).toHaveBeenCalledWith(9008);
   });
 });

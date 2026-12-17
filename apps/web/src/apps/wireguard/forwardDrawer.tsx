@@ -13,8 +13,9 @@ import {
   type ForwardStatus,
   type ForwardStatusRule,
 } from '../../data/forwards';
-import { listOpenPortOptions, normalizeListeningProto } from '../../data/openPorts';
+import { listOpenPortOptions } from '../../data/openPorts';
 import { paths } from '../../registry/routes';
+import { AdvancedSection } from '../../patterns';
 import {
   Button,
   CodeBlock,
@@ -26,10 +27,9 @@ import {
   Link,
   PortComboInput,
   Row,
-  Select,
+  Segmented,
   Stack,
   TextInput,
-  Textarea,
   Toggle,
   type ComboOption,
   type Tone,
@@ -195,10 +195,10 @@ export function buildForward(form: ForwardFormState): ForwardRule {
   };
 }
 
-export interface ForwardListeningOption {
-  proto: string;
-  port: number;
-  process?: string;
+export interface ForwardCaddySiteOption {
+  name: string;
+  domain?: string;
+  listenPort: number;
 }
 
 export function ForwardDrawer({
@@ -214,7 +214,7 @@ export function ForwardDrawer({
   peers,
   openPorts,
   usedPorts,
-  listeningPorts = [],
+  caddySites = [],
   onChange,
   onClose,
   onSave,
@@ -231,7 +231,7 @@ export function ForwardDrawer({
   peers: { name: string; host: string }[];
   openPorts?: readonly NodeOpenPortItem[];
   usedPorts?: readonly number[];
-  listeningPorts?: readonly ForwardListeningOption[];
+  caddySites?: readonly ForwardCaddySiteOption[];
   onChange: (patch: Partial<ForwardFormState>) => void;
   onClose: () => void;
   onSave: (apply: boolean) => void;
@@ -260,20 +260,24 @@ export function ForwardDrawer({
     form.targetHost.trim() === '127.0.0.1' ||
     form.targetHost.trim().toLowerCase() === 'localhost' ||
     form.targetHost.trim() === '::1';
-  const targetPortOptions: ComboOption[] = targetIsLocal
-    ? listeningPorts
-        .filter((item) => normalizeListeningProto(item.proto) === form.protocol)
-        .filter(
-          (item, index, arr) =>
-            arr.findIndex((other) => other.port === item.port) === index,
-        )
-        .sort((a, b) => a.port - b.port)
-        .map((item) => ({
-          value: String(item.port),
-          label: String(item.port),
-          description: item.process ? `本机监听 · ${item.process}` : '本机监听',
-        }))
-    : [];
+  const targetPortOptions: ComboOption[] = (() => {
+    if (!targetIsLocal || form.protocol !== 'tcp') return [];
+    const byPort = new Map<number, string[]>();
+    for (const site of caddySites) {
+      if (!Number.isInteger(site.listenPort) || site.listenPort < 1 || site.listenPort > 65535) continue;
+      const list = byPort.get(site.listenPort) ?? [];
+      const tag = site.domain ? `${site.name} · ${site.domain}` : site.name;
+      if (tag && !list.includes(tag)) list.push(tag);
+      byPort.set(site.listenPort, list);
+    }
+    return Array.from(byPort.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([port, labels]) => ({
+        value: String(port),
+        label: String(port),
+        description: labels.length > 0 ? `Caddy · ${labels.join(' / ')}` : 'Caddy 代理站点',
+      }));
+  })();
   const opsPortsPath = hubId ? `${paths.hubs}/${encodeURIComponent(hubId)}/ops?seg=ports` : null;
   return (
     <Drawer
@@ -312,9 +316,9 @@ export function ForwardDrawer({
             onChange={(value) => onChange({ name: value })}
           />
         </Field>
-        <Field id="forward-protocol" label={zh.forwards.protocol} help={zh.forwards.protocolHelp}>
-          <Select
-            id="forward-protocol"
+        <Field id="forward-protocol" label={zh.forwards.protocol}>
+          <Segmented
+            ariaLabel={zh.forwards.protocol}
             value={form.protocol}
             options={[
               { value: 'tcp', label: zh.forwards.protocolTcp },
@@ -323,59 +327,40 @@ export function ForwardDrawer({
             onChange={(value) => onChange({ protocol: value === 'udp' ? 'udp' : 'tcp' })}
           />
         </Field>
-        <HostPortRow
-          host={
-            <Field
-              id="forward-listen-host"
-              label={zh.forwards.listenHost}
-              help={zh.forwards.listenHostHelp}
-              error={errors.listenHost}
-            >
-              <ComboInput
-                id="forward-listen-host"
-                value={form.listenHost}
-                options={listenHostOptions}
-                mono
-                placeholder="0.0.0.0"
-                toggleAriaLabel="选择监听地址"
-                invalid={Boolean(errors.listenHost)}
-                onChange={(value) => onChange({ listenHost: value })}
-              />
-            </Field>
-          }
-          port={
-            <Field
-              id="forward-listen"
-              label={zh.forwards.listenPort}
-              help={zh.forwards.listenPortHelp}
-              error={errors.listenPort}
-              required
-            >
-              <PortComboInput
-                id="forward-listen"
-                value={form.listenPort}
-                options={listenPortOptions}
-                placeholder="8440"
-                toggleAriaLabel="选择对外端口"
-                invalid={Boolean(errors.listenPort)}
-                emptyText={
-                  openPorts && openPorts.length > 0
-                    ? fmt(zh.sites.openPortPickerNoFree, { proto: form.protocol.toUpperCase() })
-                    : zh.sites.openPortPickerEmpty
-                }
-                onChange={(value) => onChange({ listenPort: value })}
-              />
-            </Field>
-          }
-          footer={
-            opsPortsPath && (!openPorts || openPorts.length === 0) ? (
-              <Row gap={2} align="center" wrap>
-                <span className="ui-field-help">{zh.sites.openPortPickerEmpty}</span>
-                <Link to={opsPortsPath} label={zh.sites.openPortPickerManage} muted />
-              </Row>
-            ) : undefined
-          }
-        />
+        <Field
+          id="forward-listen"
+          label={zh.forwards.listenPort}
+          help={zh.forwards.listenPortHelp}
+          error={errors.listenPort}
+          required
+        >
+          <PortComboInput
+            id="forward-listen"
+            value={form.listenPort}
+            options={listenPortOptions}
+            layout="grid"
+            summary={
+              listenPortOptions.length > 0
+                ? `空闲端口（${listenPortOptions.length}）· 输入可筛选`
+                : undefined
+            }
+            placeholder="8440"
+            toggleAriaLabel="选择对外端口"
+            invalid={Boolean(errors.listenPort)}
+            emptyText={
+              openPorts && openPorts.length > 0
+                ? fmt(zh.sites.openPortPickerNoFree, { proto: form.protocol.toUpperCase() })
+                : zh.sites.openPortPickerEmpty
+            }
+            onChange={(value) => onChange({ listenPort: value })}
+          />
+          {opsPortsPath && (!openPorts || openPorts.length === 0) ? (
+            <Row gap={2} align="center" wrap>
+              <span className="ui-field-help">{zh.sites.openPortPickerEmpty}</span>
+              <Link to={opsPortsPath} label={zh.sites.openPortPickerManage} muted />
+            </Row>
+          ) : null}
+        </Field>
         <HostPortRow
           host={
             <Field
@@ -411,27 +396,54 @@ export function ForwardDrawer({
                 options={targetPortOptions}
                 placeholder="8080"
                 toggleAriaLabel="选择目标端口"
+                emptyText={
+                  targetIsLocal && form.protocol === 'tcp'
+                    ? '暂无 Caddy 代理站点端口，可直接输入端口号'
+                    : undefined
+                }
                 invalid={Boolean(errors.targetPort)}
                 onChange={(value) => onChange({ targetPort: value })}
               />
             </Field>
           }
         />
-        <Field id="forward-enabled" label={zh.forwards.enabled} help={zh.forwards.enabledHelp} variant="row">
-          <Toggle
-            checked={form.enabled}
-            label={zh.forwards.enabled}
-            onChange={(checked) => onChange({ enabled: checked })}
-          />
-        </Field>
-        <Field id="forward-note" label={zh.forwards.note} help={zh.forwards.noteHelp} optional>
-          <Textarea
-            id="forward-note"
-            value={form.note}
-            rows={3}
-            onChange={(value) => onChange({ note: value })}
-          />
-        </Field>
+        {form.mode === 'edit' ? (
+          <Field id="forward-enabled" label={zh.forwards.enabled} help={zh.forwards.enabledHelp} variant="row">
+            <Toggle
+              checked={form.enabled}
+              label={zh.forwards.enabled}
+              onChange={(checked) => onChange({ enabled: checked })}
+            />
+          </Field>
+        ) : null}
+        <AdvancedSection title={zh.common.advancedSection} forceOpen={Boolean(errors.listenHost)}>
+          <Stack gap={3}>
+            <Field
+              id="forward-listen-host"
+              label={zh.forwards.listenHost}
+              help={zh.forwards.listenHostHelp}
+              error={errors.listenHost}
+            >
+              <ComboInput
+                id="forward-listen-host"
+                value={form.listenHost}
+                options={listenHostOptions}
+                mono
+                placeholder="0.0.0.0"
+                toggleAriaLabel="选择监听地址"
+                invalid={Boolean(errors.listenHost)}
+                onChange={(value) => onChange({ listenHost: value })}
+              />
+            </Field>
+            <Field id="forward-note" label={zh.forwards.note} help={zh.forwards.noteHelp} optional>
+              <TextInput
+                id="forward-note"
+                value={form.note}
+                onChange={(value) => onChange({ note: value })}
+              />
+            </Field>
+          </Stack>
+        </AdvancedSection>
         {saveError ? (
           <Stack gap={2}>
             <InlineError message={saveError.message} />
