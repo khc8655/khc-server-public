@@ -514,13 +514,6 @@ export function AccessForm({
   } | null>(null);
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoHint, setGeoHint] = useState<string | null>(null);
-  const [customProviderMode, setCustomProviderMode] = useState(() => {
-    const trimmed = draft.provider.trim();
-    return (
-      trimmed.length > 0 &&
-      !(NODE_PROVIDER_PRESETS as readonly string[]).includes(trimmed)
-    );
-  });
 
   const update = (patch: Partial<NodeAccessDraft>) => onChange({ ...draft, ...patch });
 
@@ -616,12 +609,6 @@ export function AccessForm({
           ...(nextLocation ? { location: nextLocation } : {}),
           ...(nextProvider ? { provider: nextProvider } : {}),
         });
-        if (
-          nextProvider &&
-          (NODE_PROVIDER_PRESETS as readonly string[]).includes(nextProvider)
-        ) {
-          setCustomProviderMode(false);
-        }
       }
       if (res.location || res.provider) {
         setGeoHint(null);
@@ -1350,58 +1337,15 @@ export function AccessForm({
         help={zh.access.providerHelp}
         error={draft.provider.trim().length > 64 ? zh.access.providerTooLong : undefined}
       >
-        <Stack gap={2}>
-          {(() => {
-            const trimmedProvider = draft.provider.trim();
-            const isPreset = (NODE_PROVIDER_PRESETS as readonly string[]).includes(trimmedProvider);
-            const showCustom = customProviderMode || (trimmedProvider.length > 0 && !isPreset);
-            const selectValue = showCustom ? '__custom__' : trimmedProvider;
-            return (
-              <>
-                <Select
-                  id="access-provider"
-                  value={selectValue}
-                  placeholder={zh.access.providerPlaceholder}
-                  options={[
-                    ...NODE_PROVIDER_PRESETS.map((preset) => ({ value: preset, label: preset })),
-                    { value: '__custom__', label: zh.access.providerCustomOption },
-                  ]}
-                  onChange={(next) => {
-                    if (next === '__custom__') {
-                      setCustomProviderMode(true);
-                      if (isPreset) update({ provider: '' });
-                      return;
-                    }
-                    setCustomProviderMode(false);
-                    update({ provider: next });
-                  }}
-                />
-                {showCustom ? (
-                  <Row gap={2} align="center">
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <TextInput
-                        id="access-provider-custom"
-                        value={draft.provider}
-                        invalid={trimmedProvider.length > 64}
-                        placeholder={zh.access.providerCustomPlaceholder}
-                        onChange={(provider) => update({ provider })}
-                      />
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label={zh.access.clearValue}
-                      onClick={() => {
-                        setCustomProviderMode(false);
-                        update({ provider: '' });
-                      }}
-                    />
-                  </Row>
-                ) : null}
-              </>
-            );
-          })()}
-        </Stack>
+        <ComboInput
+          id="access-provider"
+          value={draft.provider}
+          options={NODE_PROVIDER_PRESETS.map((preset) => ({ value: preset, label: preset }))}
+          invalid={draft.provider.trim().length > 64}
+          placeholder={zh.access.providerCustomPlaceholder}
+          toggleAriaLabel="选择云服务商"
+          onChange={(provider) => update({ provider })}
+        />
       </Field>
 
       <Field

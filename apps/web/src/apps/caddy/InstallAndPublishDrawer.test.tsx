@@ -371,8 +371,10 @@ describe('InstallAndPublishDrawer 三步向导（S2）', () => {
     await userEvent.clear(domainInput);
     await userEvent.type(domainInput, 'drive.example.com');
 
-    await userEvent.selectOptions(screen.getByLabelText('TLS 证书模式'), 'manual');
-    await userEvent.selectOptions(screen.getByLabelText('选择全局证书'), 'cert_wild');
+    await userEvent.click(screen.getByLabelText('TLS 证书模式'));
+    await userEvent.click(await screen.findByRole('option', { name: /全局证书库/ }));
+    await userEvent.click(screen.getByLabelText(/选择全局证书/));
+    await userEvent.click(await screen.findByRole('option', { name: /\*\.example\.com/ }));
     await userEvent.click(screen.getByRole('button', { name: '开始安装并发布' }));
 
     expect(await screen.findByText('caddy reload failed')).toBeTruthy();
@@ -434,7 +436,8 @@ describe('InstallAndPublishDrawer 三步向导（S2）', () => {
 
     await userEvent.clear(portInput);
     await userEvent.type(portInput, '8088');
-    await userEvent.selectOptions(screen.getByLabelText('TLS 证书模式'), 'off');
+    await userEvent.click(screen.getByLabelText('TLS 证书模式'));
+    await userEvent.click(await screen.findByRole('option', { name: /关闭 TLS/ }));
     await userEvent.click(screen.getByRole('button', { name: '开始安装并发布' }));
 
     expect(await screen.findByText('magpie 已安装并发布')).toBeTruthy();
@@ -606,7 +609,8 @@ describe('InstallAndPublishDrawer 三步向导（S2）', () => {
     expect(screen.queryByLabelText('访问地址')).toBeNull();
 
     // enum requires 联动
-    await userEvent.selectOptions(screen.getByLabelText('规格'), 'pro');
+    await userEvent.click(screen.getByLabelText('规格'));
+    await userEvent.click(await screen.findByRole('option', { name: '高配' }));
     expect(screen.getByText('需 ≥ 2048 MB 内存')).toBeTruthy();
 
     // secret 遮罩与显示切换
@@ -850,10 +854,10 @@ describe('InstallAndPublishDrawer 三步向导（S2）', () => {
     expect(await screen.findByText('magpie')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '选择并配置' }));
 
-    const tlsSelect = (await screen.findByLabelText('TLS 证书模式')) as HTMLSelectElement;
-    expect(tlsSelect.value).toBe('manual');
-    const certSelect = (await screen.findByLabelText(/选择全局证书/)) as HTMLSelectElement;
-    expect(certSelect.value).toBe(wildcardCert.id);
+    const tlsSelect = await screen.findByLabelText('TLS 证书模式');
+    expect(tlsSelect.getAttribute('data-value')).toBe('manual');
+    const certSelect = await screen.findByLabelText(/选择全局证书/);
+    expect(certSelect.getAttribute('data-value')).toBe(wildcardCert.id);
   });
 
   it('安装轮询连续遇到 2 次 502 hub_unreachable 后自动恢复并完成发布', async () => {

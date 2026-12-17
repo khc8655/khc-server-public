@@ -82,6 +82,7 @@ import {
   PortComboInput,
   Row,
   SecretField,
+  Segmented,
   Select,
   Skeleton,
   Stack,
@@ -2354,8 +2355,8 @@ function PeerDrawer({
               label={zh.wireguard.network.reach}
               help={zh.wireguard.network.reachHelp}
             >
-              <Select
-                id="peer-reach"
+              <Segmented
+                ariaLabel={zh.wireguard.network.reach}
                 value={form.reach}
                 options={[
                   { value: 'hub', label: zh.wireguard.network.reachHub },
@@ -2393,76 +2394,76 @@ function PeerDrawer({
                 </div>
               </Field>
             ) : null}
-            <Field
-              id="peer-egress"
-              label={zh.wireguard.network.egress}
-              help={zh.wireguard.network.egressHelp}
-            >
-              <Select
-                id="peer-egress"
-                value={form.egress}
-                options={[
-                  { value: 'internal', label: zh.wireguard.network.egressInternal },
-                  // 2026-11-16 真机验证：经 Hub 出网不通（包出去 9 个、NAT 只命中 4 个，
-                  // 回包不返回）。在根因定位并修好之前不放出来 —— 留一个坏选项比没有更糟。
-                  {
-                    value: 'all',
-                    label: zh.wireguard.network.egressAllExperimental,
-                    disabled: true,
-                    description: zh.wireguard.network.egressAllDisabledReason,
-                  },
-                ]}
-                onChange={(value) => {
-                  const next = value as WgPeerEgress;
-                  if (next === 'all') return; // 已置灰，双保险
-                  onChange({ egress: next });
-                }}
-              />
-            </Field>
-            {form.egress === 'all' ? (
-              <Banner
-                tone="danger"
-                title={zh.wireguard.network.egressAllBanner}
-                description={zh.wireguard.network.egressAllBannerDesc}
-              />
-            ) : null}
-            {/*
-              「全部流量走 Hub」二次确认（U3）：抽屉内行内确认，不再叠 Dialog（§8.3 / §8.11）。
-              必须勾选「我已了解」才能继续；取消退回安全值。
-            */}
-            {egressWarning ? (
-              <InlineConfirm
-                title={zh.wireguard.network.egressWarnTitle}
-                body={[
-                  zh.wireguard.network.egressWarnBody1,
-                  zh.wireguard.network.egressWarnBody2,
-                  zh.wireguard.network.egressWarnBody3,
-                  zh.wireguard.network.egressWarnBody4,
-                ]}
-                confirmLabel={zh.wireguard.network.egressWarnConfirm}
-                cancelLabel={zh.wireguard.network.egressWarnCancel}
-                confirmDisabled={!riskAcknowledged}
-                onCancel={() => {
-                  onChange({ egress: 'internal' });
-                  setEgressWarning(false);
-                  setRiskAcknowledged(false);
-                }}
-                onConfirm={() => {
-                  if (!riskAcknowledged) return;
-                  setEgressWarning(false);
-                  setRiskAcknowledged(false);
-                }}
-              >
-                <Checkbox
-                  checked={riskAcknowledged}
-                  onChange={setRiskAcknowledged}
-                  label={zh.wireguard.network.egressWarnAck}
-                />
-              </InlineConfirm>
-            ) : null}
 
             <AdvancedSection title={zh.common.advancedSection}>
               <Stack gap={4}>
+                <Field
+                  id="peer-egress"
+                  label={zh.wireguard.network.egress}
+                  help={zh.wireguard.network.egressHelp}
+                >
+                  <Select
+                    id="peer-egress"
+                    value={form.egress}
+                    options={[
+                      { value: 'internal', label: zh.wireguard.network.egressInternal },
+                      // 2026-11-16 真机验证：经 Hub 出网不通（包出去 9 个、NAT 只命中 4 个，
+                      // 回包不返回）。在根因定位并修好之前不放出来 —— 留一个坏选项比没有更糟。
+                      {
+                        value: 'all',
+                        label: zh.wireguard.network.egressAllExperimental,
+                        disabled: true,
+                        description: zh.wireguard.network.egressAllDisabledReason,
+                      },
+                    ]}
+                    onChange={(value) => {
+                      const next = value as WgPeerEgress;
+                      if (next === 'all') return; // 已置灰，双保险
+                      onChange({ egress: next });
+                    }}
+                  />
+                </Field>
+                {form.egress === 'all' ? (
+                  <Banner
+                    tone="danger"
+                    title={zh.wireguard.network.egressAllBanner}
+                    description={zh.wireguard.network.egressAllBannerDesc}
+                  />
+                ) : null}
+                {/*
+                  「全部流量走 Hub」二次确认（U3）：抽屉内行内确认，不再叠 Dialog（§8.3 / §8.11）。
+                  必须勾选「我已了解」才能继续；取消退回安全值。
+                */}
+                {egressWarning ? (
+                  <InlineConfirm
+                    title={zh.wireguard.network.egressWarnTitle}
+                    body={[
+                      zh.wireguard.network.egressWarnBody1,
+                      zh.wireguard.network.egressWarnBody2,
+                      zh.wireguard.network.egressWarnBody3,
+                      zh.wireguard.network.egressWarnBody4,
+                    ]}
+                    confirmLabel={zh.wireguard.network.egressWarnConfirm}
+                    cancelLabel={zh.wireguard.network.egressWarnCancel}
+                    confirmDisabled={!riskAcknowledged}
+                    onCancel={() => {
+                      onChange({ egress: 'internal' });
+                      setEgressWarning(false);
+                      setRiskAcknowledged(false);
+                    }}
+                    onConfirm={() => {
+                      if (!riskAcknowledged) return;
+                      setEgressWarning(false);
+                      setRiskAcknowledged(false);
+                    }}
+                  >
+                    <Checkbox
+                      checked={riskAcknowledged}
+                      onChange={setRiskAcknowledged}
+                      label={zh.wireguard.network.egressWarnAck}
+                    />
+                  </InlineConfirm>
+                ) : null}
                 <Field
                   id="peer-keepalive"
                   label={zh.wireguard.keepalive}
@@ -2812,7 +2813,7 @@ function InterfaceDrawer({
     <Drawer
       open
       title={zh.wireguard.interfaceTitle}
-      context={fmt(zh.wireguard.interfaceContext, { hub: hubName })}
+      context={`${fmt(zh.wireguard.interfaceContext, { hub: hubName })} · ${form.name}`}
       dirty={userEdited}
       onClose={onClose}
       footer={
@@ -2838,14 +2839,6 @@ function InterfaceDrawer({
     >
       <Stack gap={4}>
         <Banner tone="warn" title={zh.wireguard.interfaceHint} />
-        <Field
-          id="iface-name"
-          label={zh.wireguard.ifaceName}
-          help={zh.wireguard.ifaceNameFixedHelp}
-          error={errors.name}
-        >
-          <TextInput id="iface-name" value={form.name} mono readOnly onChange={() => undefined} />
-        </Field>
         <Field
           id="iface-address"
           label={zh.wireguard.address}
@@ -2891,6 +2884,12 @@ function InterfaceDrawer({
                 id="iface-port"
                 value={form.listenPort}
                 options={udpPortOptions}
+                layout="grid"
+                summary={
+                  udpPortOptions.length > 0
+                    ? `UDP 空闲端口（${udpPortOptions.length}）· 输入可筛选`
+                    : undefined
+                }
                 placeholder="51820"
                 toggleAriaLabel="选择监听端口"
                 invalid={Boolean(errors.listenPort)}
@@ -2908,45 +2907,50 @@ function InterfaceDrawer({
             </Field>
           }
         />
-        <Field id="iface-mtu" label={zh.wireguard.mtu} error={errors.mtu}>
-          <NumberInput
-            id="iface-mtu"
-            value={form.mtu}
-            min={576}
-            max={9000}
-            onChange={(value) => onChange({ mtu: value })}
-          />
-        </Field>
-        <Field id="iface-ext" label={zh.wireguard.extIface} help={zh.wireguard.extIfaceHelp} error={errors.extIface}>
-          <TextInput
-            id="iface-ext"
-            value={form.extIface}
-            mono
-            onChange={(value) => onChange({ extIface: value })}
-          />
-        </Field>
         <SecretField
           kind="agent"
           nodeName={hubName}
           publicKey={publicKey || '—'}
         />
-        <AdvancedSection title={zh.common.advancedSection}>
-          <Row gap={2} wrap>
-            <Button
-              label={actionLabel(action('wg.disable'))}
-              size="sm"
-              disabled={Boolean(pauseDisabledReason)}
-              disabledReason={pauseDisabledReason}
-              onClick={onPause}
-            />
-            <Button
-              label={actionLabel(action('wg.reinstall'))}
-              size="sm"
-              disabled={Boolean(offlineReason)}
-              disabledReason={offlineReason}
-              onClick={onReinstall}
-            />
-          </Row>
+        <AdvancedSection
+          title={zh.common.advancedSection}
+          forceOpen={Boolean(errors.mtu || errors.extIface)}
+        >
+          <Stack gap={3}>
+            <Field id="iface-mtu" label={zh.wireguard.mtu} error={errors.mtu}>
+              <NumberInput
+                id="iface-mtu"
+                value={form.mtu}
+                min={576}
+                max={9000}
+                onChange={(value) => onChange({ mtu: value })}
+              />
+            </Field>
+            <Field id="iface-ext" label={zh.wireguard.extIface} help={zh.wireguard.extIfaceHelp} error={errors.extIface}>
+              <TextInput
+                id="iface-ext"
+                value={form.extIface}
+                mono
+                onChange={(value) => onChange({ extIface: value })}
+              />
+            </Field>
+            <Row gap={2} wrap>
+              <Button
+                label={actionLabel(action('wg.disable'))}
+                size="sm"
+                disabled={Boolean(pauseDisabledReason)}
+                disabledReason={pauseDisabledReason}
+                onClick={onPause}
+              />
+              <Button
+                label={actionLabel(action('wg.reinstall'))}
+                size="sm"
+                disabled={Boolean(offlineReason)}
+                disabledReason={offlineReason}
+                onClick={onReinstall}
+              />
+            </Row>
+          </Stack>
         </AdvancedSection>
         {error ? <Banner tone="danger" title={zh.wireguard.saveFailed} description={error} /> : null}
       </Stack>
