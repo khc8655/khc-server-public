@@ -426,6 +426,8 @@ async function createAcmeClient(
   };
 }
 
+export const MAX_ACME_SUBREQUESTS = 44;
+
 export interface IssueAcmeDns01Input {
   domains: string[];
   cfToken: string;
@@ -441,6 +443,33 @@ export interface IssueAcmeDns01Input {
   propagationMaxWaitMs?: number;
   pollIntervalMs?: number;
   maxPollAttempts?: number;
+  /** 单次签发非清理子请求硬预算（预留 TXT 清理余量以守住 Workers Free 50 次上限，缺省 44）。 */
+  maxSubrequests?: number;
+}
+
+interface SubrequestBudget {
+  consume(): void;
+  remaining(): number;
+}
+
+function createSubrequestBudget(limit: number, getReserved: () => number): SubrequestBudget {
+  let used = 0;
+  const effectiveCap = () => Math.max(1, Math.min(limit, 48 - getReserved()));
+  return {
+    consume() {
+      if (used >= effectiveCap()) {
+        throw new AppError(
+          504,
+          'acme_budget_exhausted',
+          'ACME 签发轮询超出单次子请求上限（已保留清理配额），请稍后重试',
+        );
+      }
+      used += 1;
+    },
+    remaining() {
+      return Math.max(0, effectiveCap() - used);
+    },
+  };
 }
 
 export interface IssuedCertificateMaterial {
@@ -462,6 +491,7 @@ async function waitForTxtPropagation(
   opts: {
     verifyDnsPropagation: boolean;
     dohFetch: typeof fetch;
+    budget: SubrequestBudget;
     sleep: AcmeSleep;
     initialDelayMs: number;
     pollIntervalMs: number;
@@ -478,8 +508,13 @@ async function waitForTxtPropagation(
   const maxAttempts = Math.max(1, Math.ceil(opts.maxWaitMs / Math.max(interval, 1)) + 1);
   // 同一轮可能多个域名共用同个 _acme-challenge 主机（如 example.com 与 *.example.com）
   const uniqueNames = [...new Set(challenges.map((c) => c.txtName))];
+  // 至少保留后续 challenge + auth check + finalize + order + download 所需的子请求余量
+  const minReserveForAcme = challenges.length * 2 + 4;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (opts.budget.remaining() < minReserveForAcme + uniqueNames.length * 2) {
+      return;
+    }
     const snapshots = await Promise.all(
       uniqueNames.map(async (txtName) => ({
         txtName,
@@ -530,7 +565,24 @@ export async function issueAcmeDns01(
   const maxPollAttempts = input.maxPollAttempts ?? 10;
 
   const { defaultCfFetch } = await import('./cf-dns');
-  const cfFetch = input.cfFetch ?? defaultCfFetch;
+  const rawCfFetch = input.cfFetch ?? defaultCfFetch;
+  const createdRecords: Array<{ zoneId: string; recordId: string }> = [];
+  const budget = createSubrequestBudget(
+    input.maxSubrequests ?? MAX_ACME_SUBREQUESTS,
+    () => createdRecords.length,
+  );
+  const budgetedAcmeFetch: AcmeFetch = async (url, init) => {
+    budget.consume();
+    return acmeFetch(url, init);
+  };
+  const budgetedCfFetch: CfFetch = async (url, init) => {
+    budget.consume();
+    return rawCfFetch(url, init);
+  };
+  const budgetedDohFetch: typeof fetch = async (url, init) => {
+    budget.consume();
+    return dohFetch(url, init);
+  };
 
   // 先解析全部域名对应的 Cloudflare Zone，缺失则补充实时列表一次。
   let candidateZones = input.zones;
@@ -540,7 +592,7 @@ export async function issueAcmeDns01(
     let matched = matchZone(domain, candidateZones);
     if (!matched && !fetchedLiveZones) {
       fetchedLiveZones = true;
-      const liveZones = await listZones(cfFetch, input.cfToken);
+      const liveZones = await listZones(budgetedCfFetch, input.cfToken);
       candidateZones = liveZones.map((item) => ({ id: item.id, name: item.name }));
       matched = matchZone(domain, candidateZones);
     }
@@ -552,8 +604,7 @@ export async function issueAcmeDns01(
     domainZoneMap.set(domain, matched);
   }
 
-  const { directory, client } = await createAcmeClient(ACME_DIRECTORY_URLS[ca], acmeFetch);
-  const createdRecords: Array<{ zoneId: string; recordId: string }> = [];
+  const { directory, client } = await createAcmeClient(ACME_DIRECTORY_URLS[ca], budgetedAcmeFetch);
 
   try {
     const orderRes = await client.post<{
@@ -602,7 +653,7 @@ export async function issueAcmeDns01(
       const txtValue = base64UrlEncode(new Uint8Array(digest));
       const txtName = `_acme-challenge.${baseHost(identValue)}`;
 
-      const txt = await createTxtRecord(cfFetch, input.cfToken, {
+      const txt = await createTxtRecord(budgetedCfFetch, input.cfToken, {
         zoneId: zone.id,
         name: txtName,
         content: txtValue,
@@ -613,7 +664,8 @@ export async function issueAcmeDns01(
 
     await waitForTxtPropagation(pendingChallenges, {
       verifyDnsPropagation,
-      dohFetch,
+      dohFetch: budgetedDohFetch,
+      budget,
       sleep,
       initialDelayMs: propagationDelayMs,
       pollIntervalMs: propagationPollIntervalMs,
@@ -695,10 +747,10 @@ export async function issueAcmeDns01(
       domains,
     };
   } finally {
-    // 无论成功或失败，始终清理本次创建的 _acme-challenge TXT 记录。
+    // 使用裸 rawCfFetch 清理本次创建的 _acme-challenge TXT 记录，保证即使命中预算上限仍一定会执行清理。
     for (const rec of createdRecords) {
       try {
-        await deleteRecord(cfFetch, input.cfToken, rec.zoneId, rec.recordId);
+        await deleteRecord(rawCfFetch, input.cfToken, rec.zoneId, rec.recordId);
       } catch {
         /* 清理失败不掩盖原始错误 */
       }

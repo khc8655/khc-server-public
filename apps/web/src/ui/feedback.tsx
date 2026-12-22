@@ -248,3 +248,37 @@ export function Skeleton({
 }) {
   return <span className="ui-skeleton" style={{ width, height }} aria-hidden="true" />;
 }
+
+/* ------------------------------------------------------------- ProgressBar */
+
+export function ProgressBar({
+  value,
+  tone = 'accent',
+  label,
+}: {
+  value: number;
+  tone?: 'accent' | 'ok' | 'danger' | 'warn';
+  label?: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(value)));
+  return (
+    <div className="ui-progress-wrap">
+      {label ? (
+        <div className="ui-progress-meta">
+          <span>{label}</span>
+          <span className="num">{clamped}%</span>
+        </div>
+      ) : null}
+      <div
+        className="ui-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={clamped}
+        aria-label={label}
+      >
+        <div className={`ui-progress-fill ${tone}`} style={{ width: `${clamped}%` }} />
+      </div>
+    </div>
+  );
+}

@@ -408,8 +408,14 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(screen.getAllByText('覆盖').length).toBeGreaterThan(0);
 
     await userEvent.click(screen.getByRole('button', { name: '导入备份' }));
-    expect(await screen.findByText('确认导入备份？')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '确认导入' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    expect(within(confirmDialog).getByText('确认导入备份？')).toBeTruthy();
+    expect(confirmDialog.textContent).toContain('将覆盖 2 个应用的配置，不会自动生效');
+    const confirmBtn = within(confirmDialog).getByRole('button', { name: '确认导入' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(confirmDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
+    expect(confirmBtn.disabled).toBe(false);
+    await userEvent.click(confirmBtn);
 
     expect((await screen.findAllByText('配置已导入，需逐项应用')).length).toBeGreaterThan(0);
     expect(await screen.findByText('新 rev')).toBeTruthy();
@@ -431,7 +437,9 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: '选择备份文件' }));
     await userEvent.click(screen.getByRole('button', { name: '导入备份' }));
-    await userEvent.click(await screen.findByRole('button', { name: '确认导入' }));
+    const firstDialog = await screen.findByRole('dialog');
+    await userEvent.type(within(firstDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
+    await userEvent.click(within(firstDialog).getByRole('button', { name: '确认导入' }));
     expect((await screen.findAllByText('配置已导入，需逐项应用')).length).toBeGreaterThan(0);
     await userEvent.click(await screen.findByRole('button', { name: '完成' }));
 

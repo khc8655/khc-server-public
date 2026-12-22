@@ -20,6 +20,8 @@ interface HubCardProps {
   onOpen: () => void;
   /** U4：节点到期标签插槽（未设置时不传，不占空间） */
   expirySlot?: ReactNode;
+  /** #254：可升级提示标签插槽（仅在线且落后最新版本时传入） */
+  upgradeSlot?: ReactNode;
   /** U4：节点是否处于临期/已过期告警状态，用于卡片边框高亮 */
   hasWarn?: boolean;
 }
@@ -45,7 +47,14 @@ function RatioValue({ metric }: { metric: RatioMetric }) {
  * 2. 接入行（R5）：20px 接入方式标签 + 等宽主机 + 仅异常/临期/明文时显式安全提示；
  * 3. 承载底栏（R2/R3）：单行紧凑计数胶囊（应用 / Peer / 转发 / 证书）。
  */
-export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: HubCardProps) {
+export function HubCard({
+  hub,
+  phase,
+  onOpen,
+  expirySlot,
+  upgradeSlot,
+  hasWarn = false,
+}: HubCardProps) {
   const status = hubStatusView(hub, phase);
   const reachable = hub.probed ? hub.status === 'online' : null;
   const projection = hub.projection;
@@ -198,9 +207,10 @@ export function HubCard({ hub, phase, onOpen, expirySlot, hasWarn = false }: Hub
                 {metaLine}
               </span>
             ) : null}
-            {expirySlot || !isHealthyOnline ? (
+            {expirySlot || upgradeSlot || !isHealthyOnline ? (
               <div className="ui-node-card-badges">
                 {expirySlot}
+                {upgradeSlot}
                 {isHealthyOnline ? (
                   <span className="sr-only">{status.label}</span>
                 ) : (

@@ -61,6 +61,8 @@ export interface HubView extends Node {
   apps?: NodeProbeApp[];
   /** 首页与 VM 概况同源的投影（应用/Peer/转发/证书与接入证书结论） */
   projection?: NodeProbeProjection;
+  /** 本次探测拿到的节点 Agent 版本号（#254，零额外请求） */
+  agentVersion?: string | null;
   /** 本次探测的错误原文（不可达时） */
   probeError?: string | null;
 }
@@ -426,6 +428,7 @@ export function useHubProbe() {
         probed: true,
         probeError: hit.error,
         apps: hit.apps,
+        agentVersion: hit.agentVersion ?? null,
         ...(hit.projection ? { projection: hit.projection } : {}),
       };
     });

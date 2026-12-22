@@ -3,7 +3,7 @@
  * 生成 ADMIN_PW_HASH（与 apps/api/src/lib/password.ts 的 pbkdf2 格式一致）
  *
  * 用法：
- *   node scripts/hash-password.mjs 'your-strong-password'
+ *   node scripts/hash-password.mjs 'your-strong-password' [--iterations 100000]
  *   # 或交互输入（TTY 下隐藏回显；也支持标准输入管道）
  *   node scripts/hash-password.mjs
  *
@@ -13,7 +13,23 @@
 
 import { stdin as input, stderr } from 'node:process';
 
-const ITERATIONS = 100_000;
+const MAX_ITERATIONS = 100_000;
+const MIN_ITERATIONS = 10_000;
+
+function parseIterationsArg() {
+  const idx = process.argv.indexOf('--iterations');
+  if (idx < 0) return MAX_ITERATIONS;
+  const raw = Number(process.argv[idx + 1]);
+  if (!Number.isInteger(raw) || raw < MIN_ITERATIONS || raw > MAX_ITERATIONS) {
+    console.error(
+      `错误：--iterations 必须在 ${MIN_ITERATIONS}..${MAX_ITERATIONS} 之间（Cloudflare workerd PBKDF2 平台上限为 100,000 次）。`,
+    );
+    process.exit(1);
+  }
+  return raw;
+}
+
+const ITERATIONS = parseIterationsArg();
 
 function toB64Url(bytes) {
   let binary = '';
@@ -77,7 +93,15 @@ function readSecretFromTty() {
 }
 
 async function readPassword() {
-  const cliPassword = process.argv[2];
+  const args = [];
+  for (let i = 2; i < process.argv.length; i += 1) {
+    if (process.argv[i] === '--iterations') {
+      i += 1;
+      continue;
+    }
+    args.push(process.argv[i]);
+  }
+  const cliPassword = args[0];
   if (cliPassword) return cliPassword;
   if (input.isTTY) {
     return readSecretFromTty();

@@ -435,4 +435,31 @@ describe('站点抽屉校验失败定位（ui-audit A-04）', () => {
       expect(screen.queryByRole('option', { name: new RegExp(`^${noisePort}\\b`) })).toBeNull();
     }
   });
+
+  it('手动证书缺失或不匹配时提供「为 <域名> 签发证书」直达并在点击时暂存草稿（#257）', async () => {
+    window.sessionStorage.clear();
+    renderDrawer({
+      name: 'demo-app',
+      domains: 'app.example.com',
+      tlsMode: 'manual',
+      upstreams: '127.0.0.1:9000',
+    });
+
+    const link = screen.getByRole('link', { name: '为 app.example.com 签发证书' });
+    const href = link.getAttribute('href') ?? '';
+    expect(href).toContain('/settings?');
+    expect(href).toContain('tab=certs');
+    expect(href).toContain('drawer=issue');
+    expect(href).toContain('domains=app.example.com');
+    expect(href).toContain('return=%2Fhubs%2Fhub-1%2Fsites%3Fdrawer%3Dsite%3Anew');
+
+    await userEvent.click(link);
+    const saved = window.sessionStorage.getItem('khc:site-drawer-draft:hub-1');
+    expect(saved).toBeTruthy();
+    expect(JSON.parse(saved!)).toMatchObject({
+      name: 'demo-app',
+      domains: 'app.example.com',
+      upstreams: '127.0.0.1:9000',
+    });
+  });
 });

@@ -121,7 +121,7 @@ describe('B3 任务快照', () => {
     };
     await openTaskDrawer();
     expect(await screen.findByText('1 个任务进行中')).toBeTruthy();
-    expect(await screen.findByText('caddy-site · install')).toBeTruthy();
+    expect(await screen.findByText('站点 · 安装')).toBeTruthy();
     expect(await screen.findByText(/installing caddy/)).toBeTruthy();
     // 打开抽屉不新增任务查询
     expect(requests.some((url) => url.includes('/tasks/'))).toBe(false);

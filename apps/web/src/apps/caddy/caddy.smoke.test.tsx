@@ -135,6 +135,19 @@ function mockApi(
           adaptersError: null,
         });
       }
+      if (url === '/api/v1/nodes/tyo-1/apps/caddy-site/revisions') {
+        return json({
+          revisions: [
+            { app: 'caddy-site', rev: 2, config: { sites: caddySites }, note: 'latest draft', createdAt: NOW - 10 },
+            { app: 'caddy-site', rev: 1, config: { sites: caddySites }, note: 'init applied', createdAt: NOW - 100 },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/nodes/tyo-1/apps/caddy-site/rollback/')) {
+        caddyRev += 1;
+        caddyAppliedRev = caddyRev;
+        return json({ ok: true, app: appConfig(), appliedRev: caddyRev });
+      }
       if (url === '/api/v1/nodes/tyo-1/apps/caddy-site/install') {
         return json({ ok: true, accepted: true, taskId, result: { taskId } });
       }
@@ -385,7 +398,7 @@ describe('P1 Caddy 未安装一键安装（能力驱动）', () => {
         requests.filter((item) => item.url === '/api/v1/nodes/tyo-1/tasks/task-install').length,
       ).toBe(1);
     });
-    expect(await screen.findByText(/任务 task-install：running/)).toBeTruthy();
+    expect(await screen.findByText(/安装状态：运行中/)).toBeTruthy();
   });
 
   it('旧 Agent 未声明能力时不展示安装按钮', async () => {
@@ -950,5 +963,47 @@ describe('应用页分段与本机监听端口（U3）', () => {
     await renderRoute('/hubs/tyo-1/sites?installed=magpie:magpie');
     const drawerSingleColon = await screen.findByRole('dialog');
     expect(within(drawerSingleColon).getByRole('button', { name: '查看访问凭据' })).toBeTruthy();
+  });
+
+  it('应用页支持打开版本历史抽屉，且生效失败时提供重试下发与回滚到已生效版本（#251）', async () => {
+    mockApi({
+      sites: [
+        {
+          name: 'app-a',
+          domains: ['a.example.com'],
+          listenPort: 8440,
+          kind: 'proxy',
+          upstreams: ['127.0.0.1:8080'],
+          tls: { mode: 'auto' },
+          enabled: true,
+        },
+      ],
+    });
+    caddyRev = 2;
+    caddyAppliedRev = 1;
+    applyFailure = { status: 500, message: 'caddy reload failed' };
+
+    await renderRoute('/hubs/tyo-1/sites');
+
+    // 打开版本历史抽屉
+    await userEvent.click(await screen.findByRole('button', { name: '版本历史' }));
+    const revDrawer = await screen.findByRole('dialog');
+    expect(await within(revDrawer).findByText('v2')).toBeTruthy();
+    expect(within(revDrawer).getByText('v1')).toBeTruthy();
+    await userEvent.click(within(revDrawer).getByRole('button', { name: '关闭' }));
+
+    // 触发一次失败的生效操作后，校验错误详情卡提供「重试下发」和「回滚到已生效版本」
+    await userEvent.click(await screen.findByRole('button', { name: '立即生效' }));
+    const confirm = await screen.findByRole('dialog');
+    await userEvent.click(within(confirm).getByRole('button', { name: '立即生效' }));
+
+    expect(await screen.findByRole('button', { name: '重试下发' })).toBeTruthy();
+    const rollbackBtn = screen.getByRole('button', { name: '回滚到已生效版本（v1）' });
+    await userEvent.click(rollbackBtn);
+    const rollbackConfirm = await screen.findByRole('dialog');
+    await userEvent.click(within(rollbackConfirm).getByRole('button', { name: '回滚' }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.url.endsWith('/apps/caddy-site/rollback/1'))).toBe(true);
+    });
   });
 });

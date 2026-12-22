@@ -9,11 +9,17 @@ describe('agent.rollback 动作注册（ADR-0019）', () => {
     expect(meta.kind).toBe('update');
   });
 
-  it('全站 L3 毁灭性确认仅保留给删除节点（hub.delete）', () => {
+  it('全站 L3 毁灭性确认保留给高危不可逆或断联操作', () => {
     const l3Ids = Object.entries(actions)
       .filter(([, meta]) => 'level' in meta && meta.level === 'L3')
       .map(([id]) => id);
-    expect(l3Ids).toEqual(['hub.delete']);
+    expect(l3Ids).toEqual([
+      'hub.delete',
+      'hub.batchDelete',
+      'wg.disable',
+      'agent.rotateToken',
+      'backup.import',
+    ]);
   });
 
   it('标签与升级动作区分开', () => {

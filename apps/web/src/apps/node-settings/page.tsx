@@ -13,6 +13,7 @@ import {
   type ParsedBackup,
 } from '../../data/backup';
 import { action, actionLabel } from '../../registry/actions';
+import { ConfirmAction } from '../../patterns';
 import { paths } from '../../registry/routes';
 import {
   Banner,
@@ -107,6 +108,7 @@ export default function HubSettingsPage() {
   const [duplicate, setDuplicate] = useState(false);
   const [lastImported, setLastImported] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importConfirmOpen, setImportConfirmOpen] = useState(false);
   const [importErrorState, setImportErrorState] = useState<ImportErrorState | null>(null);
   const [importResult, setImportResult] = useState<BackupImportResponse | null>(null);
 
@@ -129,6 +131,7 @@ export default function HubSettingsPage() {
   };
 
   const closeImport = () => {
+    setImportConfirmOpen(false);
     setImportOpen(false);
     setPreview(null);
     setDuplicate(false);
@@ -181,6 +184,7 @@ export default function HubSettingsPage() {
     } catch (error) {
       setImportErrorState(importError(error));
     } finally {
+      setImportConfirmOpen(false);
       setImporting(false);
     }
   };
@@ -316,10 +320,10 @@ export default function HubSettingsPage() {
       ) : null}
 
       <Drawer
-        open={importOpen}
+        open={importOpen && !importConfirmOpen}
         title={zh.backup.importTitle}
         context={hubName}
-        dirty={phase === 'preview' || phase === 'confirm'}
+        dirty={phase === 'preview'}
         onClose={closeImport}
         footer={
           phase === 'preview' ? (
@@ -329,19 +333,11 @@ export default function HubSettingsPage() {
                 label={actionLabel(action('backup.import'))}
                 icon="download"
                 variant="primary"
-                onClick={() => setPhase('confirm')}
-              />
-            </Row>
-          ) : phase === 'confirm' ? (
-            <Row gap={2}>
-              <Button label={zh.common.cancel} variant="ghost" onClick={() => setPhase('preview')} />
-              <Button
-                label={zh.backup.import}
-                icon="download"
-                variant="primary"
-                loading={importing}
-                disabled={!preview}
-                onClick={() => void importBackup()}
+                disabled={!preview || importing}
+                onClick={() => {
+                  setImportErrorState(null);
+                  setImportConfirmOpen(true);
+                }}
               />
             </Row>
           ) : phase === 'done' ? (
@@ -391,34 +387,6 @@ export default function HubSettingsPage() {
                 description={zh.backup.overwriteDesc}
               />
             ) : null}
-            <Table
-              rows={preview.apps}
-              columns={previewColumns}
-              rowKey={(item) => item.app}
-              objectLabel={zh.backup.previewTitle}
-              empty={{ icon: 'box', title: zh.backup.previewEmpty }}
-            />
-          </Stack>
-        ) : null}
-
-        {phase === 'confirm' ? (
-          <Stack gap={3}>
-            <Banner
-              tone="warn"
-              title={zh.backup.importConfirmTitle}
-              description={
-                duplicate
-                  ? `${zh.backup.importConfirmBody}${zh.backup.duplicateDesc}`
-                  : zh.backup.importConfirmBody
-              }
-            />
-            {overwriteCount > 0 ? (
-              <Banner
-                tone="warn"
-                title={fmt(zh.backup.overwriteTitle, { count: String(overwriteCount) })}
-                description={zh.backup.overwriteDesc}
-              />
-            ) : null}
             {importErrorState ? (
               <Stack gap={2}>
                 <InlineError message={importErrorState.message} />
@@ -427,6 +395,13 @@ export default function HubSettingsPage() {
                 ) : null}
               </Stack>
             ) : null}
+            <Table
+              rows={preview.apps}
+              columns={previewColumns}
+              rowKey={(item) => item.app}
+              objectLabel={zh.backup.previewTitle}
+              empty={{ icon: 'box', title: zh.backup.previewEmpty }}
+            />
           </Stack>
         ) : null}
 
@@ -444,6 +419,24 @@ export default function HubSettingsPage() {
           </Stack>
         ) : null}
       </Drawer>
+
+      {importConfirmOpen ? (
+        <ConfirmAction
+          open
+          action={action('backup.import')}
+          title={zh.backup.importConfirmTitle}
+          body={
+            duplicate
+              ? `${fmt(zh.backup.importL3Impact, { count: String(overwriteCount) })}${zh.backup.duplicateDesc}`
+              : fmt(zh.backup.importL3Impact, { count: String(overwriteCount) })
+          }
+          confirmLabel={zh.backup.import}
+          targetName={hubName}
+          nameLabel={fmt(zh.hubs.deleteNameLabel, { name: hubName })}
+          onCancel={() => setImportConfirmOpen(false)}
+          onConfirm={importBackup}
+        />
+      ) : null}
     </Stack>
   );
 }

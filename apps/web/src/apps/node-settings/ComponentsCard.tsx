@@ -78,7 +78,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
   const toast = useToast();
   // 安装/卸载失败的就地错误（DS-05）
   const [actionError, setActionError] = useState<string | null>(null);
-  const { channels, overviewQuery, stateQuery } = useHubChannelsContext();
+  const { channels, overviewQuery, stateQuery, notifyTaskStarted } = useHubChannelsContext();
   const { appConfigs, hasCapability } = useNodeAppsSummary({ needsCapabilities: true });
   const adapters = (stateQuery.data?.state?.adapters ?? []) as {
     name: string;
@@ -368,6 +368,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
         throw new Error(envelopeErrorText(envelope) ?? zh.sites.installFailed);
       }
       if (envelope.taskId) {
+        notifyTaskStarted();
         const task = await fetchTask(hubId, envelope.taskId);
         setComponentTask({ hubId, key: row.key, name: row.name, kind: 'install', task });
         toast.show({ message: zh.sites.installSubmitted });
@@ -445,6 +446,7 @@ export function ComponentsCard({ hubId, offline }: { hubId: string; offline: boo
       }
       setUninstallTarget(null);
       if (envelope.taskId) {
+        notifyTaskStarted();
         const task = await fetchTask(hubId, envelope.taskId);
         setComponentTask({
           hubId,

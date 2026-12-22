@@ -34,6 +34,7 @@ import {
 } from '../../data/manifestApps';
 import type { CaddySite } from '../../data/sites';
 import { siteAccessUrl } from '../caddy/siteForm';
+import { useOptionalHubChannelsContext } from '../../app/HubChannelsProvider';
 import { refreshHubRuntime } from '../../data/queries';
 import { fmt, zh } from '../../i18n/zh';
 import { ApiError } from '../../data/client';
@@ -130,6 +131,7 @@ export function InstalledAppDrawer({
 }: InstalledAppDrawerProps) {
   const toast = useToast();
   const queryClient = useQueryClient();
+  const hubChannels = useOptionalHubChannelsContext();
 
   const [confirm, setConfirm] = useState<InlineConfirm | null>(null);
   const [busy, setBusy] = useState(false);
@@ -328,6 +330,7 @@ export function InstalledAppDrawer({
       if (!env.ok || !env.taskId) {
         throw env.error ?? new Error('升级失败');
       }
+      hubChannels?.notifyTaskStarted();
       await waitUpgrade({ kind: 'upgrade', taskId: env.taskId });
     } catch (cause) {
       handleUpgradeError(cause);
@@ -408,6 +411,7 @@ export function InstalledAppDrawer({
       if (!env.ok || !env.taskId) {
         throw env.error ?? new Error(zh.catalog.uninstallFailed);
       }
+      hubChannels?.notifyTaskStarted();
       await waitUninstall({ kind: 'uninstall', taskId: env.taskId, skipHooks, deleteSite });
     } catch (cause) {
       handleUninstallError(cause, skipHooks);

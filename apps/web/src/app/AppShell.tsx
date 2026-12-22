@@ -242,27 +242,84 @@ export default function AppShell({ children }: { children: ReactNode }) {
     return [{ label: zh.nav.console }];
   }, [hubQuery.data?.name, hubs, match, pathname]);
 
-  const paletteGroups = useMemo(
-    () => [
+  const paletteGroups = useMemo(() => {
+    const targetHub =
+      (hubId ? hubs.find((hub) => hub.id === hubId) : undefined) ?? hubs[0] ?? null;
+    const nodeSectionItems = hubs.flatMap((hub) => [
+      {
+        id: `nav:${paths.hubSection(hub.id, 'sites')}`,
+        label: `${hub.name} · ${zh.nav.sites}`,
+        scope: zh.nav.hubSections,
+        keywords: `${hub.name} sites caddy 站点`,
+        icon: 'globe' as IconName,
+      },
+      {
+        id: `nav:${paths.hubSection(hub.id, 'wireguard')}`,
+        label: `${hub.name} · ${zh.nav.wireguard}`,
+        scope: zh.nav.hubSections,
+        keywords: `${hub.name} wireguard wg peer 网络`,
+        icon: 'shield' as IconName,
+      },
+      {
+        id: `nav:${paths.hubSection(hub.id, 'ops')}`,
+        label: `${hub.name} · ${zh.nav.ops}`,
+        scope: zh.nav.hubSections,
+        keywords: `${hub.name} ops 运维`,
+        icon: 'terminal' as IconName,
+      },
+      {
+        id: `nav:${paths.hubSection(hub.id, 'settings')}`,
+        label: `${hub.name} · ${zh.nav.hubSettings}`,
+        scope: zh.nav.hubSections,
+        keywords: `${hub.name} settings 设置`,
+        icon: 'settings' as IconName,
+      },
+    ]);
+
+    return [
       {
         title: zh.nav.hubs,
-        items: hubs.slice(0, 8).map((hub) => ({
+        limit: 8,
+        items: hubs.map((hub) => ({
           id: `hub:${hub.id}`,
           label: hub.name,
-          scope: zh.nav.hubs,
+          scope: zh.nav.hubOverview,
+          keywords: `${hub.name} ${hub.domain ?? ''} ${hub.endpoint}`,
           icon: 'server' as IconName,
         })),
       },
+      ...(nodeSectionItems.length > 0
+        ? [
+            {
+              title: zh.nav.hubSections,
+              limit: 4,
+              items: nodeSectionItems,
+            },
+          ]
+        : []),
       {
         title: zh.nav.overview,
         items: [
           { id: `nav:${paths.overview}`, label: zh.nav.overview, icon: 'home' as IconName },
           { id: `nav:${paths.hubs}`, label: zh.nav.hubs, icon: 'server' as IconName },
           { id: `nav:${paths.settings}`, label: zh.nav.settings, icon: 'settings' as IconName },
+          {
+            id: 'nav:/settings?tab=certs',
+            label: `${zh.nav.settings} · ${zh.nav.certs}`,
+            keywords: '证书 certs',
+            icon: 'shield' as IconName,
+          },
+          {
+            id: 'nav:/settings?tab=cf-dns',
+            label: `${zh.nav.settings} · Cloudflare DNS`,
+            keywords: 'cloudflare dns 域名',
+            icon: 'globe' as IconName,
+          },
         ],
       },
       {
-        title: zh.nav.hubs,
+        title: zh.nav.quickActions,
+        limit: 6,
         items: [
           {
             id: 'action:hub.create',
@@ -276,11 +333,28 @@ export default function AppShell({ children }: { children: ReactNode }) {
             scope: zh.nav.certs,
             icon: 'plus' as IconName,
           },
+          ...(targetHub
+            ? [
+                {
+                  id: `action:site.create:${targetHub.id}`,
+                  label: zh.actions['site.create'],
+                  scope: targetHub.name,
+                  keywords: `${targetHub.name} 新建站点 添加站点 site`,
+                  icon: 'plus' as IconName,
+                },
+                {
+                  id: `action:peer.create:${targetHub.id}`,
+                  label: zh.actions['peer.create'],
+                  scope: targetHub.name,
+                  keywords: `${targetHub.name} 添加 peer wireguard`,
+                  icon: 'plus' as IconName,
+                },
+              ]
+            : []),
         ],
       },
-    ],
-    [hubs],
-  );
+    ];
+  }, [hubId, hubs]);
 
   async function handleLogout() {
     try {
@@ -420,6 +494,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
             }
             if (id === 'action:cert.create') {
               void router.navigate({ href: '/settings?tab=certs&drawer=issue' });
+              return;
+            }
+            if (id.startsWith('action:site.create:')) {
+              const target = id.slice('action:site.create:'.length);
+              void router.navigate({ href: `${paths.hubSection(target, 'sites')}?drawer=site:new` });
+              return;
+            }
+            if (id.startsWith('action:peer.create:')) {
+              const target = id.slice('action:peer.create:'.length);
+              void router.navigate({ href: `${paths.hubSection(target, 'wireguard')}?drawer=new` });
             }
           }}
         />

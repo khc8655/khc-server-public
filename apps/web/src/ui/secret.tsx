@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { encode as encodeQr } from 'uqr';
 
 import { Button, Icon, Truncate } from './primitives';
 import { zh } from '../i18n/zh';
@@ -165,6 +166,51 @@ export function CodeBlock({
         <CopyButton value={code} label={copyLabel} />
       </div>
       <pre className="ui-code mono">{code}</pre>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------- QrCode */
+
+/** 客户端侧 SVG 二维码（零外部请求，固定浅色纯白底保证深色主题也可扫码）。 */
+export function QrCode({
+  value,
+  label,
+  size = 196,
+}: {
+  value: string;
+  label: string;
+  size?: number;
+}) {
+  const { viewSize, pathData } = useMemo(() => {
+    const matrix = encodeQr(value, { ecc: 'M' });
+    const quiet = 2;
+    const dim = matrix.size + quiet * 2;
+    const segments: string[] = [];
+    for (let y = 0; y < matrix.size; y += 1) {
+      const row = matrix.data[y];
+      if (!row) continue;
+      for (let x = 0; x < matrix.size; x += 1) {
+        if (row[x]) segments.push(`M${x + quiet} ${y + quiet}h1v1h-1z`);
+      }
+    }
+    return { viewSize: dim, pathData: segments.join('') };
+  }, [value]);
+
+  return (
+    <div className="ui-qr-frame">
+      <svg
+        className="ui-qr-svg"
+        role="img"
+        aria-label={label}
+        width={size}
+        height={size}
+        viewBox={`0 0 ${viewSize} ${viewSize}`}
+        shapeRendering="crispEdges"
+      >
+        <rect fill="var(--qr-bg)" width={viewSize} height={viewSize} />
+        <path fill="var(--qr-fg)" d={pathData} />
+      </svg>
     </div>
   );
 }

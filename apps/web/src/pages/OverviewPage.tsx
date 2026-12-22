@@ -1,26 +1,38 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agent';
+import {
+  runSerialAgentUpgrade,
+  type BatchUpgradeProgress,
+  type BatchUpgradeTarget,
+} from '../data/batchAgentUpgrade';
 import { hubNotInstalled, hubOutageDays, useHubProbe, type HubView } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
+import { ConfirmAction } from '../patterns';
 import { NodeExpiryChip, daysLeftFromDate, formatRatioMetric } from '../patterns/NodePresentation';
 import { HubCard } from '../patterns/HubCard';
 import { TodoChips, type TodoChip } from '../patterns/TodoChips';
+import { action } from '../registry/actions';
 import { paths } from '../registry/routes';
 import { PANEL_VERSION_LABEL } from '../version';
 import {
+  Badge,
   Banner,
   Button,
   Card,
   EmptyState,
   Grid,
   PageHeader,
+  ProgressBar,
   SearchInput,
   Segmented,
   Skeleton,
   Stack,
   InlineError,
+  useToast,
 } from '../ui';
 import { isExpiringSoon, isNodeExpiringSoon, nodeExpiryTone } from '../registry/thresholds';
 
@@ -53,9 +65,22 @@ interface KpiItem {
 
 export function OverviewPage() {
   const routerNavigate = useNavigate();
+  const toast = useToast();
   const goTo = (to: string) => void routerNavigate({ href: to });
   const [filterMode, setFilterMode] = useState<HubFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [batchUpgradeConfirmOpen, setBatchUpgradeConfirmOpen] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchUpgradeProgress | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const releasesQuery = useQuery(agentReleasesQueryOptions());
+  const latestRelease = releasesQuery.data?.[0] ?? null;
 
   // 首页并发发起 GET /nodes + GET /certs/expiring，随后按节点并发 POST /nodes/:id/probe（快的先显示）。
   const {
@@ -74,6 +99,38 @@ export function OverviewPage() {
   const probing = phase === 'probing';
   const refreshing = probing || hubsQuery.isFetching;
   const runProbe = () => void probe({ force: true });
+
+  const upgradeableTargets: BatchUpgradeTarget[] = hubs
+    .filter(
+      (hub) =>
+        hub.probed &&
+        hub.status === 'online' &&
+        latestNewerAgentRelease(releasesQuery.data, hub.agentVersion) !== null,
+    )
+    .map((hub) => ({
+      id: hub.id,
+      name: hub.name,
+      currentVersion: hub.agentVersion ?? '',
+    }));
+
+  const startBatchUpgrade = async () => {
+    if (!latestRelease || upgradeableTargets.length === 0) return;
+    const snapshotTargets = [...upgradeableTargets];
+    setBatchUpgradeConfirmOpen(false);
+    const outcome = await runSerialAgentUpgrade({
+      targets: snapshotTargets,
+      release: latestRelease,
+      isCancelled: () => !mountedRef.current,
+      onProgress: (next) => {
+        if (mountedRef.current) setBatchProgress(next);
+      },
+    });
+    if (!mountedRef.current) return;
+    await probe({ force: true });
+    if (outcome.state === 'done') {
+      toast.show({ message: fmt(zh.overview.batchUpgradeDone, { total: outcome.total }) });
+    }
+  };
 
   // 聚合「需要处理」分诊列表（R3：离线节点只报节点离线，不重复拆成应用/Peer 离线）。
   const todos: TodoChip[] = [];
@@ -446,6 +503,59 @@ export function OverviewPage() {
 
       <TodoChips items={todos} onOpen={goTo} />
 
+      {batchProgress?.state === 'running' ? (
+        <Card title={zh.overview.batchUpgradeAction}>
+          <Stack gap={2}>
+            <ProgressBar
+              value={(batchProgress.done / Math.max(1, batchProgress.total)) * 100}
+              label={fmt(zh.overview.batchUpgradeRunning, {
+                current: batchProgress.currentName,
+                done: batchProgress.done + 1,
+                total: batchProgress.total,
+              })}
+            />
+          </Stack>
+        </Card>
+      ) : batchProgress?.state === 'failed' ? (
+        <Banner
+          tone="danger"
+          title={fmt(zh.overview.batchUpgradeFailedTitle, {
+            name: batchProgress.failedName,
+            done: batchProgress.done,
+            total: batchProgress.total,
+          })}
+          description={batchProgress.reason}
+          action={
+            <Button label={zh.common.close} size="sm" onClick={() => setBatchProgress(null)} />
+          }
+        />
+      ) : batchProgress?.state === 'done' ? (
+        <Banner
+          tone="ok"
+          title={fmt(zh.overview.batchUpgradeDone, { total: batchProgress.total })}
+          action={
+            <Button label={zh.common.close} size="sm" onClick={() => setBatchProgress(null)} />
+          }
+        />
+      ) : upgradeableTargets.length > 0 && latestRelease ? (
+        <Banner
+          tone="info"
+          title={fmt(zh.overview.batchUpgradeTitle, {
+            count: upgradeableTargets.length,
+            version: latestRelease.version,
+          })}
+          description={zh.overview.batchUpgradeDesc}
+          action={
+            <Button
+              label={zh.overview.batchUpgradeAction}
+              size="sm"
+              variant="primary"
+              onClick={() => setBatchUpgradeConfirmOpen(true)}
+            />
+          }
+        />
+      ) : null}
+
       {hubsQuery.isLoading ? (
         <Grid cols={3} gap={3}>
           <Skeleton height={108} />
@@ -509,30 +619,60 @@ export function OverviewPage() {
             </div>
           ) : (
             <div className="ui-hub-grid">
-              {filteredEntries.map(({ hub, expiryDaysLeft, expiryWarn, notInstalled }) => (
-                <HubCard
-                  key={hub.id}
-                  hub={hub}
-                  phase={phase}
-                  hasWarn={expiryWarn || undefined}
-                  expirySlot={
-                    hub.expiresAt ? (
-                      <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />
-                    ) : undefined
-                  }
-                  onOpen={() =>
-                    goTo(
-                      notInstalled
-                        ? `${paths.hubSection(hub.id, 'settings')}?action=install`
-                        : paths.hub(hub.id),
-                    )
-                  }
-                />
-              ))}
+              {filteredEntries.map(({ hub, expiryDaysLeft, expiryWarn, notInstalled }) => {
+                const newerRelease =
+                  hub.probed && hub.status === 'online'
+                    ? latestNewerAgentRelease(releasesQuery.data, hub.agentVersion)
+                    : null;
+                return (
+                  <HubCard
+                    key={hub.id}
+                    hub={hub}
+                    phase={phase}
+                    hasWarn={expiryWarn || undefined}
+                    expirySlot={
+                      hub.expiresAt ? (
+                        <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />
+                      ) : undefined
+                    }
+                    upgradeSlot={
+                      newerRelease && hub.agentVersion ? (
+                        <Badge
+                          tone="info"
+                          label={zh.overview.agentUpgradeableBadge}
+                        />
+                      ) : undefined
+                    }
+                    onOpen={() =>
+                      goTo(
+                        notInstalled
+                          ? `${paths.hubSection(hub.id, 'settings')}?action=install`
+                          : paths.hub(hub.id),
+                      )
+                    }
+                  />
+                );
+              })}
             </div>
           )}
         </Stack>
       )}
+      {batchUpgradeConfirmOpen && latestRelease ? (
+        <ConfirmAction
+          open
+          action={action('agent.remoteUpgrade')}
+          title={fmt(zh.overview.batchUpgradeConfirmTitle, {
+            count: upgradeableTargets.length,
+            version: latestRelease.version,
+          })}
+          body={fmt(zh.overview.batchUpgradeConfirmBody, {
+            names: upgradeableTargets.map((item) => item.name).join('、'),
+          })}
+          confirmLabel={zh.overview.batchUpgradeConfirmBtn}
+          onCancel={() => setBatchUpgradeConfirmOpen(false)}
+          onConfirm={startBatchUpgrade}
+        />
+      ) : null}
     </Stack>
   );
 }

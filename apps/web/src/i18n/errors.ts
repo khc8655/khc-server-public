@@ -26,11 +26,29 @@ function looksLikeSchemaDump(message: string): boolean {
   return text.startsWith('[') && /"(expected|code|path)"\s*:/.test(text);
 }
 
+const NETWORK_ERROR_RE =
+  /^(failed to fetch|networkerror\b|load failed|the internet connection appears to be offline|network request failed)/i;
+
 export function toErrorText(error: unknown, fallback: string): string {
   if (error == null) return fallback;
   if (typeof error === 'string') return friendlyAgentError(error) ?? fallback;
   if (error instanceof Error) {
     if (error.name === 'ZodError' || looksLikeSchemaDump(error.message)) return zh.common.badResponse;
+    const maybeCode = 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string; status?: unknown })
+      : null;
+    if (maybeCode?.code === 'network') return zh.errors.networkError;
+    if (maybeCode?.code === 'upstream_unavailable') {
+      const status = typeof maybeCode.status === 'number' ? maybeCode.status : 502;
+      return error.message || fmt(zh.errors.upstreamUnavailable, { status: String(status) });
+    }
+    if (maybeCode?.code === 'acme_budget_exhausted') {
+      return error.message || zh.errors.acmeBudgetExhausted;
+    }
+    if (maybeCode?.code === 'http_error' && typeof maybeCode.status === 'number' && maybeCode.status >= 500) {
+      return fmt(zh.errors.upstreamUnavailable, { status: String(maybeCode.status) });
+    }
+    if (NETWORK_ERROR_RE.test(error.message.trim())) return zh.errors.networkError;
     return friendlyAgentError(error.message) ?? fallback;
   }
   return fallback;

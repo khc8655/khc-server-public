@@ -211,12 +211,14 @@ const hubSitesRoute = createRoute({
     peer?: string;
     tab?: string;
     installed?: string;
+    certId?: string;
   } => ({
     drawer: typeof search.drawer === 'string' ? search.drawer : undefined,
     upstream: typeof search.upstream === 'string' ? search.upstream : undefined,
     peer: typeof search.peer === 'string' ? search.peer : undefined,
     tab: typeof search.tab === 'string' ? search.tab : undefined,
     installed: typeof search.installed === 'string' ? search.installed : undefined,
+    certId: typeof search.certId === 'string' ? search.certId : undefined,
   }),
 });
 
@@ -260,9 +262,16 @@ const settingsRoute = createRoute({
   path: '/settings',
   component: lazyRouteComponent(() => import('../pages/SettingsPage')),
   beforeLoad: requireSession,
-  validateSearch: (search: Record<string, unknown>): { tab?: string; drawer?: string } => ({
+  validateSearch: (search: Record<string, unknown>): {
+    tab?: string;
+    drawer?: string;
+    domains?: string;
+    return?: string;
+  } => ({
     tab: typeof search.tab === 'string' ? search.tab : undefined,
     drawer: typeof search.drawer === 'string' ? search.drawer : undefined,
+    domains: typeof search.domains === 'string' ? search.domains : undefined,
+    return: typeof search.return === 'string' ? search.return : undefined,
   }),
 });
 

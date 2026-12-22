@@ -482,6 +482,8 @@ export const nodeProbeItemSchema = z.object({
    * 「实装未纳管」与「D1 有、实装无」。
    */
   apps: z.array(nodeProbeAppSchema).optional(),
+  /** 节点上报的 Agent 版本号（从既有 /state 响应透传，无额外请求）；不可达时省略或为 null。 */
+  agentVersion: z.string().nullable().optional(),
   /** 首页与 VM 概况同源的投影（应用/Peer/转发/证书与接入证书结论）。 */
   projection: nodeProbeProjectionSchema.optional(),
 });
@@ -1262,6 +1264,11 @@ export const certificateUsagesResponseSchema = z.object({
 });
 export type CertificateUsagesResponse = z.infer<typeof certificateUsagesResponseSchema>;
 
+export const certificateSyncRequestSchema = z.object({
+  nodeId: z.string().min(1).optional(),
+});
+export type CertificateSyncRequest = z.infer<typeof certificateSyncRequestSchema>;
+
 export const certificateSyncTargetResultSchema = z.object({
   nodeId: z.string().min(1),
   nodeName: z.string(),
@@ -1280,6 +1287,8 @@ export type CertificateSyncResponse = z.infer<typeof certificateSyncResponseSche
 export const certificateResponseSchema = z.object({
   certificate: certificateSchema,
   syncResults: z.array(certificateSyncTargetResultSchema).optional(),
+  /** 需按节点逐个调用 POST /certs/:id/sync 的目标节点清单（避免单请求子请求超限）。 */
+  syncTargets: z.array(certificateUsageItemSchema).optional(),
 });
 export type CertificateResponse = z.infer<typeof certificateResponseSchema>;
 export const certificateListResponseSchema = z.object({ certificates: z.array(certificateSchema) });

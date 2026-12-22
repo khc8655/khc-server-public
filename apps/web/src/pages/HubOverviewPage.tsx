@@ -8,6 +8,7 @@ import { ApiError } from '../data/client';
 import { pickFailedUnits } from '../data/failedUnits';
 import { splitFailedUnits } from '../data/managedUnits';
 import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '../i18n/format';
+import { toErrorText } from '../i18n/errors';
 import { fmt, zh } from '../i18n/zh';
 import {
   NodeAccessLine,
@@ -69,7 +70,7 @@ export default function HubOverviewPage() {
         <Banner
           tone={notFound ? 'neutral' : 'danger'}
           title={fmt(zh.errors.loadTitle, { page: zh.nav.hubOverview })}
-          description={(overviewQuery.error as Error).message}
+          description={toErrorText(overviewQuery.error, zh.errors.loadHint)}
           action={
             notFound ? undefined : (
               <Button

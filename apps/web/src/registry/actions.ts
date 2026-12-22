@@ -32,6 +32,12 @@ export const actions = {
     label: 'hub.delete',
     level: 'L3',
   },
+  'hub.batchDelete': {
+    kind: 'delete',
+    label: 'hub.batchDelete',
+    level: 'L3',
+    icon: 'x',
+  },
   'hub.access.update': {
     kind: 'update',
     label: 'hub.access.update',
@@ -79,6 +85,11 @@ export const actions = {
     label: 'app.rollback',
     level: 'L2',
     icon: 'refresh',
+  },
+  'app.history': {
+    kind: 'read',
+    label: 'app.history',
+    icon: 'activity',
   },
   'peer.create': {
     kind: 'create',
@@ -164,7 +175,7 @@ export const actions = {
   'wg.disable': {
     kind: 'update',
     label: 'wg.disable',
-    level: 'L2',
+    level: 'L3',
     icon: 'pause',
   },
   'wg.enable': {
@@ -418,7 +429,7 @@ export const actions = {
   'agent.rotateToken': {
     kind: 'update',
     label: 'agent.rotateToken',
-    level: 'L2',
+    level: 'L3',
     icon: 'refresh',
   },
   'node.mode.open': {
@@ -455,7 +466,7 @@ export const actions = {
   'backup.import': {
     kind: 'update',
     label: 'backup.import',
-    level: 'L2',
+    level: 'L3',
     icon: 'download',
   },
   'forward.create': {

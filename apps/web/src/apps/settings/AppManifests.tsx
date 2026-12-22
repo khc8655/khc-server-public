@@ -23,6 +23,7 @@ import {
   type AppView,
 } from '../../data/manifestApps';
 import { formatAbsoluteTime } from '../../i18n/format';
+import { toErrorText } from '../../i18n/errors';
 import {
   Badge,
   Banner,
@@ -297,7 +298,7 @@ export function AppManifests() {
         <Banner
           tone="danger"
           title="加载失败"
-          description={(query.error as Error).message}
+          description={toErrorText(query.error, zh.errors.loadFailedFallback)}
           action={<Button label="重试" size="sm" onClick={() => void query.refetch()} />}
         />
       ) : null}

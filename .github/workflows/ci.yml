@@ -8,9 +8,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# PR 连续推送时取消旧运行；main 部署开始后必须跑完（deploy job 另配串行锁）。
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -303,30 +304,36 @@ jobs:
       - name: Build web
         run: pnpm build
 
-      # §3.6 部署前强制冒烟：先上传一个「不切生产流量」的 Worker 版本，
-      # 用其预览 URL 探活（/api/v1/health 200 且 ok:true、/api/v1/version 200）；
-      # 任何失败都 exit 1，阻断下面的 Deploy。
-      # §3.7 + §3.6：workers_dev=false 关闭生产 workers.dev 入口；wrangler.ci.toml 显式
-      # preview_urls=true（两者相互独立），预览 URL 仍可用，冒烟验证的是本次新构建。
-      # 仅在预览 URL 极端不可用时退化为检查自定义域名（只能发现生产已挂）。
-      # 不引入任何新 Secret，复用既有 CLOUDFLARE_* 凭据。
+      # 上传待上线版本（不切流量），并用预览 URL 冒烟 /api/v1/health 与 /api/v1/version（ADR-0016）。
       - name: Pre-deploy smoke (version upload)
+        id: smoke
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PROD_ORIGIN: ${{ secrets.KHC_PANEL_ORIGIN }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
         run: |
           set -euo pipefail
 
-          # 1) 上传版本但不切生产流量；构建/上传报错直接阻断部署。
-          if ! npx wrangler versions upload --config wrangler.ci.toml 2>&1 | tee versions-upload.log; then
+          SHA12="$(printf '%s' "$GITHUB_SHA_VAL" | cut -c1-12)"
+          PANEL="$(node -p "require('./package.json').version")"
+          AGENT="$(python3 agent/khc_agent.py version | awk '{print $2}')"
+
+          # 1) 上传带 tag 的版本但不切生产流量；构建/上传报错直接阻断部署。
+          if ! npx wrangler versions upload --config wrangler.ci.toml --tag "$SHA12" --message "panel v${PANEL} / agent v${AGENT} (${SHA12})" 2>&1 | tee versions-upload.log; then
             echo "ERROR: wrangler versions upload 失败，阻断部署"
             exit 1
           fi
 
-          # 2) 从输出解析预览 URL（wrangler versions upload 输出的 *.workers.dev 预览域名，
-          #    与 --preview-alias 生成的别名 URL 同形态）。占位形如
-          #    https://<VERSION_PREFIX>-... 含 <>，不会被字符类匹配到。
+          UPLOADED_WID="$(sed -nE 's/.*Worker Version ID:[[:space:]]*([0-9a-f-]+).*/\1/p' versions-upload.log | tail -1)"
+          if [ -z "$UPLOADED_WID" ]; then
+            echo "ERROR: 未能从 versions upload 输出解析 Worker Version ID，阻断部署"
+            exit 1
+          fi
+          echo "version_id=$UPLOADED_WID" >> "$GITHUB_OUTPUT"
+          echo "sha12=$SHA12" >> "$GITHUB_OUTPUT"
+
+          # 2) 解析预览 URL（<VERSION_PREFIX>-...workers.dev），探活 health / version。
           PREVIEW_URL="$(grep -oE 'https://[A-Za-z0-9._-]+\.workers\.dev' versions-upload.log | head -1 || true)"
 
           # 探活：把 health / version 的 HTTP 状态码写到全局变量；000 = 连不上。
@@ -401,30 +408,32 @@ jobs:
           fi
           echo "OK: 拓扑与 workers_dev 配置一致"
 
+      # 切换流量前记录当前线上 Version ID，并把冒烟通过的同一 Version ID 推到 100%（ADR-0013 / N6）。
       - name: Deploy
         id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          GITHUB_SHA_VAL: ${{ github.sha }}
+          UPLOADED_WID: ${{ steps.smoke.outputs.version_id }}
+          SHA12: ${{ steps.smoke.outputs.sha12 }}
         run: |
-          # --tag 写入 Worker version metadata，运行时经 env.CF_VERSION_METADATA.tag 暴露为
-          # /api/v1/version 的 commit（ADR-0013 L3）——线上能反查到具体提交。
-          SHA12="$(printf '%s' "$GITHUB_SHA_VAL" | cut -c1-12)"
+          set -euo pipefail
+          PREV_WID=""
+          if npx wrangler deployments status --config wrangler.ci.toml --json > /tmp/prev-deploy.json 2>/dev/null; then
+            PREV_WID="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); vs=sorted(d.get("versions") or [], key=lambda x: x.get("percentage", 0), reverse=True); print(vs[0]["version_id"] if vs else "")' /tmp/prev-deploy.json 2>/dev/null || true)"
+          fi
+          echo "prev_version_id=$PREV_WID" >> "$GITHUB_OUTPUT"
+          echo "记录部署前线上版本 prev_version_id=${PREV_WID:-<无>}"
+
           PANEL="$(node -p "require('./package.json').version")"
           AGENT="$(python3 agent/khc_agent.py version | awk '{print $2}')"
-          npx wrangler deploy --config wrangler.ci.toml --tag "$SHA12" --message "panel v${PANEL} / agent v${AGENT} (${SHA12})" \
-            | tee /tmp/deploy.log
-          # 权威 Version ID 取自部署输出，不从边缘 curl（边缘/回源有传播延迟，
-          # 2026-11-07 实测标签注解拿到了上一个版本 ID）。
-          WID="$(sed -nE 's/.*Current Version ID:[[:space:]]*([0-9a-f-]+).*/\1/p' /tmp/deploy.log | tail -1)"
-          if [ -z "$WID" ]; then
-            echo "ERROR: 未能从 deploy 输出解析 Current Version ID"
-            exit 1
-          fi
-          echo "version_id=$WID" >> "$GITHUB_OUTPUT"
+          npx wrangler versions deploy "${UPLOADED_WID}@100%" --config wrangler.ci.toml \
+            --message "panel v${PANEL} / agent v${AGENT} (${SHA12})" -y | tee /tmp/deploy.log
+
+          echo "version_id=$UPLOADED_WID" >> "$GITHUB_OUTPUT"
           echo "sha12=$SHA12" >> "$GITHUB_OUTPUT"
-          echo "OK: 已部署 version_id=$WID（tag=$SHA12）"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "OK: 已切换冒烟验证版本 version_id=$UPLOADED_WID（tag=$SHA12）至 100%"
 
       # 部署后第一道校验：生产入口必须整体可用，且**线上的确跑着本次提交**。
       # 单独成步的原因：整站 404 时下表「包 sha 不一致」会把真正病因埋掉
@@ -517,6 +526,25 @@ jobs:
           node scripts/verify-agent-release.mjs --archive "$PKG" --manifest "$MANIFEST" --pubkey "$PUBKEY" || {
             echo "ERROR: 线上清单验签或线上包内容校验失败（版本 ${VERSION}）"; exit 1; }
           echo "OK: 线上 khc-agent-${VERSION}、线上签名清单与本次构建三方一致 ($ACTUAL)"
+
+      # 部署后任一校验失败时自动切回 prev_version_id，但保持 job 失败阻断打标签（N6）。
+      - name: Auto rollback Worker on verify failure
+        if: failure() && steps.deploy.outputs.deployed == 'true' && steps.deploy.outputs.prev_version_id != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PREV_WID: ${{ steps.deploy.outputs.prev_version_id }}
+          BAD_WID: ${{ steps.deploy.outputs.version_id }}
+          SHA12: ${{ steps.deploy.outputs.sha12 }}
+        run: |
+          set -uo pipefail
+          echo "::warning::部署后校验失败，自动回滚线上流量至 prev_version_id=${PREV_WID}（原目标 ${BAD_WID} / ${SHA12}）"
+          if ! npx wrangler versions deploy "${PREV_WID}@100%" --config wrangler.ci.toml \
+            --message "auto-rollback from ${SHA12}" -y; then
+            echo "::error::自动回滚失败（目标 prev_version_id=${PREV_WID}），请立即人工执行 wrangler rollback 或手动恢复！"
+            exit 1
+          fi
+          echo "OK: 已自动回滚至 ${PREV_WID}；本次流水线仍按失败退出。"
 
       # 发布锚点（ADR-0013 L1）：每次成功的生产部署打一个 release-YYYY-MM-DD 标签，
       # 标签注解同时记录「面板版本 / Agent 版本 / Worker Version ID / 提交」，

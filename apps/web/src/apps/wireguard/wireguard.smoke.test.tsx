@@ -182,6 +182,19 @@ function mockApi(options: {
           app: configRecord(store.rev, store.appliedRev, store.peers, store.publicEndpoint),
         });
       }
+      if (url.endsWith('/apps/wireguard/revisions')) {
+        return json({
+          revisions: [
+            {
+              app: 'wireguard',
+              rev: store.rev,
+              config: { peers: store.peers },
+              note: 'init',
+              createdAt: NOW - 60,
+            },
+          ],
+        });
+      }
       if (url.endsWith('/apps/wireguard') && init?.method === 'DELETE') {
         store.deleted = true;
         return json({ ok: true, deleted: true });
@@ -967,7 +980,12 @@ describe('WireGuard 页', () => {
     await userEvent.click(within(ifaceDrawer).getByRole('button', { name: '暂停 WireGuard' }));
     const confirmDialog = await screen.findByRole('dialog');
     expect(within(confirmDialog).getByText('暂停 tyo-1 上的 WireGuard 服务？')).toBeTruthy();
-    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认暂停' }));
+    expect(confirmDialog.textContent).toContain('将断开 1 个 Peer（其中 1 个最近在线）');
+    const pauseBtn = within(confirmDialog).getByRole('button', { name: '确认暂停' }) as HTMLButtonElement;
+    expect(pauseBtn.disabled).toBe(true);
+    await userEvent.type(within(confirmDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
+    expect(pauseBtn.disabled).toBe(false);
+    await userEvent.click(pauseBtn);
 
     await waitFor(() => {
       const put = calls.find((c) => c.url.endsWith('/apps/wireguard') && c.method === 'PUT');
@@ -1209,5 +1227,30 @@ describe('WireGuard 页', () => {
     await waitFor(() => {
       expect(screen.queryByText('适配器列表不可用')).toBeNull();
     });
+  });
+
+  it('重新安装导出客户端 .conf 展示二维码且可切换隐藏，页头支持打开版本历史（#258 / #251）', async () => {
+    mockApi({ peers: [peerConfig], rev: 2, appliedRev: 2 });
+    await renderWireGuard();
+
+    // #251 版本历史抽屉
+    await userEvent.click(await screen.findByRole('button', { name: '版本历史' }));
+    const revDrawer = await screen.findByRole('dialog');
+    expect(within(revDrawer).getByText('v2')).toBeTruthy();
+    await userEvent.click(within(revDrawer).getByRole('button', { name: '关闭' }));
+
+    // #258 客户端 .conf 二维码展示与隐藏（统一从 Peer 抽屉 → 高级 → 重新安装进入）
+    const table = await screen.findByRole('table');
+    await userEvent.click(within(table).getByText('pixel-8'));
+    const peerDrawer = await screen.findByRole('dialog');
+    await userEvent.click(within(peerDrawer).getByRole('button', { name: '高级' }));
+    await userEvent.click(within(peerDrawer).getByRole('button', { name: '重新安装' }));
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.click(within(drawer).getByRole('tab', { name: '客户端 .conf' }));
+    expect(await within(drawer).findByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeTruthy();
+    await userEvent.click(within(drawer).getByRole('button', { name: '隐藏二维码' }));
+    expect(within(drawer).queryByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeNull();
+    await userEvent.click(within(drawer).getByRole('button', { name: '显示二维码' }));
+    expect(await within(drawer).findByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeTruthy();
   });
 });

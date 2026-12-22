@@ -4,6 +4,7 @@
   --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F4F4F5; --surface-3: #EDEDEF;
   --border: #E4E4E7; --border-strong: #D4D4D8;
   --text: #18181B; --text-2: #52525B; --text-3: #71717A; --text-on-accent: #FFFFFF; --text-on-status: #FFFFFF;
+  --qr-bg: #FFFFFF; --qr-fg: #000000;
   --accent: #2F6BFF; --accent-hover: #1F57E6; --accent-solid: #2F6BFF; --accent-solid-hover: #1F57E6; --accent-soft: #EEF3FF;
   --ok: #15803D; --ok-soft: #EAF7EE;
   --warn: #B45309; --warn-soft: #FDF4E7;

@@ -482,4 +482,68 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '添加记录' }));
     expect(await within(dialog).findByText(/已被有效证书「\*\.example\.com」覆盖/)).toBeTruthy();
   });
+
+  it('#257：携带 domains 与 return 打开证书签发抽屉，预填域名并在签发后携带 certId 回跳', async () => {
+    accounts = [
+      {
+        id: 'acc-1',
+        name: '主账号',
+        accountName: '示例账号',
+        hasToken: true,
+        enabled: true,
+        zones,
+        enabledZoneIds: ['z1'],
+      },
+    ];
+    const router = await renderSettings(
+      '/settings?tab=certs&drawer=issue&domains=app.example.com&return=%2Fhubs%2Fnode-1%2Fsites%3Fdrawer%3Dsite%3Anew',
+    );
+    const dialog = await screen.findByRole('dialog');
+    const domainsInput = within(dialog).getByLabelText('域名') as HTMLInputElement;
+    await waitFor(() => {
+      expect(domainsInput.value).toBe('app.example.com');
+    });
+
+    const submitBtn = within(dialog).getByRole('button', { name: '签发' }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(submitBtn.disabled).toBe(false);
+    });
+    await userEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/hubs/node-1/sites');
+    });
+    expect(router.state.location.search).toMatchObject({
+      drawer: 'site:new',
+      certId: 'cert-1',
+    });
+  });
+
+  it('#257：拒绝跨站 return=//evil.com 重定向', async () => {
+    accounts = [
+      {
+        id: 'acc-1',
+        name: '主账号',
+        accountName: '示例账号',
+        hasToken: true,
+        enabled: true,
+        zones,
+        enabledZoneIds: ['z1'],
+      },
+    ];
+    const router = await renderSettings(
+      '/settings?tab=certs&drawer=issue&domains=safe.example.com&return=%2F%2Fevil.com%2Fpwn',
+    );
+    const dialog = await screen.findByRole('dialog');
+    const submitBtn = within(dialog).getByRole('button', { name: '签发' }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(submitBtn.disabled).toBe(false);
+    });
+    await userEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(requests.some((item) => item.url === '/api/v1/certs/issue-dns01')).toBe(true);
+    });
+    expect(router.state.location.pathname).toBe('/settings');
+  });
 });

@@ -49,12 +49,19 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   let res: Response;
   try {
-    res = await fetch(path, {
-      ...init,
-      body,
-      headers,
-      credentials: 'same-origin',
-    });
+    try {
+      res = await fetch(path, {
+        ...init,
+        body,
+        headers,
+        credentials: 'same-origin',
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && init?.signal?.aborted) {
+        throw err;
+      }
+      throw new ApiError(0, 'network', '网络连接异常或控制面不可达，请检查网络后重试');
+    }
     recordedStatus = res.status;
     recordedOk = res.ok;
     recordedServerTiming = debugTiming
@@ -76,9 +83,11 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   const text = await res.text();
   let data: unknown = null;
+  let parsedJsonOk = false;
   if (text) {
     try {
       data = JSON.parse(text);
+      parsedJsonOk = true;
     } catch {
       data = null;
     }
@@ -100,6 +109,13 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
         parsed.data.error.message,
         parsed.data.error.fields,
         details,
+      );
+    }
+    if (!parsedJsonOk && res.status >= 500) {
+      throw new ApiError(
+        res.status,
+        'upstream_unavailable',
+        `服务暂时不可用（HTTP ${res.status}），请稍后重试`,
       );
     }
     throw new ApiError(res.status, 'http_error', `HTTP ${res.status}`);

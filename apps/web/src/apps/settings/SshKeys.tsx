@@ -13,6 +13,7 @@ import {
 } from '../../data/sshKeys';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { ConfirmAction } from '../../patterns';
+import { toErrorText } from '../../i18n/errors';
 import {
   Banner,
   Button,
@@ -266,7 +267,7 @@ export function SshKeys({
         <Banner
           tone="danger"
           title={zh.sshKeys.loadError}
-          description={(query.error as Error).message}
+          description={toErrorText(query.error, zh.errors.loadHint)}
           action={
             <Button label={zh.common.retry} size="sm" onClick={() => void query.refetch()} />
           }

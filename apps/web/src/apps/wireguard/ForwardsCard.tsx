@@ -29,6 +29,7 @@ import {
   type ForwardRule,
   type ForwardStatus,
 } from '../../data/forwards';
+import { toErrorText } from '../../i18n/errors';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { ConfirmAction } from '../../patterns';
 import {
@@ -661,7 +662,7 @@ export function ForwardsCard({
             <Banner
               tone="danger"
               title={zh.forwards.loadError}
-              description={(configQuery.error as Error).message}
+              description={toErrorText(configQuery.error, zh.errors.loadHint)}
               action={
                 <Button label={zh.common.retry} size="sm" onClick={() => void configQuery.refetch()} />
               }

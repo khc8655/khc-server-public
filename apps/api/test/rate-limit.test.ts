@@ -85,12 +85,16 @@ describe('rate-limit（D1 固定窗口计数 + 全局失败计数）', () => {
     expect(await isRateLimited({}, 'login:global:fail', 2)).toBe(true);
   });
 
-  it('登录集成：正常登录不消耗失败配额；第 11 次请求全局限流（跨 IP 亦拦截）且无 Server-Timing 侧信道', async () => {
+  it('登录集成：直连 workers.dev 按 IPv6 /64 单独计数（10 次触发 429），跨网段与 CDN 入口互不锁死', async () => {
     const ctx = makeTestContext();
-    const env = { ...ctx.env, DB: new FakeD1() as unknown as D1Database } as typeof ctx.env;
-    const request = (password: string, ip = '1.2.3.4') =>
+    const env = {
+      ...ctx.env,
+      DB: new FakeD1() as unknown as D1Database,
+      LIVE_ORIGINS: 'https://panel.example.com',
+    } as typeof ctx.env;
+    const directRequest = (password: string, ip = '2001:db8:0:1::1') =>
       ctx.app.request(
-        '/api/v1/auth/login',
+        'https://demo.workers.dev/api/v1/auth/login',
         {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
@@ -99,25 +103,83 @@ describe('rate-limit（D1 固定窗口计数 + 全局失败计数）', () => {
         env,
       );
 
-    // 连续成功登录 12 次不触发限流
+    // 正常登录不消耗失败配额
     for (let i = 1; i <= 12; i += 1) {
-      const okRes = await request('test-pass', '1.1.1.1');
+      const okRes = await directRequest('test-pass', '2001:db8:0:1::9');
       expect(okRes.status).toBe(200);
       expect(okRes.headers.get('server-timing')).toBeNull();
     }
 
-    // 不同 IP 轮换尝试错误口令 10 次触发全局失败上限
+    // 同一 /64 前缀换后缀尝试 10 次触发限流
     for (let i = 1; i <= 10; i += 1) {
-      const res = await request('wrong-pass', `2001:db8::${i}`);
+      const res = await directRequest('wrong-pass', `2001:db8:0:1::${i}`);
       expect(res.status).toBe(401);
-      expect(res.headers.get('server-timing')).toBeNull();
     }
-
-    // 第 11 次即使换新 IP 也返回 429
-    const blocked = await request('test-pass', '9.9.9.9');
+    const blocked = await directRequest('test-pass', '2001:db8:0:1::99');
     expect(blocked.status).toBe(429);
     const body = (await blocked.json()) as { error: { code: string } };
     expect(body.error.code).toBe('too_many_attempts');
+
+    // 另一个 /64 前缀及 CDN 入口仍可正常登录
+    expect((await directRequest('test-pass', '2001:db8:0:2::1')).status).toBe(200);
+    const cdnOk = await ctx.app.request(
+      'https://panel.example.com/api/v1/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://panel.example.com',
+          'cf-connecting-ip': '203.0.113.5',
+        },
+        body: JSON.stringify({ password: 'test-pass' }),
+      },
+      env,
+    );
+    expect(cdnOk.status).toBe(200);
+  });
+
+  it('登录集成：CDN 全局锁（50 次）触发后，未开 TOTP 不能靠传入 totp 绕过；开启 TOTP 后合法口令+验证码可绕过且 TOTP 错误受 5 次严限', async () => {
+    const ctx = makeTestContext();
+    const env = {
+      ...ctx.env,
+      DB: new FakeD1() as unknown as D1Database,
+      LIVE_ORIGINS: 'https://panel.example.com',
+    } as typeof ctx.env;
+    const cdnRequest = (body: { password: string; totp?: string }) =>
+      ctx.app.request(
+        'https://demo.workers.dev/api/v1/auth/login',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'https://panel.example.com',
+            'cf-connecting-ip': '198.51.100.1',
+          },
+          body: JSON.stringify(body),
+        },
+        env,
+      );
+
+    for (let i = 1; i <= 50; i += 1) {
+      expect((await cdnRequest({ password: 'wrong' })).status).toBe(401);
+    }
+    // 全局锁触发后，无 totp 或未开 TOTP 时伪造 totp 均被 429 拦截
+    expect((await cdnRequest({ password: 'test-pass' })).status).toBe(429);
+    expect((await cdnRequest({ password: 'test-pass', totp: '123456' })).status).toBe(429);
+
+    // 启用 TOTP：合法管理员带有效 totp 可越过外层全局锁
+    const { generateTotpSecret, totpAt } = await import('../src/lib/totp');
+    const secret = generateTotpSecret();
+    await ctx.settings.put('auth.totp_secret', secret);
+    const code = await totpAt(secret, Math.floor(Date.now() / 1000));
+    const okRes = await cdnRequest({ password: 'test-pass', totp: code });
+    expect(okRes.status).toBe(200);
+
+    // 带错误 totp 暴力尝试：超过 5 次后同样触发 429
+    for (let i = 1; i <= 5; i += 1) {
+      expect((await cdnRequest({ password: 'test-pass', totp: '000000' })).status).toBe(401);
+    }
+    expect((await cdnRequest({ password: 'test-pass', totp: '000000' })).status).toBe(429);
   });
 
   it('每 20 次 D1 计数顺带清理过期 rate_limit 行，避免表无限增长', async () => {

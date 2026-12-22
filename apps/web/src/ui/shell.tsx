@@ -617,7 +617,9 @@ export function PageHeader({
 }: PageHeaderProps) {
   const dispatch = (action: ActionRef) => onAction?.(action);
   const resolvedDisabled = (action: ActionRef): { disabled: boolean; reason?: string } => {
-    if (actionsDisabled) return { disabled: true, reason: actionsDisabledReason };
+    if (actionsDisabled && action.id !== 'app.history') {
+      return { disabled: true, reason: actionsDisabledReason };
+    }
     const reason = actionDisabled?.(action);
     return { disabled: Boolean(reason), reason: reason ?? actionsDisabledReason };
   };

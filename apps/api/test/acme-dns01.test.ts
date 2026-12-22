@@ -422,7 +422,7 @@ describe('S3：控制面原生 ACME v2 + Cloudflare DNS-01', () => {
     expect(renewed.certificate.id).toBe(issued.certificate.id);
     expect(renewed.certificate.renewable).toBe(true);
     expect(renewed.certificate.autoSync).toBe(true);
-    expect(renewed.syncResults).toEqual([]);
+    expect(renewed.syncResults).toBeUndefined();
   });
 
   it('S4：关联查询 / PATCH autoSync / 手动与续期自动同步到多节点（含离线节点部分失败回执）', async () => {
@@ -553,7 +553,7 @@ describe('S3：控制面原生 ACME v2 + Cloudflare DNS-01', () => {
       },
     ]);
 
-    // 3. 绑定节点的 tlsCertId 后续期（默认已开启 autoSync）：自动下发 Caddy 站点并热重载节点 TLS，同时拦删（409）
+    // 3. 绑定节点的 tlsCertId 后续期（默认已开启 autoSync）：续期本身不再直连节点（防止超出 Worker 50 子请求上限），返回待同步节点列表供前端逐台调用 /sync，同时拦删（409）
     await ctx.nodes.update(nodeOnline.id, { tlsCertId: certId });
 
     const delBlocked = await ctx.app.request(
@@ -572,16 +572,34 @@ describe('S3：控制面原生 ACME v2 + Cloudflare DNS-01', () => {
     expect(autoRenewRes.status).toBe(200);
     const autoRenewBody = (await autoRenewRes.json()) as {
       certificate: { autoSync: boolean };
-      syncResults?: Array<{ nodeName: string; status: string; tlsBound: boolean }>;
+      syncTargets?: Array<{ nodeId: string; nodeName: string; apps: string[] }>;
+      syncResults?: unknown[];
     };
     expect(autoRenewBody.certificate.autoSync).toBe(true);
-    expect(autoRenewBody.syncResults).toHaveLength(2);
-    expect(autoRenewBody.syncResults?.find((r) => r.nodeName === 'hub-online')).toMatchObject({
+    expect(autoRenewBody.syncResults).toBeUndefined();
+    expect(autoRenewBody.syncTargets?.map((t) => t.nodeName)).toEqual(['hub-offline', 'hub-online']);
+    expect(ctx.agent.requests.length).toBe(reqCountBefore);
+
+    // 按节点逐个调用 /certs/:id/sync { nodeId }
+    const singleSyncRes = await ctx.app.request(
+      `/api/v1/certs/${certId}/sync`,
+      {
+        method: 'POST',
+        headers: authHeaders(cookie),
+        body: JSON.stringify({ nodeId: nodeOnline.id }),
+      },
+      ctx.env,
+    );
+    expect(singleSyncRes.status).toBe(200);
+    const singleSyncBody = (await singleSyncRes.json()) as {
+      results: Array<{ nodeName: string; status: string; tlsBound: boolean }>;
+    };
+    expect(singleSyncBody.results).toHaveLength(1);
+    expect(singleSyncBody.results[0]).toMatchObject({
+      nodeName: 'hub-online',
       status: 'synced',
       tlsBound: true,
     });
-    expect(autoRenewBody.syncResults?.find((r) => r.nodeName === 'hub-offline')?.status).toBe('offline');
-    expect(ctx.agent.requests.length).toBeGreaterThan(reqCountBefore);
     expect(ctx.agent.requests.some((req) => req.path === '/apps/certificates/install_tls')).toBe(true);
 
     // 4. 关闭 autoSync 正常保存
@@ -614,5 +632,62 @@ describe('S3：控制面原生 ACME v2 + Cloudflare DNS-01', () => {
     expect(noopBody.certificate.id).toBe(certId);
     expect(noopBody.syncResults).toBeUndefined();
     expect(ctx.agent.requests.length).toBe(agentCountBefore);
+  });
+
+  it('ACME 一直 pending 时受共享子请求硬预算保护（总请求不超上限）且仍清理全部 TXT 记录', async () => {
+    const mock = createMockAcmeAndCf({});
+    let acmeCount = 0;
+    let cfCount = 0;
+    let dohCount = 0;
+
+    const pendingAcmeFetch: AcmeFetch = async (url, init) => {
+      acmeCount += 1;
+      if (url.startsWith('https://acme.test/auth/') && init?.body) {
+        // 即使挑战已触发也一直返回 pending，迫使轮询撞预算上限
+        return new Response(
+          JSON.stringify({
+            status: 'pending',
+            identifier: { type: 'dns', value: 'example.com' },
+            challenges: [{ type: 'dns-01', url: 'https://acme.test/chall/1', token: 'tok-1' }],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'replay-nonce': `n-${acmeCount}` },
+          },
+        );
+      }
+      return mock.acmeFetch(url, init);
+    };
+    const countedCfFetch: CfFetch = async (url, init) => {
+      cfCount += 1;
+      return mock.cfFetch(url, init);
+    };
+    const countedDohFetch: typeof fetch = async () => {
+      dohCount += 1;
+      return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+    };
+
+    await expect(
+      issueAcmeDns01({
+        domains: ['example.com', '*.example.com'],
+        cfToken: 'cf-secret-tok',
+        zones: [{ id: 'zone_1', name: 'example.com' }],
+        acmeFetch: pendingAcmeFetch,
+        cfFetch: countedCfFetch,
+        dohFetch: countedDohFetch,
+        verifyDnsPropagation: true,
+        sleep: async () => {},
+        propagationDelayMs: 0,
+        propagationPollIntervalMs: 10,
+        propagationMaxWaitMs: 50,
+        pollIntervalMs: 0,
+        maxPollAttempts: 30,
+      }),
+    ).rejects.toMatchObject({ code: 'acme_budget_exhausted' });
+
+    const totalSubrequests = acmeCount + cfCount + dohCount;
+    expect(totalSubrequests).toBeLessThanOrEqual(48);
+    expect(mock.deletedRecords).toEqual(['txt_1', 'txt_2']);
+    expect(mock.txtRecords.size).toBe(0);
   });
 });

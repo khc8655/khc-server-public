@@ -14,10 +14,16 @@ describe('password (PBKDF2)', () => {
     expect(a).not.toBe(b);
   });
 
-  it('格式非法或过短迭代次数返回 false', async () => {
+  it('格式非法、过短或超过 workerd 上限（100,000）迭代次数返回 false', async () => {
+    const validHash = await hashPassword('secret-123', 100_000);
+    await expect(verifyPassword('secret-123', validHash)).resolves.toBe(true);
     await expect(verifyPassword('x', 'plain-text')).resolves.toBe(false);
     await expect(verifyPassword('x', 'pbkdf2$1000$AAAA$AAAA')).resolves.toBe(false);
+    await expect(
+      verifyPassword('x', validHash.replace('pbkdf2$100000$', 'pbkdf2$100001$')),
+    ).resolves.toBe(false);
     await expect(verifyPassword('x', 'pbkdf2$100000$@@@$@@@')).resolves.toBe(false);
+    await expect(hashPassword('x', 100_001)).rejects.toThrow(/100000/);
   });
 
   it('timingSafeEqualString 行为正确', () => {

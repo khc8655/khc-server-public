@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { AppConfig, Certificate, TaskResponse } from '@khc/contracts';
 import { ApiError } from '../../data/client';
-import { fetchTask, friendlyAgentError, pollUntil, runPostApplyRefreshes } from '../../data/apps';
+import { fetchTask, friendlyAgentError, pollUntil, rollbackApp, runPostApplyRefreshes } from '../../data/apps';
 import {
   forceRefetchHubApps,
   hubQueryOptions,
@@ -63,7 +63,7 @@ import { findOrphanPeerSites } from '../../data/wireguardCleanup';
 import { paths } from '../../registry/routes';
 import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
-import { AdvancedSection, ConfirmAction } from '../../patterns';
+import { AdvancedSection, ConfirmAction, RevisionsDrawer } from '../../patterns';
 import {
   Banner,
   Badge,
@@ -421,6 +421,7 @@ export default function SitesPage() {
     peer?: string;
     tab?: string;
     installed?: string;
+    certId?: string;
   };
 
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
@@ -727,6 +728,9 @@ export default function SitesPage() {
   const [startConfirm, setStartConfirm] = useState(false);
   const [exportConfirm, setExportConfirm] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [retryingApply, setRetryingApply] = useState(false);
+  const [appliedRollbackRev, setAppliedRollbackRev] = useState<number | null>(null);
   const [selectedInstalledKey, setSelectedInstalledKey] = useState<string | null>(null);
   const [pendingSiteNames, setPendingSiteNames] = useState<string[]>([]);
 
@@ -800,10 +804,26 @@ export default function SitesPage() {
   };
 
   const closeDrawer = () => {
+    try {
+      window.sessionStorage.removeItem(`khc:site-drawer-draft:${hubId}`);
+    } catch {
+      // 忽略存储不可用
+    }
     setForm(null);
     setSaveError(null);
     setDrawerSearch(undefined);
   };
+
+  useEffect(() => {
+    if (!form || !search.certId) return;
+    try {
+      window.sessionStorage.removeItem(`khc:site-drawer-draft:${hubId}`);
+    } catch {
+      // 忽略存储不可用
+    }
+    setDrawerSearch(search.drawer, true, search.upstream);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, search.certId]);
 
   useEffect(() => {
     const drawer = search.drawer;
@@ -811,9 +831,36 @@ export default function SitesPage() {
       setForm(null);
       return;
     }
+    const readSavedDraft = (): SiteFormState | null => {
+      try {
+        const raw = window.sessionStorage.getItem(`khc:site-drawer-draft:${hubId}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as SiteFormState;
+        if (!parsed || typeof parsed !== 'object') return null;
+        const expectedMode = drawer === 'site:new' ? 'create' : 'edit';
+        if (parsed.mode !== expectedMode) return null;
+        if (expectedMode === 'edit') {
+          let expectedName = drawer.slice(5);
+          try {
+            expectedName = decodeURIComponent(expectedName);
+          } catch {
+            // ignore
+          }
+          if (parsed.originalName !== expectedName) return null;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    };
+    const returnedCertId = search.certId?.trim() || '';
     if (drawer === 'site:new') {
       const vmDomain = hubQuery.data?.domain?.trim() ?? '';
       if (form) {
+        if (returnedCertId && form.certId !== returnedCertId) {
+          setForm({ ...form, tlsMode: 'manual', certId: returnedCertId });
+          return;
+        }
         if (
           form.mode === 'create' &&
           certsQuery.data &&
@@ -839,6 +886,15 @@ export default function SitesPage() {
         }
         return;
       }
+      const savedDraft = readSavedDraft();
+      if (savedDraft) {
+        setForm(
+          returnedCertId
+            ? { ...savedDraft, tlsMode: 'manual', certId: returnedCertId }
+            : savedDraft,
+        );
+        return;
+      }
       const initialForm = createForm();
       const agentPort = parseEndpointPort(hubQuery.data?.endpoint);
       if (vmDomain) {
@@ -848,6 +904,10 @@ export default function SitesPage() {
           initialForm.tlsMode = 'manual';
           initialForm.certId = preferredCertId;
         }
+      }
+      if (returnedCertId) {
+        initialForm.tlsMode = 'manual';
+        initialForm.certId = returnedCertId;
       }
       if (search.upstream) {
         initialForm.upstreams = search.upstream;
@@ -876,15 +936,36 @@ export default function SitesPage() {
       } catch {
         name = drawer.slice(5);
       }
-      if (form?.mode === 'edit' && form.originalName === name) return;
+      if (form?.mode === 'edit' && form.originalName === name) {
+        if (returnedCertId && form.certId !== returnedCertId) {
+          setForm({ ...form, tlsMode: 'manual', certId: returnedCertId });
+        }
+        return;
+      }
+      const savedDraft = readSavedDraft();
+      if (savedDraft) {
+        setForm(
+          returnedCertId
+            ? { ...savedDraft, tlsMode: 'manual', certId: returnedCertId }
+            : savedDraft,
+        );
+        return;
+      }
       const site = (caddyQuery.data?.config ?? emptyCaddyConfig()).sites.find(
         (item) => item.name === name,
       );
-      if (site) setForm(editForm(site));
+      if (site) {
+        const nextEdit = editForm(site);
+        setForm(
+          returnedCertId
+            ? { ...nextEdit, tlsMode: 'manual', certId: returnedCertId }
+            : nextEdit,
+        );
+      }
     }
     // 仅在抽屉参数 / 配置 / 证书加载状态变化时同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search.drawer, caddyQuery.isSuccess, certsQuery.data, hubQuery.data?.tlsCertId]);
+  }, [search.drawer, search.certId, caddyQuery.isSuccess, certsQuery.data, hubQuery.data?.tlsCertId]);
 
   useEffect(() => {
     const raw = search.installed?.trim();
@@ -1949,7 +2030,47 @@ export default function SitesPage() {
     }
   };
 
+  const retryFailedApply = async () => {
+    setRetryingApply(true);
+    try {
+      await applyNow();
+      toast.show({ message: zh.sites.appliedToast });
+    } catch {
+      // 错误详情由 applyActionOnly 更新到 applyError
+    } finally {
+      setRetryingApply(false);
+    }
+  };
+
+  const confirmRollbackToApplied = async () => {
+    if (appliedRollbackRev === null) return;
+    const rev = appliedRollbackRev;
+    const result = await rollbackApp(hubId, CADDY_SITE_APP, rev);
+    writeBackAppConfig(queryClient, hubId, result.app);
+    if (result.appliedRev !== null) {
+      markAppConfigApplied(queryClient, hubId, CADDY_SITE_APP);
+    }
+    setApplyError(null);
+    setPendingSiteNames([]);
+    setAppliedRollbackRev(null);
+    await Promise.all([
+      invalidateConfig(),
+      queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps', CADDY_SITE_APP, 'revisions'] }),
+    ]);
+    void invalidateState();
+    toast.show({ message: fmt(zh.apps.rolledBackToast, { rev }) });
+  };
+
   const handlePageAction = (ref: ActionRef) => {
+    if (ref.id === 'app.history') {
+      closeDrawer();
+      setWizardOpen(false);
+      setServiceOpen(false);
+      setImportView(null);
+      setSelectedInstalledKey(null);
+      setHistoryOpen(true);
+      return;
+    }
     if (ref.id === 'site.create') {
       openCreate();
       return;
@@ -2273,8 +2394,8 @@ export default function SitesPage() {
           segment === 'certs'
             ? undefined
             : segment === 'apps'
-              ? [action('app.installPublish'), action('caddy.service')]
-              : [action('caddy.service')]
+              ? [action('app.installPublish'), action('caddy.service'), action('app.history')]
+              : [action('caddy.service'), action('app.history')]
         }
         actionsDisabled={!channels.canApply}
         actionsDisabledReason={zh.channels.controlUnavailableDesc}
@@ -2300,7 +2421,7 @@ export default function SitesPage() {
         <Banner
           tone="danger"
           title={zh.sites.loadError}
-          description={(caddyQuery.error as Error).message}
+          description={toErrorText(caddyQuery.error, zh.errors.loadHint)}
           action={<Button label={zh.common.retry} size="sm" onClick={() => void caddyQuery.refetch()} />}
         />
       ) : null}
@@ -2322,6 +2443,26 @@ export default function SitesPage() {
             {applyError.details ? (
               <CodeBlock code={applyError.details} label={zh.sites.detailsTitle} />
             ) : null}
+            <Row gap={2} wrap>
+              <Button
+                label={zh.sites.retryApply}
+                size="sm"
+                variant="primary"
+                loading={retryingApply}
+                disabled={unreachable}
+                disabledReason={writeDisabledReason}
+                onClick={() => void retryFailedApply()}
+              />
+              {configState?.appliedRev != null && configState.appliedRev !== configState.rev ? (
+                <Button
+                  label={fmt(zh.sites.rollbackToApplied, { rev: String(configState.appliedRev) })}
+                  size="sm"
+                  disabled={unreachable || retryingApply}
+                  disabledReason={writeDisabledReason}
+                  onClick={() => setAppliedRollbackRev(configState.appliedRev)}
+                />
+              ) : null}
+            </Row>
           </Stack>
         </Card>
       ) : null}
@@ -2659,7 +2800,13 @@ export default function SitesPage() {
           confirmLabel={zh.sites.applyToNode}
           onCancel={() => setApplyConfirm(null)}
           onConfirm={async () => {
-            await applyActionOnly();
+            try {
+              await applyActionOnly();
+            } catch {
+              // 错误详情由 applyActionOnly 写入页面 applyError 卡片，关闭弹窗以便直接点「重试下发 / 回滚」
+              setApplyConfirm(null);
+              return;
+            }
             setApplyConfirm(null);
             toast.show({ message: zh.sites.appliedToast });
             void refreshAfterApply(true);
@@ -2876,6 +3023,33 @@ export default function SitesPage() {
           onConfirm={loadConfig}
         />
       ) : null}
+
+      {appliedRollbackRev !== null ? (
+        <ConfirmAction
+          open
+          action={action('app.rollback')}
+          title={fmt(zh.apps.rollbackTitle, { rev: appliedRollbackRev })}
+          body={zh.apps.rollbackBody}
+          confirmLabel={zh.apps.rollbackConfirm}
+          onCancel={() => setAppliedRollbackRev(null)}
+          onConfirm={confirmRollbackToApplied}
+        />
+      ) : null}
+
+      <RevisionsDrawer
+        open={historyOpen}
+        hubId={hubId}
+        hubName={hubName}
+        app={CADDY_SITE_APP}
+        currentRev={configState?.rev ?? null}
+        appliedRev={configState?.appliedRev ?? null}
+        onClose={() => setHistoryOpen(false)}
+        onRolledBack={() => {
+          setApplyError(null);
+          setPendingSiteNames([]);
+          void invalidateState();
+        }}
+      />
     </Stack>
   );
 }

@@ -520,7 +520,7 @@ export class HttpAgentClient implements AgentClient {
     const cooldownUntil = this.cooldown.get(node.id) ?? 0;
     const now = Date.now();
     if (!opts.bypassCooldown && now < cooldownUntil) {
-      throw new HubUnreachableError('Hub 不可达（连续失败后冷却中，稍后自动重试）', {
+      throw new HubUnreachableError('节点不可达（连续失败后冷却中，稍后自动重试）', {
         cooldown: `距下次自动探测还有 ${Math.ceil((cooldownUntil - now) / 1000)} 秒`,
       });
     }
@@ -528,7 +528,7 @@ export class HttpAgentClient implements AgentClient {
     const [target] = orderedRoutes(node);
     // §3.8：选定 tunnel 却未配置隧道地址属配置缺失，明确报错，不悄悄降级到直连
     if (!target) {
-      throw new HubUnreachableError('Hub 不可达（选定接入方案未配置连接地址）', {
+      throw new HubUnreachableError('节点不可达（选定接入方案未配置连接地址）', {
         [node.preferredRoute]: '缺少对应的连接地址，请在节点配置中补全',
       });
     }
@@ -559,7 +559,7 @@ export class HttpAgentClient implements AgentClient {
         ? Math.min(this.cooldownMs, this.timeoutCooldownMs)
         : this.cooldownMs;
       this.cooldown.set(node.id, Date.now() + penaltyMs);
-      throw new HubUnreachableError('Hub 不可达（按选定方案接入失败）', errors, timedOut);
+      throw new HubUnreachableError('节点不可达（按选定方案接入失败）', errors, timedOut);
     }
     let text: string;
     try {
@@ -567,7 +567,7 @@ export class HttpAgentClient implements AgentClient {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       errors[target.route] = msg;
-      throw new HubUnreachableError('Hub 响应异常（超出大小上限）', errors);
+      throw new HubUnreachableError('节点响应异常（超出大小上限）', errors);
     }
     let parsed: unknown;
     let agentEnvelope = false;
@@ -600,7 +600,7 @@ export class HttpAgentClient implements AgentClient {
           ? Math.min(this.cooldownMs, this.timeoutCooldownMs)
           : this.cooldownMs;
       this.cooldown.set(node.id, Date.now() + penaltyMs);
-      throw new HubUnreachableError('Hub 不可达（按选定方案接入失败）', errors);
+      throw new HubUnreachableError('节点不可达（按选定方案接入失败）', errors);
     }
     // 版本协商失败（Agent 要求更高的面板版本）：把信封 message 改写成可操作提示，
     // 所有透传 error.message 的调用点（/state、/snapshot）就能直接显示"该升哪一端"。

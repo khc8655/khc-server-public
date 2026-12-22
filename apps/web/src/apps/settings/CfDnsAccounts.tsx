@@ -1065,7 +1065,7 @@ export function CfDnsAccounts({
         <Banner
           tone="danger"
           title={zh.cfDns.loadError}
-          description={(accountsQuery.error as Error).message}
+          description={toErrorText(accountsQuery.error, zh.errors.loadHint)}
           action={
             <Button label={zh.common.retry} size="sm" onClick={() => void accountsQuery.refetch()} />
           }

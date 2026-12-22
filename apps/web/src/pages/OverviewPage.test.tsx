@@ -1220,4 +1220,73 @@ describe('OverviewPage（首页概览 · U2）', () => {
     });
     expect(readCardNames()).toEqual(expectedOrder);
   });
+
+  it('probe 返回 agentVersion 且落后最新版本时展示「可升级」与「逐台升级全部」（#254）', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        urls.push(url);
+        if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
+        if (url === '/api/v1/agent/releases') {
+          return json({
+            releases: [
+              {
+                version: '0.25.0',
+                url: 'https://releases.example.com/khc-agent-0.25.0.tar.gz',
+                sha256: 'a'.repeat(64),
+              },
+            ],
+          });
+        }
+        if (url === '/api/v1/nodes') {
+          return json({
+            nodes: [
+              {
+                id: 'n1',
+                name: 'hk-1',
+                endpoint: 'https://hk.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'hk.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'online',
+                lastSeenAt: NOW,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+            ],
+          });
+        }
+        if (url === '/api/v1/certs/expiring') return json({ checkedAt: NOW, expiringCerts: [] });
+        if (url === '/api/v1/nodes/n1/probe') {
+          return json({
+            probedAt: NOW,
+            node: {
+              id: 'n1',
+              reachable: true,
+              route: 'direct',
+              via: 'fetch',
+              error: null,
+              lastSeenAt: NOW,
+              agentVersion: '0.24.0',
+            },
+          });
+        }
+        return json({});
+      }),
+    );
+
+    await renderOverview();
+    expect(await screen.findByText('可升级')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '逐台升级全部' })).toBeTruthy();
+    expect(screen.getByText('1 台在线节点可升级到 Agent v0.25.0')).toBeTruthy();
+    // 只发一次全局发布清单请求，不对节点额外发 /state 或 /agent 请求
+    expect(urls.filter((u) => u === '/api/v1/agent/releases')).toHaveLength(1);
+    expect(urls.some((u) => u.endsWith('/state'))).toBe(false);
+  });
 });

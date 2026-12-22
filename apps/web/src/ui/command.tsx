@@ -15,6 +15,8 @@ export interface CommandItem {
 export interface CommandGroup {
   title: string;
   items: CommandItem[];
+  /** 未输入关键词时最多展示条数，默认 5；输入搜索词时不截断。 */
+  limit?: number;
 }
 
 export interface CommandPaletteProps {
@@ -24,7 +26,7 @@ export interface CommandPaletteProps {
   onSelect: (id: string) => void;
 }
 
-/** ⌘K 命令面板（骨架）：分组最多 5 条，上下键选择，回车执行（ui-spec §4.26）。 */
+/** ⌘K 命令面板：未检索时限制分组展示条数，输入关键词时匹配全部条目，支持键盘导航（ui-spec §4.26）。 */
 export function CommandPalette({ open, groups, onClose, onSelect }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -32,16 +34,17 @@ export function CommandPalette({ open, groups, onClose, onSelect }: CommandPalet
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    return groups.map((group) => ({
-      title: group.title,
-      items: group.items
-        .filter((item) => {
-          if (!keyword) return true;
-          const haystack = `${item.label} ${item.scope ?? ''} ${item.keywords ?? ''}`.toLowerCase();
-          return haystack.includes(keyword);
-        })
-        .slice(0, 5),
-    }));
+    return groups.map((group) => {
+      const matched = group.items.filter((item) => {
+        if (!keyword) return true;
+        const haystack = `${item.label} ${item.scope ?? ''} ${item.keywords ?? ''}`.toLowerCase();
+        return haystack.includes(keyword);
+      });
+      return {
+        title: group.title,
+        items: keyword ? matched.slice(0, 50) : matched.slice(0, group.limit ?? 5),
+      };
+    });
   }, [groups, query]);
 
   const flat = useMemo(() => filtered.flatMap((group) => group.items), [filtered]);

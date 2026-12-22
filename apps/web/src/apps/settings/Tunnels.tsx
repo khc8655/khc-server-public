@@ -221,7 +221,7 @@ export function Tunnels({
         <Banner
           tone="danger"
           title={zh.tunnels.loadError}
-          description={(tunnelsQuery.error as Error).message}
+          description={toErrorText(tunnelsQuery.error, zh.errors.loadHint)}
           action={
             <Button label={zh.common.retry} size="sm" onClick={() => void tunnelsQuery.refetch()} />
           }

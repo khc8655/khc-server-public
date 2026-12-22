@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState, AppConfig, Node, NodeOpenPortItem, TaskResponse } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ApiError } from '../../data/client';
 import { createBootstrapCommand } from '../../data/agent';
 import { fetchAppConfig, fetchTask, hostFwMessages, pollNodeTask } from '../../data/apps';
 import { nodeModeQueryOptions, saveWireGuardEnabled } from '../../data/mode';
@@ -63,7 +62,7 @@ import {
 } from '../../data/peerNetwork';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { paths } from '../../registry/routes';
-import { AdvancedSection, ConfirmAction, InlineConfirm } from '../../patterns';
+import { AdvancedSection, ConfirmAction, InlineConfirm, RevisionsDrawer } from '../../patterns';
 import {
   Banner,
   Button,
@@ -80,6 +79,7 @@ import {
   NumberInput,
   PageHeader,
   PortComboInput,
+  QrCode,
   Row,
   SecretField,
   Segmented,
@@ -443,6 +443,7 @@ export default function WireGuardPage() {
   const [ifaceSaving, setIfaceSaving] = useState(false);
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const [rotationState, setRotationState] = useState<RotationState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [migrationSource, setMigrationSource] = useState<WgPeer | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   const [applyConfirm, setApplyConfirm] = useState<ApplyConfirm | null>(null);
@@ -1433,6 +1434,10 @@ export default function WireGuardPage() {
   };
 
   const handlePageAction = (ref: ActionRef) => {
+    if (ref.id === 'app.history') {
+      setHistoryOpen(true);
+      return;
+    }
     if (!channels.canApply) {
       setActionError(zh.channels.controlUnavailableDesc);
       return;
@@ -1837,7 +1842,9 @@ export default function WireGuardPage() {
         }
         sync={sync}
         primaryAction={caddyMode ? undefined : action('peer.create')}
-        secondaryActions={caddyMode ? undefined : [action('wg.interface.update')]}
+        secondaryActions={
+          caddyMode ? undefined : [action('wg.interface.update'), action('app.history')]
+        }
         pendingAction={
           busy === 'wg.apply' || busy === 'wg.enable' || busy === 'wg.disable' ? busy : undefined
         }
@@ -1857,7 +1864,7 @@ export default function WireGuardPage() {
         <Banner
           tone="danger"
           title={fmt(zh.errors.loadTitle, { page: zh.nav.wireguard })}
-          description={(configQuery.error as Error).message}
+          description={toErrorText(configQuery.error, zh.errors.loadHint)}
           action={
             <Button label={zh.common.retry} size="sm" onClick={() => void configQuery.refetch()} />
           }
@@ -2045,12 +2052,21 @@ export default function WireGuardPage() {
           body={
             toggleServiceConfirm === 'enable'
               ? zh.wireguard.enableConfirmBody
-              : zh.wireguard.disableConfirmBody
+              : `${fmt(zh.wireguard.disableConfirmImpact, {
+                  total: String(config.peers.length),
+                  online: String(rows.filter((row) => row.runtime?.online).length),
+                })}${zh.wireguard.disableConfirmBody}`
           }
           confirmLabel={
             toggleServiceConfirm === 'enable'
               ? zh.wireguard.enableConfirmLabel
               : zh.wireguard.disableConfirmLabel
+          }
+          targetName={toggleServiceConfirm === 'disable' ? hubName : undefined}
+          nameLabel={
+            toggleServiceConfirm === 'disable'
+              ? fmt(zh.hubs.deleteNameLabel, { name: hubName })
+              : undefined
           }
           onCancel={() => setToggleServiceConfirm(null)}
           onConfirm={submitToggleService}
@@ -2209,6 +2225,20 @@ export default function WireGuardPage() {
               : prev,
           )
         }
+      />
+
+      <RevisionsDrawer
+        open={historyOpen}
+        hubId={hubId}
+        hubName={hubName}
+        app={WIREGUARD_APP}
+        currentRev={configState?.rev ?? null}
+        appliedRev={configState?.appliedRev ?? null}
+        onClose={() => setHistoryOpen(false)}
+        onRolledBack={() => {
+          setPageError(null);
+          void invalidateState();
+        }}
       />
     </Stack>
   );
@@ -2958,6 +2988,34 @@ function InterfaceDrawer({
   );
 }
 
+function PeerConfQrSection({
+  text,
+  defaultVisible = true,
+}: {
+  text: string;
+  defaultVisible?: boolean;
+}) {
+  const [visible, setVisible] = useState(defaultVisible);
+  useEffect(() => {
+    setVisible(defaultVisible);
+  }, [text, defaultVisible]);
+
+  return (
+    <div className="ui-qr-wrap">
+      <div className="ui-qr-head">
+        <span>{visible ? zh.wireguard.qrHint : zh.wireguard.qrTitle}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          label={visible ? zh.wireguard.qrHide : zh.wireguard.qrShow}
+          onClick={() => setVisible((prev) => !prev)}
+        />
+      </div>
+      {visible ? <QrCode value={text} label={zh.wireguard.qrLabel} /> : null}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------ ExportDrawer */
 
 function ExportDrawer({
@@ -3063,7 +3121,12 @@ function ExportDrawer({
                 action={<Button label={zh.common.retry} size="sm" onClick={onRetry} />}
               />
             ) : null}
-            {state.text ? <CodeBlock code={state.text} label={`${state.peer.name}.conf`} /> : null}
+            {state.text ? (
+              <>
+                <PeerConfQrSection text={state.text} defaultVisible />
+                <CodeBlock code={state.text} label={`${state.peer.name}.conf`} />
+              </>
+            ) : null}
             <Banner tone="info" title={zh.wireguard.exportHint} />
           </>
         ) : state.script ? (
@@ -3176,6 +3239,7 @@ function RotationDrawer({
           />
         ) : null}
         <Banner tone="warn" title={zh.wireguard.exportSensitive} />
+        {state.text ? <PeerConfQrSection text={state.text} defaultVisible={false} /> : null}
         <CodeBlock code={state.text} label={zh.wireguard.rotationNewConfig} />
         <KeyValue
           items={[
