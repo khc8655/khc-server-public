@@ -194,7 +194,7 @@ describe('useHubSnapshot：React Query 10s 轮询 / 可见性 / 上限 / 环形�
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(result.current.status).toBe('fallback');
-    expect(result.current.error).toContain('network');
+    expect(result.current.error).toContain('网络连接异常');
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -235,6 +235,6 @@ describe('useHubSnapshot：React Query 10s 轮询 / 可见性 / 上限 / 环形�
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(result.current.status).toBe('fallback');
-    expect(result.current.error).toContain('jitter');
+    expect(result.current.error).toContain('网络连接异常');
   });
 });

@@ -6377,3 +6377,80 @@ button.ui-statusbar-tile:focus-visible {
     height: 100%;
   }
 }
+
+.ui-progress-wrap {
+  display: grid;
+  gap: var(--s1);
+  width: 100%;
+}
+
+.ui-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.ui-progress-track {
+  width: 100%;
+  height: var(--s15);
+  background: var(--surface-2);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+
+.ui-progress-fill {
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  transition: width var(--t-base) var(--ease);
+}
+
+.ui-progress-fill.ok {
+  background: var(--ok);
+}
+
+.ui-progress-fill.danger {
+  background: var(--danger);
+}
+
+.ui-progress-fill.warn {
+  background: var(--warn);
+}
+
+.ui-qr-wrap {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.ui-qr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.ui-qr-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  padding: var(--s3);
+  border-radius: var(--r-md);
+  background: var(--qr-bg);
+  border: 1px solid var(--border);
+}
+
+.ui-qr-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}

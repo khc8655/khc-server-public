@@ -4,6 +4,7 @@ import type { AgentState } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { FileChange, ResultCard, Revision } from '@khc/contracts';
 import { ApiError } from '../data/client';
+import { toErrorText } from '../i18n/errors';
 import {
   appConfigQueryOptions,
   hubAppsQueryOptions,
@@ -257,7 +258,11 @@ export default function AppPage() {
       />
 
       {configQuery.isError ? (
-        <Banner tone="danger" title={zh.apps.loadError} description={(configQuery.error as Error).message} />
+        <Banner
+          tone="danger"
+          title={zh.apps.loadError}
+          description={toErrorText(configQuery.error, zh.errors.loadHint)}
+        />
       ) : null}
       {error ? <Banner tone="danger" title={zh.apps.loadError} description={error} /> : null}
       {appsQuery.data?.adaptersError ? (

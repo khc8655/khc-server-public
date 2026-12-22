@@ -148,4 +148,75 @@ describe('useAutoRenewCerts', () => {
 
     await waitFor(() => expect(bodies).toEqual(['{"auto":true}']));
   });
+
+  it('续期返回 syncTargets 时按目标节点逐台调用 POST /sync', async () => {
+    const syncBodies: Array<{ url: string; body: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = String(init?.body ?? '');
+        if (url.endsWith('/renew')) {
+          return new Response(
+            JSON.stringify({
+              certificate: {
+                id: 'c-sync',
+                name: 'c-sync',
+                domains: ['b.example.com'],
+                issuer: 'acme',
+                notAfter: Math.floor(Date.now() / 1000) + 90 * 86400,
+                sourceNodeId: null,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              syncTargets: [
+                { nodeId: 'node-1', nodeName: 'hub-1', apps: ['caddy'], isSourceNode: false, isNodeTls: false },
+                { nodeId: 'node-2', nodeName: 'hub-2', apps: ['caddy'], isSourceNode: false, isNodeTls: false },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        syncBodies.push({ url, body });
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                nodeId: JSON.parse(body).nodeId,
+                nodeName: 'hub',
+                status: 'synced',
+                appliedApps: ['caddy-site'],
+                tlsBound: false,
+                error: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const certs: ExpiringCertSummary[] = [
+      { id: 'c-sync', name: 'c-sync', daysLeft: 4, nodeId: null, renewable: true, autoSync: true },
+    ];
+    const toastSpy = { show: vi.fn() };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastContextProvider value={toastSpy}>
+          <Harness certs={certs} />
+        </ToastContextProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(toastSpy.show).toHaveBeenCalledWith({
+        message: '证书「c-sync」已自动续期并同步到 2 台在线节点',
+      }),
+    );
+    expect(syncBodies).toEqual([
+      { url: '/api/v1/certs/c-sync/sync', body: '{"nodeId":"node-1"}' },
+      { url: '/api/v1/certs/c-sync/sync', body: '{"nodeId":"node-2"}' },
+    ]);
+  });
 });

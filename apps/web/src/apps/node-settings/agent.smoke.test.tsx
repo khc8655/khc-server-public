@@ -182,12 +182,16 @@ describe('Agent 命令 UI', () => {
     });
   });
 
-  it('重置令牌：L2 确认调用 rotate-token 后自动打开安装抽屉并生成新的一行命令', async () => {
+  it('重置令牌：L3 确认调用 rotate-token 后自动打开安装抽屉并生成新的一行命令', async () => {
     await renderRoute('/hubs/tyo-1/settings');
     await userEvent.click(await screen.findByRole('button', { name: '重置令牌' }));
     const confirmDialog = await screen.findByRole('dialog');
     expect(within(confirmDialog).getByText('重置节点 Agent 令牌？')).toBeTruthy();
-    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认重置' }));
+    const confirmBtn = within(confirmDialog).getByRole('button', { name: '确认重置' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(confirmDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
+    expect(confirmBtn.disabled).toBe(false);
+    await userEvent.click(confirmBtn);
 
     await waitFor(() => {
       expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/agent/rotate-token')).toBe(

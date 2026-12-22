@@ -841,17 +841,57 @@ export function SiteDrawer({
                   onChange={(value) => onChange({ certId: value })}
                 />
               </Field>
-              {certificates.length === 0 ? (
-                <Banner
-                  tone="warn"
-                  title={zh.sites.certMissing}
-                  action={<Link to={`${paths.settings}?tab=certs`} label={zh.sites.certManage} />}
-                />
-              ) : siteDomains.length > 0 && matchingCertificates.length === 0 ? (
-                <Banner tone="warn" title={zh.sites.certNoMatch} />
-              ) : certMismatch ? (
-                <Banner tone="warn" title={zh.sites.certMismatch} />
-              ) : null}
+              {(() => {
+                const drawerParam =
+                  form.mode === 'edit' && form.originalName
+                    ? `site:${encodeURIComponent(form.originalName)}`
+                    : 'site:new';
+                const query = new URLSearchParams({ tab: 'certs', drawer: 'issue' });
+                if (siteDomains.length > 0) query.set('domains', siteDomains.join(','));
+                if (hubId) {
+                  query.set(
+                    'return',
+                    `${paths.hubSection(hubId, 'sites')}?drawer=${drawerParam}`,
+                  );
+                }
+                const issueCertTo = `${paths.settings}?${query.toString()}`;
+                const issueCertLabel = siteDomains[0]
+                  ? fmt(zh.sites.issueCertForDomain, { domain: siteDomains[0] })
+                  : zh.sites.issueCertLink;
+                const saveDraft = () => {
+                  if (!hubId) return;
+                  try {
+                    window.sessionStorage.setItem(
+                      `khc:site-drawer-draft:${hubId}`,
+                      JSON.stringify(form),
+                    );
+                  } catch {
+                    // 忽略无痕模式或存储受限
+                  }
+                };
+                if (certificates.length === 0) {
+                  return (
+                    <Banner
+                      tone="warn"
+                      title={zh.sites.certMissing}
+                      action={<Link to={issueCertTo} label={issueCertLabel} onClick={saveDraft} />}
+                    />
+                  );
+                }
+                if (siteDomains.length > 0 && matchingCertificates.length === 0) {
+                  return (
+                    <Banner
+                      tone="warn"
+                      title={zh.sites.certNoMatch}
+                      action={<Link to={issueCertTo} label={issueCertLabel} onClick={saveDraft} />}
+                    />
+                  );
+                }
+                if (certMismatch) {
+                  return <Banner tone="warn" title={zh.sites.certMismatch} />;
+                }
+                return null;
+              })()}
             </>
           ) : null}
           {form.tlsMode === 'auto' && nonPublicDomains.length > 0 ? (

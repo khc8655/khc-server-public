@@ -57,6 +57,30 @@ describe('apiRequest', () => {
     expect((error as ApiError).message).toBe('HTTP 502');
   });
 
+  it('5xx 非 JSON 响应统一转为中文 upstream_unavailable 错误', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('<html>502 Bad Gateway</html>', { status: 502 })),
+    );
+    const error = await apiRequest('/api/v1/nodes').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('upstream_unavailable');
+    expect((error as ApiError).message).toContain('服务暂时不可用');
+  });
+
+  it('fetch 抛出网络错误时统一转为中文 network ApiError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    const error = await apiRequest('/api/v1/nodes').catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('network');
+    expect((error as ApiError).message).toContain('网络连接异常');
+  });
+
   it('无 body 的 POST 也按 JSON 发送（项目探测曾因此被判 415）', async () => {
     const calls = captureFetch();
     await apiRequest('/api/v1/nodes/probe', { method: 'POST' });

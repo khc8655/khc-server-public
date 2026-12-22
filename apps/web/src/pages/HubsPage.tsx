@@ -8,6 +8,7 @@ import { removeHubFromCache, writeBackHub } from '../data/queries';
 import { generateAgentCommand, type AgentCommandResult } from '../data/agent';
 import { deleteCfDnsRecordsForNode, createCfDnsRecordForNode } from '../data/cfDns';
 import {
+  hubConfirmedOffline,
   hubOutageDays,
   hubOutageLabel,
   hubStatusView,
@@ -28,6 +29,7 @@ import {
 } from '../apps/node-settings/AccessForm';
 import { NodeInstallPanel } from '../apps/node-settings/NodeInstallPanel';
 import {
+  Badge,
   Banner,
   Button,
   Checkbox,
@@ -35,6 +37,7 @@ import {
   Drawer,
   InlineError,
   PageHeader,
+  ProgressBar,
   Row,
   Stack,
   Table,
@@ -66,6 +69,12 @@ export default function HubsPage() {
     command: AgentCommandResult | null;
     error: string | null;
   } | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [batchDeleteDns, setBatchDeleteDns] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; current: string } | null>(null);
+  const [batchFailures, setBatchFailures] = useState<Array<{ name: string; error: string }>>([]);
 
   const [searchText, setSearchText] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -131,6 +140,20 @@ export default function HubsPage() {
   const nowMs = Date.now();
   // 失联超过 1 天的节点：给一条可操作的清理入口（删除仍走既有 L3 确认 + 卸载脚本）。
   const staleHubs = hubs.filter((hub) => (hubOutageDays(hub, nowMs) ?? 0) >= 1);
+  // 全部可清理的离线节点：确认离线或失联超过 1 天的节点。
+  const offlineHubs = hubs.filter(
+    (hub) => hubConfirmedOffline(hub as HubView) || (hubOutageDays(hub, nowMs) ?? 0) >= 1,
+  );
+  const selectedBatchHubs = offlineHubs.filter((hub) => batchSelectedIds.includes(hub.id));
+
+  const openBatchCleanup = (preselect: Node[]) => {
+    setBatchSelectedIds(preselect.map((hub) => hub.id));
+    setBatchDeleteDns(false);
+    setBatchProgress(null);
+    setBatchFailures([]);
+    setBatchConfirmOpen(false);
+    setBatchOpen(true);
+  };
 
   const columns: ColumnDef<Node>[] = [
     {
@@ -215,6 +238,10 @@ export default function HubsPage() {
       void refreshStatuses();
       return;
     }
+    if (ref.id === 'hub.batchDelete') {
+      openBatchCleanup(staleHubs.length > 0 ? staleHubs : offlineHubs);
+      return;
+    }
     if (ref.id === 'hub.open' && node) {
       void navigate({ href: paths.hub(node.id) });
       return;
@@ -257,13 +284,67 @@ export default function HubsPage() {
     setUninstallScript({ name, command: script, error: scriptError });
   };
 
+  /** L3 批量清理离线节点：逐台串行删除，保留每节点审计与部分失败汇总。 */
+  const confirmBatchDelete = async () => {
+    if (selectedBatchHubs.length === 0) return;
+    setBatchConfirmOpen(false);
+    const total = selectedBatchHubs.length;
+    let deleted = 0;
+    const failed: Array<{ name: string; error: string }> = [];
+    const dnsErrors: string[] = [];
+
+    for (let i = 0; i < selectedBatchHubs.length; i += 1) {
+      const target = selectedBatchHubs[i]!;
+      setBatchProgress({ done: i, total, current: target.name });
+      if (batchDeleteDns) {
+        try {
+          const result = await deleteCfDnsRecordsForNode(target.id);
+          if (result.errors?.length) dnsErrors.push(...result.errors);
+        } catch (error) {
+          dnsErrors.push(`${target.name}: ${toErrorText(error, zh.nodeSettings.dnsDeleteFailed)}`);
+        }
+      }
+      try {
+        await deleteHub(target.id);
+        removeHubFromCache(queryClient, target.id);
+        deleted += 1;
+      } catch (error) {
+        failed.push({ name: target.name, error: toErrorText(error, zh.hubs.deleteFailed) });
+      }
+    }
+
+    setBatchProgress(null);
+    void queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
+    setBatchFailures(failed);
+    setBatchSelectedIds(failed.map((item) => selectedBatchHubs.find((h) => h.name === item.name)?.id ?? '').filter(Boolean));
+
+    const detailText = failed.map((item) => `${item.name}（${item.error}）`).join('；');
+    if (failed.length === 0) {
+      setBatchOpen(false);
+      toast.show({ message: fmt(zh.hubs.batchDeleteSuccess, { count: deleted }) });
+      setActionError(
+        dnsErrors.length > 0 ? fmt(zh.nodeSettings.dnsDeleteErrors, { items: dnsErrors.join('、') }) : null,
+      );
+    } else if (deleted > 0) {
+      setActionError(
+        fmt(zh.hubs.batchDeletePartial, { ok: deleted, fail: failed.length, details: detailText }),
+      );
+    } else {
+      setActionError(fmt(zh.hubs.batchDeleteAllFailed, { details: detailText }));
+    }
+  };
+
   return (
     <Stack gap={4}>
       <PageHeader
         title={zh.hubs.title}
         summary={zh.hubs.summary}
         primaryAction={action('hub.create')}
-        secondaryActions={[action('hub.statusRefresh')]}
+        secondaryActions={
+          offlineHubs.length > 0
+            ? [action('hub.statusRefresh'), action('hub.batchDelete')]
+            : [action('hub.statusRefresh')]
+        }
         pendingAction={refreshing ? 'hub.statusRefresh' : undefined}
         onAction={(ref) => handleAction(ref)}
       />
@@ -273,7 +354,7 @@ export default function HubsPage() {
       {hubsQuery.error ? (
         // S-02：出错用 InlineError + [重试]；没有旧数据时下方表格不渲染，避免出现「还没有节点」空态。
         <InlineError
-          message={`${zh.hubs.loadError}：${(hubsQuery.error as Error).message}`}
+          message={`${zh.hubs.loadError}：${toErrorText(hubsQuery.error, zh.errors.loadHint)}`}
           onRetry={() => void hubsQuery.refetch()}
         />
       ) : null}
@@ -305,7 +386,11 @@ export default function HubsPage() {
             <Button
               label={zh.hubs.deleteStale}
               size="sm"
-              onClick={() => handleAction(action('hub.delete'), staleHubs[0])}
+              onClick={() =>
+                staleHubs.length === 1
+                  ? handleAction(action('hub.delete'), staleHubs[0])
+                  : openBatchCleanup(staleHubs)
+              }
             />
           }
         />
@@ -483,6 +568,121 @@ export default function HubsPage() {
           </Stack>
         ) : null}
       </Drawer>
+
+      <Drawer
+        open={batchOpen && !batchConfirmOpen}
+        title={zh.hubs.batchDeleteTitle}
+        context={fmt(zh.hubs.batchDeleteContext, { count: offlineHubs.length })}
+        onClose={() => {
+          if (!batchProgress) setBatchOpen(false);
+        }}
+        footer={
+          <Row gap={2}>
+            <Button
+              label={zh.common.close}
+              disabled={Boolean(batchProgress)}
+              onClick={() => setBatchOpen(false)}
+            />
+            <Button
+              label={fmt(zh.hubs.batchDeleteSubmit, { count: selectedBatchHubs.length })}
+              variant="danger"
+              loading={Boolean(batchProgress)}
+              disabled={selectedBatchHubs.length === 0 || Boolean(batchProgress)}
+              onClick={() => setBatchConfirmOpen(true)}
+            />
+          </Row>
+        }
+      >
+        <Stack gap={3}>
+          <Banner tone="info" title={zh.hubs.batchDeleteTitle} description={zh.hubs.batchDeleteHint} />
+          {batchProgress ? (
+            <ProgressBar
+              value={(batchProgress.done / Math.max(1, batchProgress.total)) * 100}
+              label={fmt(zh.hubs.batchDeleteProgress, {
+                current: batchProgress.current,
+                done: batchProgress.done,
+                total: batchProgress.total,
+              })}
+            />
+          ) : null}
+          {batchFailures.length > 0 ? (
+            <InlineError
+              message={fmt(zh.hubs.batchDeletePartial, {
+                ok: selectedBatchHubs.length - batchFailures.length,
+                fail: batchFailures.length,
+                details: batchFailures.map((f) => `${f.name}（${f.error}）`).join('；'),
+              })}
+            />
+          ) : null}
+          <Row justify="between" gap={2}>
+            <Button
+              size="sm"
+              label={
+                selectedBatchHubs.length === offlineHubs.length
+                  ? zh.hubs.batchDeleteUnselectAll
+                  : zh.hubs.batchDeleteSelectAll
+              }
+              disabled={Boolean(batchProgress)}
+              onClick={() =>
+                setBatchSelectedIds(
+                  selectedBatchHubs.length === offlineHubs.length
+                    ? []
+                    : offlineHubs.map((hub) => hub.id),
+                )
+              }
+            />
+          </Row>
+          <Stack gap={2}>
+            {offlineHubs.map((hub) => {
+              const checked = batchSelectedIds.includes(hub.id);
+              const outage = hubOutageLabel(hub, nowMs);
+              return (
+                <Row key={hub.id} justify="between" gap={2}>
+                  <Checkbox
+                    checked={checked}
+                    disabled={Boolean(batchProgress)}
+                    label={hub.name}
+                    description={hub.endpoint}
+                    onChange={(next) =>
+                      setBatchSelectedIds((prev) =>
+                        next
+                          ? prev.includes(hub.id)
+                            ? prev
+                            : [...prev, hub.id]
+                          : prev.filter((id) => id !== hub.id),
+                      )
+                    }
+                  />
+                  <Badge tone="neutral" label={outage ?? zh.hubs.batchDeleteOfflineBadge} />
+                </Row>
+              );
+            })}
+          </Stack>
+          <Checkbox
+            checked={batchDeleteDns}
+            disabled={Boolean(batchProgress)}
+            onChange={setBatchDeleteDns}
+            label={zh.nodeSettings.dnsDeleteLabel}
+            description={zh.nodeSettings.dnsDeleteHint}
+          />
+        </Stack>
+      </Drawer>
+
+      {batchConfirmOpen ? (
+        <ConfirmAction
+          open
+          action={action('hub.batchDelete')}
+          title={fmt(zh.hubs.batchDeleteConfirmTitle, { count: selectedBatchHubs.length })}
+          body={fmt(zh.hubs.batchDeleteConfirmBody, {
+            names: selectedBatchHubs.map((hub) => hub.name).join('、'),
+          })}
+          confirmLabel={fmt(zh.hubs.batchDeleteConfirmBtn, { count: selectedBatchHubs.length })}
+          targetName={String(selectedBatchHubs.length)}
+          nameLabel={fmt(zh.hubs.batchDeleteCountLabel, { count: selectedBatchHubs.length })}
+          onCancel={() => setBatchConfirmOpen(false)}
+          onConfirm={confirmBatchDelete}
+        />
+      ) : null}
     </Stack>
   );
 }

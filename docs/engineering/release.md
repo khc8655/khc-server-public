@@ -1,6 +1,6 @@
 # 发版与部署
 
-> 状态：现行 ｜ 最后核验：2026-12-05 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
+> 状态：现行 ｜ 最后核验：2026-12-22 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
 
 本文是版本规则、发版流程、Agent 发版与回滚的唯一来源。决策理由见 ADR，历史记录见 `docs/archive/2026-11/release-history.md`。
 
@@ -56,14 +56,15 @@
 | D1 migrations | 记录 Time Travel 书签、校验/初始化基线并 `wrangler d1 migrations apply --remote` | 阻断 |
 | Generate signed agent release | CI 内签包，并带回线上当前版本作为 N-1（§4.2） | 签包失败阻断；取 N-1 失败只告警 |
 | Build web | 把 `apps/web/public/agent/` 一起打进 assets | 阻断 |
-| Pre-deploy smoke | `wrangler versions upload`（不切流量），用预览 URL 检查 `/api/v1/health` 与 `/api/v1/version` | 阻断 |
+| Pre-deploy smoke | `wrangler versions upload --tag <sha12>`（不切流量），记录上传的 `version_id`，并用预览 URL 检查 `/api/v1/health` 与 `/api/v1/version` | 阻断 |
 | Guard deploy topology | 用 `/cdn-cgi/trace` 实测源站，与 `workers_dev` 交叉校验 | 阻断 |
-| Deploy | `wrangler deploy --tag <sha12>` | — |
-| Verify production entry | 生产入口健康，且 `commit` / `versionId` 等于本次部署 | 报错，**不自动回滚** |
-| Verify deployed agent package | 线上签名清单验签通过，且 `releases[0]` 的版本与 sha256、线上实际下发的包、本次构建三者一致；最多重试约 60 秒吸收传播延迟，每次不一致打印响应头 | 报错，**不自动回滚** |
+| Deploy | 先通过 `wrangler deployments status` 记录 `prev_version_id`，再用 `wrangler versions deploy <version_id>@100% -y` 将冒烟通过的同一版本推至生产 | 阻断 |
+| Verify production entry | 生产入口健康，且 `commit` / `versionId` 等于本次上线版本 | 触发自动回滚，部署仍失败 |
+| Verify deployed agent package | 线上签名清单验签通过，且 `releases[0]` 的版本与 sha256、线上实际下发的包、本次构建三者一致；最多重试约 60 秒吸收传播延迟，每次不一致打印响应头 | 触发自动回滚，部署仍失败 |
+| Auto rollback Worker on verify failure | 当部署后入口或 Agent 包校验失败且存在 `prev_version_id` 时，自动执行 `wrangler versions deploy <prev_version_id>@100% -y` | 打印告警并需人工处理 |
 | Tag release | 打 `release-<khcRelease>[-N]`，注解记录面板版本、Agent 版本、Version ID、提交 | — |
 
-部署后校验失败时按 §5 人工回滚。
+部署后校验失败会自动将 Worker 流量切回 `prev_version_id`（若回滚本身失败，按 §5 人工处理）。
 
 ### 3.3 部署后人工复核
 
@@ -131,7 +132,7 @@ WARN: 本次发版不含 N-1（…），面板回滚将不可用
 
 | 对象 | 方式 |
 |---|---|
-| Worker | `npx wrangler rollback`，或按 `release-*` 标签对应的提交重新部署。先用 `git tag --list 'release-*'` 找目标，再用 `/api/v1/version` 核对 |
+| Worker | CI 校验失败自动切回 `prev_version_id`；人工回退执行 `npx wrangler versions deploy <version_id>@100% -y` / `npx wrangler rollback`，或按 `release-*` 标签重推。注意：D1 迁移只增不改，回滚 Worker 不会回滚 D1，旧版代码须向后兼容新 schema；随 Worker 打包的静态资产（含 Agent 包、签名清单与 `N-1` 条目）会一并回到上一版 |
 | D1 | 迁移只增不改，通常无需回退；破坏性回退按 CI 书签 `wrangler d1 time-travel restore`（见 `docs/engineering/d1-migrations.md`） |
 | Agent（自动） | 升级后 30 秒内不健康，看门狗把 `.prev` 换回并重启，结果写入 `/var/lib/khc-agent/upgrade.json` |
 | Agent（面板） | 节点设置 → Agent 卡片 → 回滚到上一版（L3）。只在节点当前版本等于 `releases[0]` 且清单有 `releases[1]` 时出现；只能回退一格，且只能回到内置公钥相同的版本 |

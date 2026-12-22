@@ -1014,6 +1014,9 @@ async function probeSingleNode(
     }
     const effectiveLastSeenAt = shouldUpdateSeen ? probedAt : node.lastSeenAt;
     const parsedState = parsed.data;
+    if (parsedState.agent?.version) {
+      observeNodeAgentVersion(deps, node.id, parsedState.agent.version);
+    }
     const probedIp = deriveNodePublicIp(node, parsedState);
     if (probedIp && (!node.location || !node.provider)) {
       probedPublicIpByNode?.set(node.id, probedIp);
@@ -1032,6 +1035,7 @@ async function probeSingleNode(
       error: null,
       lastSeenAt: effectiveLastSeenAt,
       apps: probeApps(parsedState),
+      agentVersion: parsedState.agent?.version ?? null,
       projection: projectNodeProbe({
         node,
         configs: nodeConfigs,

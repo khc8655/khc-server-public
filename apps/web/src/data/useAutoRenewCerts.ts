@@ -6,8 +6,9 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ExpiringCertSummary } from '@khc/contracts';
-import { renewCertificate } from './certs';
+import { renewCertificate, syncCertificateTargets } from './certs';
 import { useToast } from '../ui';
+import { toErrorText } from '../i18n/errors';
 import { fmt, zh } from '../i18n/zh';
 
 const attemptedCertIds = new Set<string>();
@@ -49,7 +50,13 @@ export function useAutoRenewCerts(
           renewedAny = true;
           try {
             const res = await renewCertificate(cert.id, { auto: true });
-            const syncedCount = (res.syncResults ?? []).filter(
+            const syncResults =
+              res.syncResults && res.syncResults.length > 0
+                ? res.syncResults
+                : res.syncTargets && res.syncTargets.length > 0
+                  ? await syncCertificateTargets(cert.id, res.syncTargets)
+                  : [];
+            const syncedCount = syncResults.filter(
               (item) => item.status === 'synced',
             ).length;
             toast.show({
@@ -62,7 +69,7 @@ export function useAutoRenewCerts(
             toast.show({
               message: fmt(zh.certs.autoRenewFailed, {
                 name: cert.name,
-                error: error instanceof Error ? error.message : zh.certs.renewFailed,
+                error: toErrorText(error, zh.certs.renewFailed),
               }),
             });
           }

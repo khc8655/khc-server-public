@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import type {
   Certificate,
   CertificateSyncTargetResult,
   CreateCertificateRequest,
   ExpiringCertSummary,
 } from '@khc/contracts';
-import { ApiError } from '../../data/client';
 import { hubStateQueryOptions, hubsQueryOptions } from '../../data/queries';
 import { caddyConfigQueryOptions } from '../../data/sites';
+import { toErrorText } from '../../i18n/errors';
 import {
   bindCertificate,
   certificatesQueryOptions,
@@ -24,6 +24,7 @@ import {
   renewCertificate,
   runCertificateAction,
   syncCertificate,
+  syncCertificateTargets,
 } from '../../data/certs';
 import { fetchCfDnsAccounts } from '../../data/cfDns';
 import { paths } from '../../registry/routes';
@@ -97,9 +98,7 @@ type ConfirmState = { kind: 'export' | 'delete'; cert: Certificate };
 const DOMAIN_RE = /^[A-Za-z0-9*_.-]+(\.[A-Za-z0-9*_.-]+)*$/;
 
 function message(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error && error.message) return error.message;
-  return fallback;
+  return toErrorText(error, fallback);
 }
 
 function parseDomains(text: string): string[] {
@@ -132,6 +131,19 @@ function certTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral'
   return expiryTone(daysUntil(notAfter));
 }
 
+function safeReturnUrl(raw: string | undefined, certId: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    if (parsed.origin !== 'http://localhost') return null;
+    parsed.searchParams.set('certId', certId);
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 export default function CertificatesPage({
   scopeHubId,
   embedded = false,
@@ -143,7 +155,12 @@ export default function CertificatesPage({
 } = {}) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const search = useSearch({ strict: false }) as { drawer?: string };
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as {
+    drawer?: string;
+    domains?: string;
+    return?: string;
+  };
 
   const certsQuery = useQuery(certificatesQueryOptions());
   const hubsQuery = useQuery(hubsQueryOptions());
@@ -306,6 +323,14 @@ export default function CertificatesPage({
     setDrawerSearch(undefined);
   };
 
+  const finishIssue = (certId: string) => {
+    const returnTarget = safeReturnUrl(search.return, certId);
+    closeIssue();
+    if (returnTarget) {
+      void navigate({ href: returnTarget });
+    }
+  };
+
   // 抽屉状态写入 URL（变更单 §003：?drawer=issue|import|cert:<id>）
   useEffect(() => {
     const drawer = search.drawer;
@@ -315,7 +340,27 @@ export default function CertificatesPage({
       return;
     }
     if (drawer === 'issue' || drawer === 'import') {
-      if (!form) setForm(defaultForm(drawer === 'import' ? 'manual' : defaultCreateMode, scopeHubId));
+      const prefillDomains = drawer === 'issue' ? search.domains?.trim() ?? '' : '';
+      const firstDomain = prefillDomains ? parseDomains(prefillDomains)[0] ?? '' : '';
+      const prefillName = firstDomain ? firstDomain.replace(/^\*\./, 'wildcard-') : '';
+      setForm((prev) => {
+        if (prev) {
+          if (drawer === 'issue' && prefillDomains && !prev.domains) {
+            return {
+              ...prev,
+              domains: prefillDomains,
+              name: prev.name || prefillName,
+            };
+          }
+          return prev;
+        }
+        const nextForm = defaultForm(drawer === 'import' ? 'manual' : defaultCreateMode, scopeHubId);
+        if (drawer === 'issue' && prefillDomains) {
+          nextForm.domains = prefillDomains;
+          if (prefillName) nextForm.name = prefillName;
+        }
+        return nextForm;
+      });
       return;
     }
     if (drawer.startsWith('cert:')) {
@@ -329,9 +374,9 @@ export default function CertificatesPage({
       const cert = (certsQuery.data ?? []).find((item) => item.id === id);
       if (cert) setDetailCert(cert);
     }
-    // 仅在抽屉参数 / 列表加载状态变化时同步
+    // 仅在抽屉参数 / 域名预填 / 列表加载状态变化时同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search.drawer, certsQuery.isSuccess]);
+  }, [search.drawer, search.domains, certsQuery.isSuccess]);
 
   const setFormField = (patch: Partial<IssueForm>) => {
     setForm((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -447,10 +492,16 @@ export default function CertificatesPage({
       if (cert.acmeProvider !== 'cf-dns01') {
         throw new Error('仅支持控制面 Cloudflare DNS-01 签发证书一键续期');
       }
-      const { certificate: updated, syncResults: autoResults } = await renewCertificate(cert.id);
+      const { certificate: updated, syncResults: autoResults, syncTargets } =
+        await renewCertificate(cert.id);
       upsertCertCache(updated);
       setDetailCert(updated);
-      if (autoResults) setSyncResults(autoResults);
+      if (autoResults && autoResults.length > 0) {
+        setSyncResults(autoResults);
+      } else if (syncTargets && syncTargets.length > 0) {
+        const syncedResults = await syncCertificateTargets(cert.id, syncTargets);
+        setSyncResults(syncedResults);
+      }
       toast.show({ message: zh.certs.renewSuccess });
     } catch (error) {
       setRenewError(message(error, zh.certs.renewFailed));
@@ -494,7 +545,7 @@ export default function CertificatesPage({
         });
         upsertCertCache(created);
         toast.show({ message: zh.certs.issueSuccess });
-        closeIssue();
+        finishIssue(created.id);
         return;
       }
       if (form.mode === 'manual') {
@@ -510,7 +561,7 @@ export default function CertificatesPage({
         });
         upsertCertCache(created);
         toast.show({ message: zh.certs.importSuccess });
-        closeIssue();
+        finishIssue(created.id);
         return;
       }
       const envelope = await runCertificateAction(effectiveNodeId, 'issue_selfsigned', {
@@ -532,7 +583,7 @@ export default function CertificatesPage({
       });
       upsertCertCache(created);
       toast.show({ message: zh.certs.issueSuccess });
-      closeIssue();
+      finishIssue(created.id);
     } catch (error) {
       setFormField({ busy: false, error: message(error, zh.certs.submitFailed) });
     }
@@ -709,7 +760,7 @@ export default function CertificatesPage({
         <Banner
           tone="danger"
           title={zh.certs.loadError}
-          description={(certsQuery.error as Error).message}
+          description={toErrorText(certsQuery.error, zh.errors.loadHint)}
           action={<Button label={zh.common.retry} size="sm" onClick={() => void certsQuery.refetch()} />}
         />
       ) : null}

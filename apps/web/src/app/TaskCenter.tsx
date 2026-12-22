@@ -2,24 +2,29 @@ import { useEffect, useState } from 'react';
 import { useRouterState } from '@tanstack/react-router';
 import type { AgentTaskSummary, TaskState } from '@khc/contracts';
 import { useHubChannelsContext } from './HubChannelsProvider';
-import { deriveTaskCenter } from '../data/tasks';
-import { Badge, Card, Drawer, EmptyState, Row, Stack, StatusDot, type Tone } from '../ui';
+import { deriveTaskCenter, taskActionTitle, taskStateLabel } from '../data/tasks';
+import { Badge, Card, Drawer, EmptyState, ProgressBar, Row, Stack, StatusDot, type Tone } from '../ui';
 import { fmt, zh } from '../i18n/zh';
 import { formatAbsoluteTime } from '../i18n/format';
 
 function badgeFor(state: TaskState): { tone: Tone; label: string } {
-  if (state === 'done') return { tone: 'ok', label: zh.status.done };
-  if (state === 'error') return { tone: 'danger', label: zh.status.error };
-  if (state === 'canceled') return { tone: 'neutral', label: zh.status.canceled };
-  if (state === 'running') return { tone: 'info', label: zh.status.running };
-  return { tone: 'neutral', label: zh.status.pendingTask };
+  const label = taskStateLabel(state);
+  if (state === 'done') return { tone: 'ok', label };
+  if (state === 'error') return { tone: 'danger', label };
+  if (state === 'canceled') return { tone: 'neutral', label };
+  if (state === 'running') return { tone: 'info', label };
+  return { tone: 'neutral', label };
 }
 
 function TaskCard({ task }: { task: AgentTaskSummary }) {
   const badge = badgeFor(task.state);
   return (
-    <Card title={`${task.app} · ${task.action}`} action={<Badge tone={badge.tone} label={badge.label} />}>
+    <Card title={taskActionTitle(task.app, task.action)} action={<Badge tone={badge.tone} label={badge.label} />}>
       <Stack gap={3}>
+        <ProgressBar
+          value={task.progress}
+          tone={task.state === 'error' ? 'danger' : task.state === 'done' ? 'ok' : 'accent'}
+        />
         <Row justify="between" gap={2}>
           <span className="ui-muted">{fmt(zh.tasks.updatedAt, { time: formatAbsoluteTime(task.updatedAt) })}</span>
           <span className="ui-muted">{fmt(zh.tasks.progress, { progress: task.progress })}</span>

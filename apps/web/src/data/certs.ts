@@ -25,6 +25,8 @@ import {
 } from '@khc/contracts';
 import { apiRequest } from './client';
 import { fetchTask } from './apps';
+import { toErrorText } from '../i18n/errors';
+import { zh } from '../i18n/zh';
 
 export interface CertActionEnvelope extends AgentEnvelope {
   result?:
@@ -250,7 +252,11 @@ export async function issueCfDnsCertificate(
 export async function renewCertificate(
   id: string,
   options?: { auto?: boolean },
-): Promise<{ certificate: Certificate; syncResults?: CertificateSyncTargetResult[] }> {
+): Promise<{
+  certificate: Certificate;
+  syncResults?: CertificateSyncTargetResult[];
+  syncTargets?: CertificateUsageItem[];
+}> {
   const body = await apiRequest(`/api/v1/certs/${encodeURIComponent(id)}/renew`, {
     method: 'POST',
     body: JSON.stringify(options?.auto ? { auto: true } : {}),
@@ -277,13 +283,42 @@ export async function fetchCertificateUsages(id: string): Promise<CertificateUsa
   return certificateUsagesResponseSchema.parse(body).usages;
 }
 
-/** 手动一键推送证书到所有关联在线节点并重载引用应用。 */
-export async function syncCertificate(id: string): Promise<CertificateSyncTargetResult[]> {
+/** 手动或按目标节点依次推送证书到关联在线节点并重载引用应用。 */
+export async function syncCertificate(
+  id: string,
+  nodeId?: string,
+): Promise<CertificateSyncTargetResult[]> {
   const body = await apiRequest(`/api/v1/certs/${encodeURIComponent(id)}/sync`, {
     method: 'POST',
-    body: '{}',
+    body: JSON.stringify(nodeId ? { nodeId } : {}),
   });
   return certificateSyncResponseSchema.parse(body).results;
+}
+
+/**
+ * 续期/更新证书后按目标节点逐台触发 /sync，避免单次请求内扇出多节点触发 Worker 子请求上限。
+ */
+export async function syncCertificateTargets(
+  id: string,
+  targets: CertificateUsageItem[],
+): Promise<CertificateSyncTargetResult[]> {
+  const results: CertificateSyncTargetResult[] = [];
+  for (const target of targets) {
+    try {
+      const nodeResults = await syncCertificate(id, target.nodeId);
+      results.push(...nodeResults);
+    } catch (error) {
+      results.push({
+        nodeId: target.nodeId,
+        nodeName: target.nodeName,
+        status: 'error',
+        appliedApps: [],
+        tlsBound: false,
+        error: toErrorText(error, zh.certs.actionFailed),
+      });
+    }
+  }
+  return results;
 }
 
 export async function deleteCertificate(id: string): Promise<void> {
@@ -294,12 +329,15 @@ export async function deleteCertificate(id: string): Promise<void> {
 export async function updateCertificate(
   id: string,
   input: UpdateCertificateRequest,
-): Promise<Certificate> {
+): Promise<{
+  certificate: Certificate;
+  syncTargets?: CertificateUsageItem[];
+}> {
   const body = await apiRequest(`/api/v1/certs/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(input),
   });
-  return certificateResponseSchema.parse(body).certificate;
+  return certificateResponseSchema.parse(body);
 }
 
 /** 把证书安装到节点 Agent 的 TLS 目录并热重载（控制通道 HTTPS）。 */

@@ -167,6 +167,7 @@ export interface LinkProps {
   muted?: boolean;
   /** 仅供 ui/ 内部导航项使用；pages 只用 label。 */
   className?: string;
+  onClick?: () => void;
   children?: ReactNode;
 }
 
@@ -183,7 +184,7 @@ export function isSafeExternalUrl(raw: string): boolean {
 }
 
 /** 仅放行站内相对路径（以单 `/` 开头且不含控制字符）。 */
-function isSafeInternalPath(raw: string): boolean {
+export function isSafeInternalPath(raw: string): boolean {
   return raw.startsWith('/') && !raw.startsWith('//') && !/[\x00-\x1f\x7f]/.test(raw);
 }
 
@@ -194,6 +195,7 @@ export function Link({
   external = false,
   muted = false,
   className,
+  onClick,
   children,
 }: LinkProps) {
   const router = useRouter({ warn: false }) as
@@ -244,6 +246,7 @@ export function Link({
         if (event.defaultPrevented || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        onClick?.();
         void router?.navigate({ href: to });
       }}
     >

@@ -307,6 +307,10 @@ export function useHubChannelsContext(): HubChannelsContextValue {
   return value;
 }
 
+export function useOptionalHubChannelsContext(): HubChannelsContextValue | null {
+  return useContext(HubChannelsContext);
+}
+
 /**
  * 深度集成页统一的节点应用配置与适配器视图：
  * 优先复用 `/overview` 已返回的 `appConfigs` 与 `state.adapters`（零多余跨海 `/adapters` 连接）；

@@ -6,6 +6,7 @@ import {
   certificateListResponseSchema,
   certificateMaterialResponseSchema,
   certificateResponseSchema,
+  certificateSyncRequestSchema,
   certificateSyncResponseSchema,
   certificateUsagesResponseSchema,
   createCertificateRequestSchema,
@@ -150,8 +151,10 @@ async function syncCertificateToNodes(
   deps: AppDeps,
   env: Env,
   cert: Certificate,
+  onlyNodeId?: string,
 ): Promise<CertificateSyncTargetResult[]> {
-  const usages = await findCertUsages(deps, cert);
+  const allUsages = await findCertUsages(deps, cert);
+  const usages = onlyNodeId ? allUsages.filter((usage) => usage.nodeId === onlyNodeId) : allUsages;
   if (usages.length === 0) return [];
   const material = await deps.certs.material(cert.id);
   if (!material) return [];
@@ -372,8 +375,9 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     });
     if (!certificate) throw notFound('证书不存在');
     invalidateCertsCache(deps);
-    const syncResults = certificate.autoSync
-      ? await syncCertificateToNodes(deps, c.env, certificate)
+    // 签发/续期不再同请求内串行同步节点（防止超出 Worker Free 50 子请求上限），只返回待同步节点列表供前端逐节点调 /sync（#250）。
+    const syncTargets = certificate.autoSync
+      ? await findCertUsages(deps, certificate)
       : undefined;
     await deps.audit.log({
       actor: c.get('user').name,
@@ -382,13 +386,13 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
         id,
         domains: certificate.domains,
         notAfter: certificate.notAfter,
-        ...(syncResults ? { syncedCount: syncResults.filter((r) => r.status === 'synced').length } : {}),
+        ...(syncTargets ? { syncTargetCount: syncTargets.length } : {}),
       },
     });
     return c.json(
       certificateResponseSchema.parse({
         certificate,
-        ...(syncResults ? { syncResults } : {}),
+        ...(syncTargets && syncTargets.length > 0 ? { syncTargets } : {}),
       }),
     );
   });
@@ -419,12 +423,23 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     const id = c.req.param('id');
     const existing = await deps.certs.get(id);
     if (!existing) throw notFound('证书不存在');
-    const results = await syncCertificateToNodes(deps, c.env, existing);
+    let onlyNodeId: string | undefined;
+    try {
+      const rawText = await c.req.text();
+      if (rawText.trim()) {
+        const parsed = certificateSyncRequestSchema.safeParse(JSON.parse(rawText));
+        if (parsed.success) onlyNodeId = parsed.data.nodeId;
+      }
+    } catch {
+      // 兼容空体或默认同步全部节点
+    }
+    const results = await syncCertificateToNodes(deps, c.env, existing, onlyNodeId);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cert.sync',
       detail: {
         id,
+        ...(onlyNodeId ? { nodeId: onlyNodeId } : {}),
         total: results.length,
         synced: results.filter((item) => item.status === 'synced').length,
       },
@@ -447,8 +462,8 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     });
     if (!certificate) throw notFound('证书不存在');
     invalidateCertsCache(deps);
-    const syncResults = certificate.autoSync
-      ? await syncCertificateToNodes(deps, c.env, certificate)
+    const syncTargets = certificate.autoSync
+      ? await findCertUsages(deps, certificate)
       : undefined;
     await deps.audit.log({
       actor: c.get('user').name,
@@ -458,7 +473,7 @@ export function certificateRoutes(deps: AppDeps): Hono<AppBindings> {
     return c.json(
       certificateResponseSchema.parse({
         certificate,
-        ...(syncResults ? { syncResults } : {}),
+        ...(syncTargets && syncTargets.length > 0 ? { syncTargets } : {}),
       }),
     );
   });

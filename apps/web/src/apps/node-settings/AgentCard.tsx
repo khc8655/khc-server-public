@@ -11,6 +11,7 @@ import {
 } from './agentDispatch';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { toErrorText } from '../../i18n/errors';
 import {
   agentReleasesQueryOptions,
   latestNewerAgentRelease,
@@ -37,7 +38,6 @@ import { zh, fmt } from '../../i18n/zh';
 import { formatAbsoluteTime } from '../../i18n/format';
 import { parseWireGuardStatus } from '../../data/wireguard';
 import { parseCaddyStatus } from '../../data/sites';
-import { ApiError } from '../../data/client';
 import { AgentCommandDrawer } from './AgentCommandDrawer';
 
 function agentModeLabel(
@@ -137,13 +137,7 @@ export function AgentCard({
     try {
       await upgradeAgentRemote(hubId, { packageUrl: latest.url, sha256: latest.sha256 });
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : zh.agent.remoteUpgradeFailed;
-      setUpgradeError(message);
+      setUpgradeError(toErrorText(error, zh.agent.remoteUpgradeFailed));
       throw error;
     }
     setUpgradeOpen(false);
@@ -158,13 +152,7 @@ export function AgentCard({
     try {
       await upgradeAgentRemote(hubId, { packageUrl: previous.url, sha256: previous.sha256 });
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : zh.agent.remoteUpgradeFailed;
-      setUpgradeError(message);
+      setUpgradeError(toErrorText(error, zh.agent.remoteUpgradeFailed));
       throw error;
     }
     setUpgradeError(null);
@@ -177,13 +165,7 @@ export function AgentCard({
     try {
       await rotateNodeToken(hubId);
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : zh.agent.rotateTokenFailed;
-      setUpgradeError(message);
+      setUpgradeError(toErrorText(error, zh.agent.rotateTokenFailed));
       throw error;
     }
     setUpgradeError(null);
@@ -453,6 +435,8 @@ export function AgentCard({
           title={zh.agent.rotateTokenTitle}
           body={zh.agent.rotateTokenBody}
           confirmLabel={zh.agent.rotateTokenConfirm}
+          targetName={hubName}
+          nameLabel={fmt(zh.hubs.deleteNameLabel, { name: hubName })}
           onCancel={() => setRotateConfirm(false)}
           onConfirm={async () => {
             try {

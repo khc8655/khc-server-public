@@ -1,6 +1,9 @@
 import { b64UrlToBytes, bytesToB64Url, stringToBytes } from './encoding';
 
-const DEFAULT_ITERATIONS = 100_000;
+export const MIN_ITERATIONS = 10_000;
+/** Cloudflare workerd WebCrypto PBKDF2 平台硬上限为 100,000 次；超出会在生产登录时直接 500。 */
+export const MAX_ITERATIONS = 100_000;
+const DEFAULT_ITERATIONS = MAX_ITERATIONS;
 const KEY_BITS = 256;
 
 async function deriveBits(
@@ -28,6 +31,9 @@ export async function hashPassword(
   password: string,
   iterations = DEFAULT_ITERATIONS,
 ): Promise<string> {
+  if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) {
+    throw new Error(`PBKDF2 iterations must be between ${MIN_ITERATIONS} and ${MAX_ITERATIONS} (workerd limit)`);
+  }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const hash = await deriveBits(password, salt, iterations);
   return `pbkdf2$${iterations}$${bytesToB64Url(salt)}$${bytesToB64Url(hash)}`;
@@ -51,7 +57,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const parts = stored.split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
   const iterations = Number(parts[1]);
-  if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 1_000_000) return false;
+  // workerd WebCrypto PBKDF2 上限为 100,000 次，超过该值直接拒绝以免生产请求抛 Platform NotSupportedError 500
+  if (!Number.isFinite(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) {
+    return false;
+  }
   let salt: Uint8Array;
   let expected: Uint8Array;
   try {

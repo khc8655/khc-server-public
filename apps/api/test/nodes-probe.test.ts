@@ -9,6 +9,7 @@ beforeEach(() => resetRateLimitForTests());
 
 const stateBody = {
   host: { hostname: 'hub', publicIp: '198.51.100.10' },
+  agent: { version: '0.24.3', serverTime: 1_700_000_000 },
   adapters: [
     {
       name: 'wireguard',
@@ -84,12 +85,14 @@ describe('POST /nodes/:id/probe & GET /certs/expiring（单节点探活与 #227 
         id: string;
         reachable: boolean;
         lastSeenAt: number | null;
+        agentVersion?: string | null;
         apps?: Array<{ name: string }>;
         projection?: { apps: { total: number; online: number | null } };
       };
     };
     expect(okBody.node.id).toBe(fast.id);
     expect(okBody.node.reachable).toBe(true);
+    expect(okBody.node.agentVersion).toBe('0.24.3');
     expect(okBody.node.apps?.map((a) => a.name)).toEqual(['wireguard', 'caddy-site', 'host-ops']);
     expect(okBody.node.apps?.find((a) => a.name === 'caddy-site')).toMatchObject({
       installed: true,

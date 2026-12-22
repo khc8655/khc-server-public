@@ -39,6 +39,7 @@ let probeCountsById: Record<string, number> = {};
 let probeResponse: () => { probedAt: number; nodes: Array<Record<string, unknown>> } = probeBody;
 /** 允许用例替换 /nodes 列表返回（用于构造"租约仍是 online"的假在线场景） */
 let listNodes: Record<string, unknown>[] = NODES;
+let deletedIds: string[] = [];
 let pendingResolvers: Array<{ id: string; resolve: (response: Response) => void }> = [];
 
 function resolvePendingBatch(customBody?: { probedAt: number; nodes: Array<Record<string, unknown>> }): void {
@@ -70,12 +71,20 @@ function mockApi() {
   probeResponse = probeBody;
   pendingResolvers = [];
   listNodes = NODES;
+  deletedIds = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
       if (url === '/api/v1/nodes') return json({ nodes: listNodes });
+      const deleteMatch = url.match(/^\/api\/v1\/nodes\/([^/]+)$/);
+      if (deleteMatch && init?.method === 'DELETE') {
+        const id = decodeURIComponent(deleteMatch[1]!);
+        deletedIds.push(id);
+        listNodes = listNodes.filter((n) => n.id !== id);
+        return json({ ok: true });
+      }
       if (url === '/api/v1/certs/expiring') return json({ checkedAt: 1_700_000_000, expiringCerts: [] });
       const probeMatch = url.match(/^\/api\/v1\/nodes\/([^/]+)\/probe$/);
       if (probeMatch) {
@@ -260,5 +269,26 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('多个离线节点支持通过「清理离线节点」抽屉勾选并用 L3 数量确认逐台串行删除（#256）', async () => {
+    await renderHubs();
+    await screen.findAllByText('离线');
+
+    await userEvent.click(await screen.findByRole('button', { name: '清理离线节点' }));
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText('共 2 台离线节点')).toBeTruthy();
+    await userEvent.click(within(drawer).getByRole('button', { name: '删除已选（2 台）' }));
+
+    const confirmDialog = await screen.findByRole('dialog');
+    const confirmBtn = within(confirmDialog).getByRole('button', { name: '确认删除 2 台节点' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await userEvent.type(within(confirmDialog).getByPlaceholderText('2'), '2');
+    expect(confirmBtn.disabled).toBe(false);
+    await userEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deletedIds).toEqual(['dead-node', 'third']);
+    });
   });
 });

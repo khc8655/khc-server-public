@@ -33,6 +33,8 @@ import {
   type AppView,
 } from '../../data/manifestApps';
 import { listOpenPortOptions } from '../../data/openPorts';
+import { useOptionalHubChannelsContext } from '../../app/HubChannelsProvider';
+import { taskStateLabel } from '../../data/tasks';
 import { refreshHubRuntime } from '../../data/queries';
 import { publishProxySite, type CaddySite } from '../../data/sites';
 import { paths } from '../../registry/routes';
@@ -55,6 +57,7 @@ import {
   LogViewer,
   NumberInput,
   PortComboInput,
+  ProgressBar,
   Row,
   Select,
   Skeleton,
@@ -133,6 +136,7 @@ export function InstallAndPublishDrawer({
   onPublished,
 }: InstallAndPublishDrawerProps) {
   const queryClient = useQueryClient();
+  const hubChannels = useOptionalHubChannelsContext();
   const manifestsQuery = useQuery(appManifestsQueryOptions());
 
   const appViews = useMemo(
@@ -528,6 +532,7 @@ export function InstallAndPublishDrawer({
         if (!envelope.ok || !envelope.taskId) {
           throw envelope.error ?? new Error(zh.hosted.wizardFailedInstall);
         }
+        hubChannels?.notifyTaskStarted();
         const outcome = await pollNodeTask(hubId, envelope.taskId, {
           pollIntervalMs,
           timeoutMs: installTimeoutMs,
@@ -1432,7 +1437,7 @@ export function InstallAndPublishDrawer({
                         : 'info'
                   }
                   title={fmt(zh.catalog.taskState, {
-                    state: task.task.state,
+                    state: taskStateLabel(task.task.state),
                     progress: String(task.task.progress),
                   })}
                   action={
@@ -1443,6 +1448,16 @@ export function InstallAndPublishDrawer({
                         onClick={() => void refreshTaskNow()}
                       />
                     ) : undefined
+                  }
+                />
+                <ProgressBar
+                  value={task.task.progress ?? 0}
+                  tone={
+                    task.task.state === 'error'
+                      ? 'danger'
+                      : task.task.state === 'done'
+                        ? 'ok'
+                        : 'accent'
                   }
                 />
                 <LogViewer

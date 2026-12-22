@@ -1,4 +1,5 @@
 import type { TaskResponse } from '@khc/contracts';
+import { taskStateLabel } from '../data/tasks';
 import { fmt, zh } from '../i18n/zh';
 
 /** 失败原因在卡片里最多占的长度；完整内容仍可在「任务」抽屉查看。 */
@@ -15,7 +16,7 @@ const REASON_MAX = 140;
 export function installTaskText(task: TaskResponse, template: string): string {
   const base = fmt(template, {
     id: task.task.id,
-    state: task.task.state,
+    state: taskStateLabel(task.task.state),
     progress: String(task.task.progress),
   });
   if (task.task.state !== 'error') return base;

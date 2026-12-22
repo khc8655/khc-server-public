@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState } from '@khc/contracts';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
+import { toErrorText } from '../../i18n/errors';
 import { createBootstrapCommand } from '../../data/agent';
 import { refreshHubRuntime } from '../../data/queries';
 import {
@@ -642,7 +643,7 @@ export function PeerOpsPanel({
       <Banner
         tone="danger"
         title={zh.hostOps.onboardFailed}
-        description={(configQuery.error as Error).message}
+        description={toErrorText(configQuery.error, zh.errors.loadHint)}
         action={
           <Button label={zh.common.retry} size="sm" onClick={() => void configQuery.refetch()} />
         }
