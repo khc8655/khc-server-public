@@ -387,9 +387,12 @@ async function driveUntilSettled(request: Promise<Response> | Response): Promise
   const STEPS = 120;
   for (let i = 0; i < STEPS && !settled; i += 1) {
     await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(1_000);
-    vi.setSystemTime(start + (i + 1) * 1_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const target = start + (i + 1) * 2_000;
+    if (Date.now() < target) vi.setSystemTime(target);
+    await Promise.resolve();
   }
+  await vi.advanceTimersByTimeAsync(0);
   if (!settled) throw new Error('请求未在假时钟窗口内收敛');
   return guarded;
 }
