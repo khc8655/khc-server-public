@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -43,7 +44,7 @@ function toHostOpsError(error: unknown): HostOpsError | null {
   if (error instanceof HostOpsQueryError) return error.hostOpsError;
   return {
     code: 'request_failed',
-    message: error instanceof Error ? error.message : String(error),
+    message: toErrorText(error, zh.errors.loadHint),
     details: null,
   };
 }

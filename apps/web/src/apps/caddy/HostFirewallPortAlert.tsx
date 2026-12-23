@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -250,7 +251,7 @@ export function HostFirewallPortAlert({
       if (!isHostOpsAbortError(error)) {
         setAllowErrorState({
           port: targetPort,
-          message: error instanceof Error && error.message ? error.message : zh.sites.fwAllowFailed,
+          message: toErrorText(error, zh.sites.fwAllowFailed),
         });
       }
     } finally {

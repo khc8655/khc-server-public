@@ -10,6 +10,7 @@ import {
   Skeleton,
 } from '../../ui';
 import { zh } from '../../i18n/zh';
+import { toErrorText } from '../../i18n/errors';
 import { ModeBadge } from './ModeBadge';
 import { ModeSwitchDrawer } from './ModeSwitchDrawer';
 
@@ -62,7 +63,7 @@ export function ModeCard({
           <Banner
             tone="danger"
             title={zh.mode.loadError}
-            description={modeQuery.error instanceof Error ? modeQuery.error.message : undefined}
+            description={toErrorText(modeQuery.error, zh.errors.loadHint)}
             action={
               <Button
                 label={zh.common.retry}

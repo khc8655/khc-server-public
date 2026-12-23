@@ -54,7 +54,7 @@ interface HubChannelsContextValue {
   channels: HubChannels;
 }
 
-const HubChannelsContext = createContext<HubChannelsContextValue | null>(null);
+export const HubChannelsContext = createContext<HubChannelsContextValue | null>(null);
 
 export function HubChannelsProvider({
   hubId,

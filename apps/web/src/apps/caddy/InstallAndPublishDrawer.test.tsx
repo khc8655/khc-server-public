@@ -11,6 +11,7 @@ import {
 } from '@tanstack/react-router';
 import type { AgentState, Certificate, Node } from '@khc/contracts';
 import { normalizeCaddyConfig, type CaddySite } from '../../data/sites';
+import { HubChannelsContext } from '../../app/HubChannelsProvider';
 import { InstallAndPublishDrawer } from './InstallAndPublishDrawer';
 
 function json(body: unknown, status = 200): Response {
@@ -124,25 +125,41 @@ function renderWizard(
     capabilities?: Record<string, unknown>;
     hasHostOps?: boolean;
     installTimeoutMs?: number;
+    notifyTaskStarted?: () => void;
   } = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drawer = (
+    <InstallAndPublishDrawer
+      hubId="hub-1"
+      hubName="hk-1"
+      node={node}
+      state={makeStateResponse(props.installedDetail, props.capabilities).state as unknown as AgentState}
+      hasHostOps={props.hasHostOps}
+      installTimeoutMs={props.installTimeoutMs}
+      certificates={props.certificates ?? []}
+      existingSites={props.existingSites ?? []}
+      pollIntervalMs={5}
+      onClose={props.onClose ?? vi.fn()}
+      onPublished={props.onPublished ?? vi.fn()}
+    />
+  );
   const rootRoute = createRootRoute({
-    component: () => (
-      <InstallAndPublishDrawer
-        hubId="hub-1"
-        hubName="hk-1"
-        node={node}
-        state={makeStateResponse(props.installedDetail, props.capabilities).state as unknown as AgentState}
-        hasHostOps={props.hasHostOps}
-        installTimeoutMs={props.installTimeoutMs}
-        certificates={props.certificates ?? []}
-        existingSites={props.existingSites ?? []}
-        pollIntervalMs={5}
-        onClose={props.onClose ?? vi.fn()}
-        onPublished={props.onPublished ?? vi.fn()}
-      />
-    ),
+    component: () =>
+      props.notifyTaskStarted ? (
+        <HubChannelsContext.Provider
+          value={
+            {
+              hubId: 'hub-1',
+              notifyTaskStarted: props.notifyTaskStarted,
+            } as unknown as React.ContextType<typeof HubChannelsContext>
+          }
+        >
+          {drawer}
+        </HubChannelsContext.Provider>
+      ) : (
+        drawer
+      ),
   });
   const router = createRouter({
     routeTree: rootRoute,
@@ -1055,5 +1072,51 @@ describe('InstallAndPublishDrawer 三步向导（S2）', () => {
     const publishCard = screen.getByText('域名与 HTTPS 发布').closest('.ui-card')!;
     expect(publishCard.querySelector('.ui-card')).toBeNull();
     expect(document.querySelector('.ui-drawer .ui-badge-info')).toBeNull();
+  });
+
+  it('安装返回 taskId 后调用 notifyTaskStarted 通知任务中心开始轮询（#252 / #262）', async () => {
+    window.scrollTo = vi.fn();
+    const notifyTaskStarted = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/v1/app-manifests') return json({ appManifests: [magpieManifest] });
+        if (url === '/api/v1/nodes/hub-1/state') return json(makeStateResponse({}));
+        if (url.endsWith('/manifest_install') && init?.method === 'POST') {
+          return json({ ok: true, accepted: true, taskId: 'task-notify-1' });
+        }
+        if (url === '/api/v1/nodes/hub-1/tasks/task-notify-1') {
+          return json({
+            ok: true,
+            task: {
+              id: 'task-notify-1',
+              app: 'app-manifest',
+              action: 'manifest_install',
+              state: 'done',
+              progress: 100,
+              logs: ['installed'],
+              result: { ok: true },
+              error: null,
+              createdAt: NOW,
+              updatedAt: NOW,
+            },
+          });
+        }
+        if (url === '/api/v1/nodes/hub-1/apps/caddy-site') {
+          return json({ app: { app: 'caddy-site', schemaVersion: 1, config: { sites: [] }, rev: 1, appliedRev: 1, updatedAt: NOW } });
+        }
+        return json({});
+      }),
+    );
+
+    renderWizard({ notifyTaskStarted, certificates: [wildcardCert] });
+    await userEvent.click(await screen.findByRole('button', { name: '选择并配置' }));
+    await userEvent.type(await screen.findByLabelText('发布域名'), 'app.example.com');
+    await userEvent.click(screen.getByRole('button', { name: '开始安装并发布' }));
+
+    await waitFor(() => {
+      expect(notifyTaskStarted).toHaveBeenCalledTimes(1);
+    });
   });
 });

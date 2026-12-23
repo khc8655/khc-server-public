@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SshKey } from '@khc/contracts';
@@ -71,7 +72,7 @@ function queryHostOpsError(err: unknown): HostOpsError | null {
   if (err instanceof HostOpsQueryError) return err.hostOpsError;
   return {
     code: 'request_failed',
-    message: err instanceof Error ? err.message : String(err),
+    message: toErrorText(err, zh.errors.loadHint),
     details: null,
   };
 }
@@ -646,7 +647,7 @@ export function CronSegment({
       patchEntry(prevEnabled);
       setActionError({
         code: 'E_UNKNOWN',
-        message: error instanceof Error ? error.message : String(error),
+        message: toErrorText(error, zh.errors.loadHint),
         details: null,
       });
     } finally {

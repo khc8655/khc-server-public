@@ -1,5 +1,7 @@
 /** React Query 查询：唯一允许调用 API 的目录。 */
 import { useEffect } from 'react';
+import { toErrorText } from '../i18n/errors';
+import { zh } from '../i18n/zh';
 import { queryOptions, type QueryClient, useQueryClient } from '@tanstack/react-query';
 import type {
   AppConfig,
@@ -69,7 +71,7 @@ export function resolveAdapterPresence(
 ): AdapterPresenceState {
   const data = appsQuery.data;
   const adaptersLoadError =
-    data?.adaptersError ?? (appsQuery.error instanceof Error ? appsQuery.error.message : null);
+    data?.adaptersError ?? (appsQuery.error ? toErrorText(appsQuery.error, zh.errors.loadHint) : null);
   const inState = Boolean(stateAdapters?.some((adapter) => adapter.name === adapterName));
   const inApps = Boolean(data?.adapters.some((adapter) => adapter.name === adapterName));
   return {

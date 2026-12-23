@@ -72,7 +72,7 @@ function recordsError(error: unknown): string {
     if (error.code === 'cf_dns_network') return zh.hubs.cfDnsReadFailedNetwork;
   }
   return fmt(zh.hubs.cfDnsReadFailedOther, {
-    error: error instanceof Error ? error.message : zh.cfDns.recordsFailedHint,
+    error: toErrorText(error, zh.cfDns.recordsFailedHint),
   });
 }
 
@@ -164,7 +164,7 @@ function ZoneRecords({
         ...prev,
         [record.id]: {
           status: 'error',
-          message: error instanceof Error ? error.message : zh.cfDns.resolveFailed,
+          message: toErrorText(error, zh.cfDns.resolveFailed),
         },
       }));
     }

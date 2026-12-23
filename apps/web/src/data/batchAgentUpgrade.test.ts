@@ -9,10 +9,12 @@ const RELEASE = {
 };
 
 describe('runSerialAgentUpgrade (#254)', () => {
-  it('严格逐台串行升级并在节点间等待 >=60s 冷却与重连校验', async () => {
-    const events: string[] = [];
-    const sleeps: number[] = [];
-    const progressStates: string[] = [];
+  it('冷却严格从复查通过时刻 T 起算，下一台下发 ≥ T + 60s', async () => {
+    let clock = 1_000;
+    let firstVerifiedAt = 0;
+    let secondDispatchedAt = 0;
+    let probeCount = 0;
+    const phases: string[] = [];
 
     const outcome = await runSerialAgentUpgrade({
       targets: [
@@ -21,36 +23,85 @@ describe('runSerialAgentUpgrade (#254)', () => {
       ],
       release: RELEASE,
       cooldownMs: 60_000,
+      verifyTimeoutMs: 120_000,
       verifyStepMs: 20_000,
+      now: () => clock,
       sleep: async (ms) => {
-        sleeps.push(ms);
-        events.push(`sleep:${ms}`);
+        clock += ms;
       },
       upgradeNode: async (id) => {
-        events.push(`upgrade:${id}`);
-      },
-      writeDispatch: (id, ver) => {
-        events.push(`dispatch:${id}:${ver}`);
+        if (id === 'n2') secondDispatchedAt = clock;
       },
       probeNode: async (id) => {
-        events.push(`probe:${id}`);
+        probeCount += 1;
+        if (id === 'n1' && probeCount === 1) {
+          // 第一次探测（20s）仍是旧版本，第二次探测（40s）才升到目标版本
+          return { reachable: true, agentVersion: '0.24.3' };
+        }
+        if (id === 'n1') {
+          firstVerifiedAt = clock;
+        }
         return { reachable: true, agentVersion: '0.25.0' };
       },
       onProgress: (p) => {
-        progressStates.push(p.state);
+        if (p.state === 'running') phases.push(p.phase);
       },
     });
 
-    expect(outcome).toEqual({ state: 'done', done: 2, total: 2 });
-    expect(progressStates).toEqual(['running', 'running', 'done']);
-    // 第一台与第二台升级之间必须经过完整 >=60s 冷却与复验
-    const firstUpgradeIdx = events.indexOf('upgrade:n1');
-    const secondUpgradeIdx = events.indexOf('upgrade:n2');
-    expect(firstUpgradeIdx).toBeGreaterThanOrEqual(0);
-    expect(secondUpgradeIdx).toBeGreaterThan(firstUpgradeIdx);
-    expect(events.slice(firstUpgradeIdx, secondUpgradeIdx)).toContain('probe:n1');
-    // 第一台冷却 20s + 40s = 60s
-    expect(sleeps.slice(0, 2).reduce((sum, v) => sum + v, 0)).toBeGreaterThanOrEqual(60_000);
+    expect(outcome).toEqual({ state: 'done', done: 2, total: 2, targetVersion: '0.25.0' });
+    expect(firstVerifiedAt).toBe(41_000);
+    expect(secondDispatchedAt - firstVerifiedAt).toBeGreaterThanOrEqual(60_000);
+    expect(phases).toContain('cooldown');
+  });
+
+  it('节点在 100s 才复查通过时不误报超时或失败', async () => {
+    let clock = 0;
+    const outcome = await runSerialAgentUpgrade({
+      targets: [{ id: 'n1', name: 'hk-1', currentVersion: '0.24.3' }],
+      release: RELEASE,
+      verifyTimeoutMs: 120_000,
+      verifyStepMs: 20_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      upgradeNode: async () => undefined,
+      probeNode: async () => {
+        if (clock < 100_000) return { reachable: true, agentVersion: '0.24.3' };
+        return { reachable: true, agentVersion: '0.25.0' };
+      },
+      onProgress: () => undefined,
+    });
+
+    expect(outcome).toEqual({ state: 'done', done: 1, total: 1, targetVersion: '0.25.0' });
+  });
+
+  it('节点可达但缺失 agentVersion 时不得判定成功，最终按复查超时中止', async () => {
+    let clock = 0;
+    const upgradeSpy = vi.fn(async () => undefined);
+    const outcome = await runSerialAgentUpgrade({
+      targets: [
+        { id: 'n1', name: 'hk-1', currentVersion: '0.24.3' },
+        { id: 'n2', name: 'jp-1', currentVersion: '0.24.3' },
+      ],
+      release: RELEASE,
+      verifyTimeoutMs: 120_000,
+      verifyStepMs: 30_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      upgradeNode: upgradeSpy,
+      probeNode: async () => ({ reachable: true, agentVersion: null }),
+      onProgress: () => undefined,
+    });
+
+    expect(upgradeSpy).toHaveBeenCalledTimes(1);
+    expect(outcome.state).toBe('failed');
+    if (outcome.state === 'failed') {
+      expect(outcome.failedName).toBe('hk-1');
+      expect(outcome.reason).toContain('复查超时');
+    }
   });
 
   it('遇到 426 panel_too_old 立即中止并停止升级后续节点', async () => {
@@ -81,8 +132,15 @@ describe('runSerialAgentUpgrade (#254)', () => {
     }
   });
 
-  it('重连后版本未更新且冷却耗尽时中止后续升级', async () => {
+  it('停止请求不打断当前节点复查，结束后不再下发下一台', async () => {
+    let clock = 0;
+    let stopRequested = false;
     const upgradeSpy = vi.fn(async () => undefined);
+    const probeSpy = vi.fn(async () => {
+      stopRequested = true;
+      return { reachable: true, agentVersion: '0.25.0' };
+    });
+
     const outcome = await runSerialAgentUpgrade({
       targets: [
         { id: 'n1', name: 'hk-1', currentVersion: '0.24.3' },
@@ -90,18 +148,26 @@ describe('runSerialAgentUpgrade (#254)', () => {
       ],
       release: RELEASE,
       cooldownMs: 60_000,
-      verifyStepMs: 30_000,
-      sleep: async () => undefined,
+      verifyTimeoutMs: 120_000,
+      verifyStepMs: 20_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      isStopRequested: () => stopRequested,
       upgradeNode: upgradeSpy,
-      probeNode: async () => ({ reachable: true, agentVersion: '0.24.3' }),
+      probeNode: probeSpy,
       onProgress: () => undefined,
     });
 
     expect(upgradeSpy).toHaveBeenCalledTimes(1);
-    expect(outcome.state).toBe('failed');
-    if (outcome.state === 'failed') {
-      expect(outcome.failedName).toBe('hk-1');
-      expect(outcome.reason).toContain('0.24.3');
-    }
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(outcome).toEqual({
+      state: 'stopped',
+      done: 1,
+      total: 2,
+      targetVersion: '0.25.0',
+      stoppedBeforeName: 'jp-1',
+    });
   });
 });

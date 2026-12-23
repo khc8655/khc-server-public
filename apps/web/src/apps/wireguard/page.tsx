@@ -2988,34 +2988,6 @@ function InterfaceDrawer({
   );
 }
 
-function PeerConfQrSection({
-  text,
-  defaultVisible = true,
-}: {
-  text: string;
-  defaultVisible?: boolean;
-}) {
-  const [visible, setVisible] = useState(defaultVisible);
-  useEffect(() => {
-    setVisible(defaultVisible);
-  }, [text, defaultVisible]);
-
-  return (
-    <div className="ui-qr-wrap">
-      <div className="ui-qr-head">
-        <span>{visible ? zh.wireguard.qrHint : zh.wireguard.qrTitle}</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          label={visible ? zh.wireguard.qrHide : zh.wireguard.qrShow}
-          onClick={() => setVisible((prev) => !prev)}
-        />
-      </div>
-      {visible ? <QrCode value={text} label={zh.wireguard.qrLabel} /> : null}
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------ ExportDrawer */
 
 function ExportDrawer({
@@ -3122,10 +3094,12 @@ function ExportDrawer({
               />
             ) : null}
             {state.text ? (
-              <>
-                <PeerConfQrSection text={state.text} defaultVisible />
-                <CodeBlock code={state.text} label={`${state.peer.name}.conf`} />
-              </>
+              <SecretField
+                kind="once"
+                text={state.text}
+                defaultHidden
+                qrSlot={<QrCode value={state.text} label={zh.wireguard.qrLabel} />}
+              />
             ) : null}
             <Banner tone="info" title={zh.wireguard.exportHint} />
           </>
@@ -3238,9 +3212,14 @@ function RotationDrawer({
             action={<Button label={zh.wireguard.retrySave} size="sm" onClick={onRetrySave} />}
           />
         ) : null}
-        <Banner tone="warn" title={zh.wireguard.exportSensitive} />
-        {state.text ? <PeerConfQrSection text={state.text} defaultVisible={false} /> : null}
-        <CodeBlock code={state.text} label={zh.wireguard.rotationNewConfig} />
+        {state.text ? (
+          <SecretField
+            kind="once"
+            text={state.text}
+            defaultHidden
+            qrSlot={<QrCode value={state.text} label={zh.wireguard.qrLabel} />}
+          />
+        ) : null}
         <KeyValue
           items={[
             {

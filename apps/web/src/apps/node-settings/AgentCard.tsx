@@ -213,7 +213,7 @@ export function AgentCard({
             <Banner
               tone="danger"
               title={zh.agent.loadError}
-              description={runtimeError instanceof Error ? runtimeError.message : undefined}
+              description={toErrorText(runtimeError, zh.errors.loadHint)}
               action={
                 <Button
                   label={zh.common.retry}

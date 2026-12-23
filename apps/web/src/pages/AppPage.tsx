@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AgentState } from '@khc/contracts';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { FileChange, ResultCard, Revision } from '@khc/contracts';
+import type { FileChange, ResultCard } from '@khc/contracts';
 import { ApiError } from '../data/client';
 import { toErrorText } from '../i18n/errors';
 import {
@@ -16,7 +16,6 @@ import {
 } from '../data/queries';
 import {
   fetchTask,
-  rollbackApp,
   runAppAction,
   saveAppConfig,
 } from '../data/apps';
@@ -24,7 +23,7 @@ import { getAppMeta } from '../apps/registry';
 import { SchemaForm, type JsonSchema } from '../apps/widgets/SchemaForm';
 import { action, type ActionRef } from '../registry/actions';
 import { paths } from '../registry/routes';
-import { ConfirmAction, SaveBar, TaskView } from '../patterns';
+import { ConfirmAction, RevisionsDrawer, SaveBar, TaskView } from '../patterns';
 import {
   Banner,
   Button,
@@ -36,10 +35,8 @@ import {
   Row,
   Skeleton,
   Stack,
-  Table,
   Tabs,
   useToast,
-  type ColumnDef,
   type TabItem,
 } from '../ui';
 import { zh, fmt } from '../i18n/zh';
@@ -76,7 +73,6 @@ export default function AppPage() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
   const [uninstallOpen, setUninstallOpen] = useState(false);
-  const [rollbackRev, setRollbackRev] = useState<number | null>(null);
 
   const savedConfig = useMemo(() => configQuery.data?.config ?? meta.defaults ?? {}, [
     configQuery.data,
@@ -128,7 +124,7 @@ export default function AppPage() {
     try {
       await work();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(toErrorText(err, zh.errors.loadHint));
     } finally {
       setBusy(null);
     }
@@ -194,28 +190,6 @@ export default function AppPage() {
       setUninstallOpen(true);
     }
   };
-
-  const revisionColumns: ColumnDef<Revision>[] = [
-    {
-      key: 'rev',
-      type: 'number',
-      header: zh.apps.colVersion,
-      value: (revision) => revision.rev,
-    },
-    {
-      key: 'note',
-      type: 'text',
-      header: zh.apps.colNote,
-      value: (revision) => revision.note ?? '—',
-    },
-    {
-      key: 'time',
-      type: 'time',
-      header: zh.apps.colTime,
-      value: (revision) => revision.createdAt,
-    },
-    { key: 'actions', type: 'actions', header: '' },
-  ];
 
   const tabs: TabItem[] = [
     { key: 'config', label: zh.apps.tabsConfig },
@@ -357,19 +331,19 @@ export default function AppPage() {
         )
       ) : null}
 
-      {tab === 'history' ? (
-        <Table
-          rows={revisionsQuery.data}
-          columns={revisionColumns}
-          rowKey={(revision) => String(revision.rev)}
-          objectLabel={zh.apps.tabsHistory}
-          empty={{ icon: 'box', title: zh.apps.historyEmpty, description: zh.apps.historyEmptyHint }}
-          rowActions={(revision) =>
-            revision.rev === currentRev ? [] : [action('app.rollback')]
-          }
-          onRowAction={(_ref, revision) => setRollbackRev(revision.rev)}
-        />
-      ) : null}
+      <RevisionsDrawer
+        open={tab === 'history'}
+        hubId={hubId}
+        hubName={hubName}
+        app={app}
+        currentRev={currentRev}
+        appliedRev={appliedRev}
+        onClose={() => setTab('config')}
+        onRolledBack={(rolled) => {
+          setForm(rolled.config);
+          void invalidate();
+        }}
+      />
 
       {installOpen ? (
         <ConfirmAction
@@ -401,22 +375,6 @@ export default function AppPage() {
         />
       ) : null}
 
-      {rollbackRev !== null ? (
-        <ConfirmAction
-          open
-          action={action('app.rollback')}
-          title={fmt(zh.apps.rollbackTitle, { rev: rollbackRev })}
-          body={zh.apps.rollbackBody}
-          confirmLabel={zh.apps.rollbackConfirm}
-          onCancel={() => setRollbackRev(null)}
-          onConfirm={async () => {
-            const result = await rollbackApp(hubId, app, rollbackRev);
-            setForm(result.app.config);
-            setRollbackRev(null);
-            await invalidate();
-          }}
-        />
-      ) : null}
     </Stack>
   );
 }

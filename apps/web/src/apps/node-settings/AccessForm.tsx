@@ -714,8 +714,7 @@ export function AccessForm({
       setResolveState({
         domain: targetDomain,
         status: 'error',
-        error:
-          error instanceof Error && error.message ? error.message : zh.access.resolveCheckError,
+        error: toErrorText(error, zh.access.resolveCheckError),
       });
     }
   };

@@ -1,12 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import { useOptionalBatchAgentUpgrade } from '../app/BatchAgentUpgradeProvider';
 import { agentReleasesQueryOptions, latestNewerAgentRelease } from '../data/agent';
-import {
-  runSerialAgentUpgrade,
-  type BatchUpgradeProgress,
-  type BatchUpgradeTarget,
-} from '../data/batchAgentUpgrade';
+import type { BatchUpgradeTarget } from '../data/batchAgentUpgrade';
 import { hubNotInstalled, hubOutageDays, useHubProbe, type HubView } from '../data/useHubProbe';
 import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
@@ -27,12 +24,12 @@ import {
   Grid,
   PageHeader,
   ProgressBar,
+  Row,
   SearchInput,
   Segmented,
   Skeleton,
   Stack,
   InlineError,
-  useToast,
 } from '../ui';
 import { isExpiringSoon, isNodeExpiringSoon, nodeExpiryTone } from '../registry/thresholds';
 
@@ -65,19 +62,12 @@ interface KpiItem {
 
 export function OverviewPage() {
   const routerNavigate = useNavigate();
-  const toast = useToast();
+  const batchUpgrade = useOptionalBatchAgentUpgrade();
   const goTo = (to: string) => void routerNavigate({ href: to });
   const [filterMode, setFilterMode] = useState<HubFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [batchUpgradeConfirmOpen, setBatchUpgradeConfirmOpen] = useState(false);
-  const [batchProgress, setBatchProgress] = useState<BatchUpgradeProgress | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const batchProgress = batchUpgrade?.progress ?? null;
 
   const releasesQuery = useQuery(agentReleasesQueryOptions());
   const latestRelease = releasesQuery.data?.[0] ?? null;
@@ -114,22 +104,11 @@ export function OverviewPage() {
     }));
 
   const startBatchUpgrade = async () => {
-    if (!latestRelease || upgradeableTargets.length === 0) return;
+    if (!latestRelease || upgradeableTargets.length === 0 || !batchUpgrade) return;
     const snapshotTargets = [...upgradeableTargets];
     setBatchUpgradeConfirmOpen(false);
-    const outcome = await runSerialAgentUpgrade({
-      targets: snapshotTargets,
-      release: latestRelease,
-      isCancelled: () => !mountedRef.current,
-      onProgress: (next) => {
-        if (mountedRef.current) setBatchProgress(next);
-      },
-    });
-    if (!mountedRef.current) return;
+    await batchUpgrade.start(snapshotTargets, latestRelease);
     await probe({ force: true });
-    if (outcome.state === 'done') {
-      toast.show({ message: fmt(zh.overview.batchUpgradeDone, { total: outcome.total }) });
-    }
   };
 
   // 聚合「需要处理」分诊列表（R3：离线节点只报节点离线，不重复拆成应用/Peer 离线）。
@@ -510,12 +489,51 @@ export function OverviewPage() {
               value={(batchProgress.done / Math.max(1, batchProgress.total)) * 100}
               label={fmt(zh.overview.batchUpgradeRunning, {
                 current: batchProgress.currentName,
-                done: batchProgress.done + 1,
+                done: Math.min(
+                  batchProgress.total,
+                  batchProgress.done + (batchProgress.phase === 'cooldown' ? 0 : 1),
+                ),
                 total: batchProgress.total,
+                phase:
+                  batchProgress.phase === 'dispatching'
+                    ? zh.overview.batchUpgradePhaseDispatching
+                    : batchProgress.phase === 'verifying'
+                      ? zh.overview.batchUpgradePhaseVerifying
+                      : zh.overview.batchUpgradePhaseCooldown,
               })}
             />
+            {batchUpgrade ? (
+              <Row gap={2}>
+                <Button
+                  size="sm"
+                  label={
+                    batchUpgrade.stopRequested
+                      ? zh.overview.batchUpgradeStoppingHint
+                      : zh.overview.batchUpgradeStopBtn
+                  }
+                  disabled={batchUpgrade.stopRequested}
+                  onClick={batchUpgrade.stop}
+                />
+              </Row>
+            ) : null}
           </Stack>
         </Card>
+      ) : batchProgress?.state === 'stopped' ? (
+        <Banner
+          tone="warn"
+          title={fmt(zh.overview.batchUpgradeStoppedTitle, {
+            done: batchProgress.done,
+            total: batchProgress.total,
+          })}
+          description={
+            batchProgress.stoppedBeforeName
+              ? fmt(zh.overview.batchUpgradeStoppedDesc, { next: batchProgress.stoppedBeforeName })
+              : undefined
+          }
+          action={
+            <Button label={zh.common.close} size="sm" onClick={() => batchUpgrade?.clear()} />
+          }
+        />
       ) : batchProgress?.state === 'failed' ? (
         <Banner
           tone="danger"
@@ -526,7 +544,7 @@ export function OverviewPage() {
           })}
           description={batchProgress.reason}
           action={
-            <Button label={zh.common.close} size="sm" onClick={() => setBatchProgress(null)} />
+            <Button label={zh.common.close} size="sm" onClick={() => batchUpgrade?.clear()} />
           }
         />
       ) : batchProgress?.state === 'done' ? (
@@ -534,7 +552,7 @@ export function OverviewPage() {
           tone="ok"
           title={fmt(zh.overview.batchUpgradeDone, { total: batchProgress.total })}
           action={
-            <Button label={zh.common.close} size="sm" onClick={() => setBatchProgress(null)} />
+            <Button label={zh.common.close} size="sm" onClick={() => batchUpgrade?.clear()} />
           }
         />
       ) : upgradeableTargets.length > 0 && latestRelease ? (

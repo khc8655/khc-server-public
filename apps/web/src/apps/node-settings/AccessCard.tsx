@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Node, NodeOverviewResponse } from '@khc/contracts';
@@ -167,7 +168,7 @@ export function AccessCard({
               tone: 'warn',
               title: zh.nodeSettings.accessSaved,
               description: fmt(zh.nodeSettings.accessBindFallbackHint, {
-                error: bindErr instanceof Error ? bindErr.message : String(bindErr),
+                error: toErrorText(bindErr, zh.nodeSettings.accessSaveFailed),
               }),
             },
           });
@@ -184,7 +185,7 @@ export function AccessCard({
         },
       });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : zh.nodeSettings.accessSaveFailed);
+      setError(toErrorText(err, zh.nodeSettings.accessSaveFailed));
     } finally {
       setBusy(false);
     }

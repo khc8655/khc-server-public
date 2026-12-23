@@ -45,6 +45,7 @@ import {
   HubReadOnlyNotice,
   useConnectionIndicator,
 } from './HubChannelsProvider';
+import { BatchAgentUpgradeProvider } from './BatchAgentUpgradeProvider';
 import { TaskCenter } from './TaskCenter';
 import { TotpDrawer } from './TotpDrawer';
 
@@ -276,6 +277,30 @@ export default function AppShell({ children }: { children: ReactNode }) {
       },
     ]);
 
+    const perNodeQuickActions = hubs.flatMap((hub) => [
+      {
+        id: `action:site.create:${hub.id}`,
+        label: `${hub.name} · ${zh.actions['site.create']}`,
+        scope: hub.name,
+        keywords: `${hub.name} 新建站点 添加站点 site`,
+        icon: 'plus' as IconName,
+      },
+      {
+        id: `action:peer.create:${hub.id}`,
+        label: `${hub.name} · ${zh.actions['peer.create']}`,
+        scope: hub.name,
+        keywords: `${hub.name} 添加 peer wireguard`,
+        icon: 'plus' as IconName,
+      },
+    ]);
+    // 把当前节点（或首个节点）排在前面，其余节点通过搜索展开（CommandGroup limit）。
+    const orderedQuickActions = targetHub
+      ? [
+          ...perNodeQuickActions.filter((item) => item.id.endsWith(`:${targetHub.id}`)),
+          ...perNodeQuickActions.filter((item) => !item.id.endsWith(`:${targetHub.id}`)),
+        ]
+      : perNodeQuickActions;
+
     return [
       {
         title: zh.nav.hubs,
@@ -319,7 +344,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       },
       {
         title: zh.nav.quickActions,
-        limit: 6,
+        limit: 4,
         items: [
           {
             id: 'action:hub.create',
@@ -333,24 +358,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             scope: zh.nav.certs,
             icon: 'plus' as IconName,
           },
-          ...(targetHub
-            ? [
-                {
-                  id: `action:site.create:${targetHub.id}`,
-                  label: zh.actions['site.create'],
-                  scope: targetHub.name,
-                  keywords: `${targetHub.name} 新建站点 添加站点 site`,
-                  icon: 'plus' as IconName,
-                },
-                {
-                  id: `action:peer.create:${targetHub.id}`,
-                  label: zh.actions['peer.create'],
-                  scope: targetHub.name,
-                  keywords: `${targetHub.name} 添加 peer wireguard`,
-                  icon: 'plus' as IconName,
-                },
-              ]
-            : []),
+          ...orderedQuickActions,
         ],
       },
     ];
@@ -433,6 +441,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   return (
     <ToastContextProvider value={toastApi}>
       <ErrorNoticeContextProvider value={errorNoticeApi}>
+      <BatchAgentUpgradeProvider>
       <div className="ui-shell">
         <Sidebar
           variant="global"
@@ -467,7 +476,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             </HubChannelsProvider>
           ) : (
             <>
-              {topbar()}
+              {topbar(<TaskCenter />)}
               <main className="ui-content">
                 {controlPlaneError}
                 {children}
@@ -522,6 +531,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </div>
       <ToastHost toast={toast} onDismiss={dismissToast} />
       <ErrorNoticeHost notices={notices} onDismiss={dismissNotice} />
+      </BatchAgentUpgradeProvider>
       </ErrorNoticeContextProvider>
     </ToastContextProvider>
   );
