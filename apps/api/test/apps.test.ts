@@ -377,6 +377,8 @@ describe('apps: 真实 AgentClient 集成（B-6 / T4.15）', () => {
   });
 });
 
+const realSetImmediate = globalThis.setImmediate;
+
 async function driveUntilSettled(request: Promise<Response> | Response): Promise<Response> {
   let settled: Response | undefined;
   const guarded = Promise.resolve(request).then((res) => {
@@ -386,12 +388,16 @@ async function driveUntilSettled(request: Promise<Response> | Response): Promise
   const start = Date.now();
   const STEPS = 120;
   for (let i = 0; i < STEPS && !settled; i += 1) {
+    // 放行一个真实事件循环 tick，确保 libuv 线程池上的 WebCrypto（HMAC/AES-GCM）回调先落定，
+    // 避免 Linux CI 高负载下假时钟在加解密返回前就把循环空转耗尽。
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(2_000);
     const target = start + (i + 1) * 2_000;
     if (Date.now() < target) vi.setSystemTime(target);
     await Promise.resolve();
   }
+  await new Promise<void>((resolve) => realSetImmediate(resolve));
   await vi.advanceTimersByTimeAsync(0);
   if (!settled) throw new Error('请求未在假时钟窗口内收敛');
   return guarded;
