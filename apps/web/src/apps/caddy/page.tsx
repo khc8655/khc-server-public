@@ -252,13 +252,7 @@ function formatErrorDetails(raw: unknown, fields?: Record<string, string>): stri
 }
 
 function message(error: unknown, fallback: string): string {
-  const raw =
-    error instanceof ApiError
-      ? error.message
-      : error instanceof Error && error.message
-        ? error.message
-        : fallback;
-  return friendlyAgentError(raw) ?? fallback;
+  return toErrorText(error, fallback);
 }
 
 function extractSaveError(error: unknown, fallback: string): SiteSaveError {
@@ -1110,7 +1104,7 @@ export default function SitesPage() {
       setImportPending(null);
       toast.show({ message: zh.sites.importApplied });
     } catch (error) {
-      const message = error instanceof Error ? error.message : zh.sites.applyFailed;
+      const message = toErrorText(error, zh.sites.applyFailed);
       setImportPending({ ...importPending, reason: message });
     } finally {
       setImportBusy(false);
@@ -2331,13 +2325,7 @@ export default function SitesPage() {
           </Stack>
         ) : importScanQuery.isError ? (
           <InlineError
-            message={
-              friendlyAgentError(
-                importScanQuery.error instanceof Error
-                  ? importScanQuery.error.message
-                  : null,
-              ) ?? zh.sites.importScanFailed
-            }
+            message={toErrorText(importScanQuery.error, zh.sites.importScanFailed)}
           />
         ) : !importScanQuery.data?.exists ? (
           <Banner tone="info" title={zh.sites.importCaddyfileMissing} />

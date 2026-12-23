@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearch } from '@tanstack/react-router';
-import { ApiError } from '../data/client';
 import { login } from '../data/auth';
+import { toErrorText } from '../i18n/errors';
 import { clearPersistedQueryCache } from '../data/queryPersistence';
 import { Banner, LoginShell, Stack } from '../ui';
 import { safeRedirectTarget } from '../data/session';
@@ -25,7 +25,7 @@ export default function LoginPage() {
       await router.navigate({ href: safeRedirect });
     },
     onError: (err) => {
-      setError(err instanceof ApiError ? err.message : zh.login.failed);
+      setError(toErrorText(err, zh.login.failed));
     },
   });
 

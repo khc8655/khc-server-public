@@ -106,7 +106,7 @@ function toHostOpsError(error: unknown): HostOpsError | null {
   if (error instanceof HostOpsQueryError) return error.hostOpsError;
   return {
     code: 'request_failed',
-    message: error instanceof Error ? error.message : String(error),
+    message: toErrorText(error, zh.errors.loadHint),
     details: null,
   };
 }

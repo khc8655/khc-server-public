@@ -291,4 +291,46 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
       expect(deletedIds).toEqual(['dead-node', 'third']);
     });
   });
+
+  it('批量删除离线节点部分失败时正确显示成功 1 台、失败 1 台（#262）', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
+        if (url === '/api/v1/nodes') return json({ nodes: listNodes });
+        if (url === '/api/v1/certs/expiring') return json({ checkedAt: 1_700_000_000, expiringCerts: [] });
+        const deleteMatch = url.match(/^\/api\/v1\/nodes\/([^/]+)$/);
+        if (deleteMatch && init?.method === 'DELETE') {
+          const id = decodeURIComponent(deleteMatch[1]!);
+          if (id === 'dead-node') {
+            listNodes = listNodes.filter((n) => n.id !== id);
+            return json({ ok: true });
+          }
+          return json({ error: { code: 'delete_failed', message: '删除被拒绝' } }, 500);
+        }
+        const probeMatch = url.match(/^\/api\/v1\/nodes\/([^/]+)\/probe$/);
+        if (probeMatch) {
+          const id = decodeURIComponent(probeMatch[1]!);
+          const hit = probeResponse().nodes.find((n) => n.id === id) ?? probeResponse().nodes[0]!;
+          return json({ probedAt: 1_700_000_000, node: hit });
+        }
+        return json({});
+      }),
+    );
+
+    await renderHubs();
+    await screen.findAllByText('离线');
+
+    await userEvent.click(await screen.findByRole('button', { name: '清理离线节点' }));
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.click(within(drawer).getByRole('button', { name: '删除已选（2 台）' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    await userEvent.type(within(confirmDialog).getByPlaceholderText('2'), '2');
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除 2 台节点' }));
+
+    const matches = await screen.findAllByText(/已删除 1 台节点，1 台失败/);
+    expect(matches.length).toBe(2);
+    expect(screen.queryByText(/已删除 0 台节点/)).toBeNull();
+  });
 });

@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useMemo, useState } from 'react';
 import type {
   DiagnosticCheck,
@@ -427,7 +428,7 @@ export function DiagnosticsCheckDetail({
       toast.show({ message: zh.diagnostics.fixSuccess });
       await onRefetch().catch(() => undefined);
     } catch (error) {
-      setFixError(error instanceof Error ? error.message : zh.diagnostics.fixFailed);
+      setFixError(toErrorText(error, zh.diagnostics.fixFailed));
     } finally {
       setFixingKey(null);
     }

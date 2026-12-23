@@ -4,6 +4,7 @@
  * 2. 通用渲染声明式参数（enum / secret / 隐藏 derive）与多端点发布计划（caddy / direct / none）；
  * 3. 安装到本地（manifest_install，不传 instance）→ 顺序发布勾选端点 → 渲染结果卡片。
  */
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -1475,5 +1476,5 @@ export function InstallAndPublishDrawer({
 }
 
 function manifestErrorFallback(err: unknown): string {
-  return err instanceof Error && err.message ? err.message : zh.catalog.manifestsLoadFailed;
+  return toErrorText(err, zh.catalog.manifestsLoadFailed);
 }

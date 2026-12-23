@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { hubQueryOptions } from '../../data/queries';
@@ -138,7 +139,7 @@ export function AgentCommandDrawer({
       if (err instanceof AgentCommandError) {
         setErrors((current) => ({ ...current, [err.field]: err.message }));
       }
-      setError(err instanceof Error ? err.message : zh.agent.generateFailed);
+      setError(toErrorText(err, zh.agent.generateFailed));
     } finally {
       setGenerating(false);
     }

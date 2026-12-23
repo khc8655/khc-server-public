@@ -1,3 +1,4 @@
+import { toErrorText } from '../i18n/errors';
 /**
  * 节点探测（概览页与节点列表页共用）。
  *
@@ -322,7 +323,7 @@ export function useHubProbe() {
             syncSingleHubCache(queryClient, res.node, res.probedAt);
           } catch (caught) {
             if (!mountedRef.current || myRunId !== runIdRef.current) return;
-            firstError ??= caught instanceof Error ? caught.message : zh.overview.probeFailedHint;
+            firstError ??= toErrorText(caught, zh.overview.probeFailedHint);
           } finally {
             // 仅本轮仍为最新轮次时移除 running 标记，避免被强刷作废的旧 worker 误删新一轮的标记（#226）
             if (myRunId === runIdRef.current) {

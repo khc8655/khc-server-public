@@ -27,25 +27,22 @@ import { requireAuth, verifyAdminPassword } from '../middleware/auth';
 const CDN_LOGIN_RATE_LIMIT_KEY = 'login:global:fail';
 const CDN_LOGIN_FAIL_LIMIT = 50;
 const DIRECT_LOGIN_FAIL_LIMIT = 10;
-const TOTP_LOGIN_RATE_LIMIT_KEY = 'login:totp:fail';
 const TOTP_LOGIN_FAIL_LIMIT = 5;
 const LOGIN_WINDOW_SEC = 300;
 
-function parseLiveEntries(raw: string | undefined): { origins: Set<string>; hosts: Set<string> } {
-  const origins = new Set<string>();
+function parseLiveHosts(raw: string | undefined): Set<string> {
   const hosts = new Set<string>();
   for (const part of (raw ?? '').split(',')) {
     const value = part.trim();
     if (!value) continue;
     try {
       const parsed = new URL(value);
-      origins.add(parsed.origin.toLowerCase());
       hosts.add(parsed.hostname.toLowerCase());
     } catch {
       // ignore invalid URL
     }
   }
-  return { origins, hosts };
+  return hosts;
 }
 
 /** 提取 IP（IPv6 归约到 /64 前缀），避免直连 workers.dev 时同段 IPv6 轮换绕过限流。 */
@@ -69,23 +66,12 @@ export function ipPrefixBucket(rawIp: string | undefined): string {
 }
 
 function classifyLoginBucket(c: Context<AppBindings>): { key: string; limit: number } {
-  const hostHeader = (
-    c.req.header('x-forwarded-host') ??
-    c.req.header('host') ??
-    new URL(c.req.url).host
-  )
-    .split(',')[0]
-    ?.trim()
-    .toLowerCase()
-    .replace(/:\d+$/, '');
-  const originHeader = (c.req.header('origin') ?? '').trim().toLowerCase();
-  const live = parseLiveEntries(c.env.LIVE_ORIGINS);
-  const fromLiveOrigin =
-    (hostHeader ? live.hosts.has(hostHeader) : false) ||
-    (originHeader ? live.origins.has(originHeader) : false);
+  // 仅依据 Worker 真实请求 URL host 分流，不采信客户端可伪造的 Origin / X-Forwarded-Host。
+  const reqHost = new URL(c.req.url).hostname.toLowerCase();
+  const liveHosts = parseLiveHosts(c.env.LIVE_ORIGINS);
 
-  if (hostHeader && hostHeader.endsWith('.workers.dev') && !fromLiveOrigin) {
-    const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0];
+  if (reqHost.endsWith('.workers.dev') && !liveHosts.has(reqHost)) {
+    const ip = c.req.header('cf-connecting-ip');
     return {
       key: `login:wdev:${ipPrefixBucket(ip)}`,
       limit: DIRECT_LOGIN_FAIL_LIMIT,
@@ -95,6 +81,11 @@ function classifyLoginBucket(c: Context<AppBindings>): { key: string; limit: num
     key: CDN_LOGIN_RATE_LIMIT_KEY,
     limit: CDN_LOGIN_FAIL_LIMIT,
   };
+}
+
+function totpRateLimitKey(c: Context<AppBindings>): string {
+  const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0];
+  return `login:totp:${ipPrefixBucket(ip)}`;
 }
 
 function isSecureRequest(c: Context): boolean {
@@ -109,17 +100,21 @@ export function authRoutes(): Hono<AppBindings> {
     const settings = c.get('settings');
     if (!settings) throw misconfigured('设置仓储未注入，无法完成登录校验');
 
-    // 分入口限流（#248 方案 C）：
-    // - 第三方 CDN 回源 / 面板入口共享 IP：全局失败计数阈值 50（防误伤）
+    // 分入口限流（#248 方案 B 最小过渡修法）：
+    // - 仅依据真实请求 URL host 分流，不采信可伪造的 Origin / X-Forwarded-Host
     // - 直连 *.workers.dev：按 CF-Connecting-IP（IPv6 按 /64 前缀）独立计数，阈值 10
-    // - 已启用 TOTP 时，携带 totp 的请求可绕过外层全局锁，但受更严的 TOTP 专用失败上限（5 次）约束
+    // - CDN / 面板入口：外层全局失败阈值 50；开启 TOTP 且外层已锁时：
+    //   先验 TOTP 再验口令；TOTP 失败仅计入按 IP 桶（不计入全局桶）；口令错误仅计入已锁定的外层桶。
     const bucket = classifyLoginBucket(c);
     const bucketLimited = await isRateLimited({ db: c.env.DB }, bucket.key, bucket.limit);
     const body = await parseJsonBody(c, loginRequestSchema);
+    const totpIpKey = totpRateLimitKey(c);
 
     let storedTotp: unknown;
     let totpEnabled = false;
     let bypassedByTotp = false;
+    let verifiedTotpStep: number | null = null;
+    const now = Math.floor(Date.now() / 1000);
 
     if (bucketLimited) {
       if (!body.totp) {
@@ -127,17 +122,22 @@ export function authRoutes(): Hono<AppBindings> {
       }
       storedTotp = await settings.getValue(TOTP_SECRET_KEY);
       totpEnabled = typeof storedTotp === 'string' && storedTotp.length > 0;
-      if (!totpEnabled) {
+      if (!totpEnabled || typeof storedTotp !== 'string') {
         throw new AppError(429, 'too_many_attempts', '尝试次数过多，请 5 分钟后再试');
       }
-      const totpLimited = await isRateLimited(
-        { db: c.env.DB },
-        TOTP_LOGIN_RATE_LIMIT_KEY,
-        TOTP_LOGIN_FAIL_LIMIT,
-      );
+      const totpLimited = await isRateLimited({ db: c.env.DB }, totpIpKey, TOTP_LOGIN_FAIL_LIMIT);
       if (totpLimited) {
         throw new AppError(429, 'too_many_attempts', '尝试次数过多，请 5 分钟后再试');
       }
+      const lastRaw = await settings.getValue(TOTP_LAST_STEP_KEY);
+      const lastStep = typeof lastRaw === 'number' && Number.isFinite(lastRaw) ? lastRaw : undefined;
+      const matchedStep = await verifyTotpStep(storedTotp, body.totp, now, undefined, lastStep);
+      if (matchedStep === null) {
+        // 绕过路径：TOTP 校验失败只计入按 IP 桶，不污染全局计数。
+        await recordRateLimitHit({ db: c.env.DB }, totpIpKey, LOGIN_WINDOW_SEC);
+        throw new AppError(401, 'invalid_credentials', '口令错误');
+      }
+      verifiedTotpStep = matchedStep;
       bypassedByTotp = true;
     }
 
@@ -146,37 +146,33 @@ export function authRoutes(): Hono<AppBindings> {
       throw misconfigured('SESSION_SECRET 未配置（需 ≥32 字节）');
     }
 
-    const recordFailure = async () => {
-      await recordRateLimitHit({ db: c.env.DB }, bucket.key, LOGIN_WINDOW_SEC);
-      if (bypassedByTotp) {
-        await recordRateLimitHit({ db: c.env.DB }, TOTP_LOGIN_RATE_LIMIT_KEY, LOGIN_WINDOW_SEC);
-      }
-    };
-
     const ok = await verifyAdminPassword(c.env, body.password);
     if (!ok) {
-      await recordFailure();
+      // 绕过路径下 TOTP 已通过、仅口令错误：只计入外层桶，不消耗按 IP TOTP 桶。
+      await recordRateLimitHit({ db: c.env.DB }, bucket.key, LOGIN_WINDOW_SEC);
       throw new AppError(401, 'invalid_credentials', '口令错误');
     }
-
-    const now = Math.floor(Date.now() / 1000);
 
     // TOTP 已启用时必须校验二次验证码并防时间步重放；缺失/错误与口令错误合并为同一 401（避免枚举、零回显）。
     if (!bypassedByTotp) {
       storedTotp = await settings.getValue(TOTP_SECRET_KEY);
       totpEnabled = typeof storedTotp === 'string' && storedTotp.length > 0;
-    }
-    if (totpEnabled && typeof storedTotp === 'string') {
-      const lastRaw = await settings.getValue(TOTP_LAST_STEP_KEY);
-      const lastStep = typeof lastRaw === 'number' && Number.isFinite(lastRaw) ? lastRaw : undefined;
-      const matchedStep = body.totp
-        ? await verifyTotpStep(storedTotp, body.totp, now, undefined, lastStep)
-        : null;
-      if (matchedStep === null) {
-        await recordFailure();
-        throw new AppError(401, 'invalid_credentials', '口令错误');
+      if (totpEnabled && typeof storedTotp === 'string') {
+        const lastRaw = await settings.getValue(TOTP_LAST_STEP_KEY);
+        const lastStep = typeof lastRaw === 'number' && Number.isFinite(lastRaw) ? lastRaw : undefined;
+        const matchedStep = body.totp
+          ? await verifyTotpStep(storedTotp, body.totp, now, undefined, lastStep)
+          : null;
+        if (matchedStep === null) {
+          await recordRateLimitHit({ db: c.env.DB }, bucket.key, LOGIN_WINDOW_SEC);
+          await recordRateLimitHit({ db: c.env.DB }, totpIpKey, LOGIN_WINDOW_SEC);
+          throw new AppError(401, 'invalid_credentials', '口令错误');
+        }
+        verifiedTotpStep = matchedStep;
       }
-      await settings.put(TOTP_LAST_STEP_KEY, matchedStep);
+    }
+    if (totpEnabled && verifiedTotpStep !== null) {
+      await settings.put(TOTP_LAST_STEP_KEY, verifiedTotpStep);
     }
 
     const epoch = await readSessionEpoch(settings);

@@ -23,7 +23,6 @@ import {
   patchCertificateAutoSync,
   renewCertificate,
   runCertificateAction,
-  syncCertificate,
   syncCertificateTargets,
 } from '../../data/certs';
 import { fetchCfDnsAccounts } from '../../data/cfDns';
@@ -131,12 +130,26 @@ function certTone(notAfter: number | null): 'ok' | 'warn' | 'danger' | 'neutral'
   return expiryTone(daysUntil(notAfter));
 }
 
-function safeReturnUrl(raw: string | undefined, certId: string): string | null {
+export function safeReturnUrl(
+  raw: string | undefined,
+  certId: string,
+  baseOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost',
+): string | null {
   const trimmed = raw?.trim();
-  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return null;
+  }
   try {
-    const parsed = new URL(trimmed, 'http://localhost');
-    if (parsed.origin !== 'http://localhost') return null;
+    const parsed = new URL(trimmed, baseOrigin);
+    if (parsed.origin !== baseOrigin) return null;
+    if (parsed.pathname.startsWith('//') || parsed.pathname.includes('\\')) return null;
+    let decodedPath = parsed.pathname;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      return null;
+    }
+    if (decodedPath.startsWith('//') || decodedPath.includes('\\')) return null;
     parsed.searchParams.set('certId', certId);
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
@@ -465,7 +478,13 @@ export default function CertificatesPage({
     setSyncBusy(true);
     setSyncError(null);
     try {
-      const results = await syncCertificate(cert.id);
+      // #250 / #262：先查关联节点，再逐节点串行调用 /sync，避免单请求多节点扇出触顶 Worker 50 子请求上限。
+      const usages = await fetchCertificateUsages(cert.id);
+      const uniqueTargets = Array.from(
+        new Map(usages.map((item) => [item.nodeId, item])).values(),
+      );
+      const results =
+        uniqueTargets.length > 0 ? await syncCertificateTargets(cert.id, uniqueTargets) : [];
       setSyncResults(results);
       const okCount = results.filter((item) => item.status === 'synced').length;
       const failCount = results.length - okCount;

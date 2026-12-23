@@ -2,6 +2,20 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.65.8] - 2026-12-23
+### Security
+- 加固登录限流绕过路径：不再采信可伪造的 `Origin`/`X-Forwarded-Host`，外层锁定后先验 TOTP 再验口令且 TOTP 失败改按 IP 独立限流（#248）。
+- 加固证书回跳 `return` 校验：解析规范化 URL 并拦截 `/..//evil.com`、`/%2F%2Fevil.com` 与反斜杠绕过（#262）。
+### Fixed
+- 修正批量升级 Agent 队列：冷却严格从复查通过时刻起算 ≥60s、复查窗口扩至 120s、必须上报匹配目标版本，并上提至应用级Provider支持跨页保持与任务中心查看/停止（#254）。
+- 修正「清理离线节点」部分失败后的成功计数显示为 0 的问题（#262）。
+- 证书「手动同步」改为先查关联节点再逐节点串行调用 `/sync`，避免触顶 Worker 子请求上限（#262）。
+- 清理剩余面向用户的裸 `Error.message` 直出并新增防回归扫描测试（#262）。
+- 统一 WireGuard 客户端配置二维码至 `SecretField` 的 `qrSlot` 默认遮挡同步显隐；`AppPage` 历史 Tab 统一复用 `RevisionsDrawer`（#262）。
+### Changed
+- `⌘K` 常用动作现覆盖全部节点的「添加站点 / 添加 Peer」（搜索展开），并移除 socat 安装状态主文案中的任务 ID（#262）。
+- CI Deploy 步骤打印脱敏 `wrangler deployments status --json` 摘要并对空 `prev_version_id` 告警，新增 `force_verify_fail` 演练开关（#262）。
+
 ## [0.65.7] - 2026-12-22
 ### Added
 - 应用与网络页支持打开「版本历史」抽屉并回滚版本；应用生效失败时展示「重试下发」与「回滚到已生效版本」（#251）。

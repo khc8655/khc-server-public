@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TotpSetupResponse } from '@khc/contracts';
 import { disableTotp, enableTotp, setupTotp } from '../data/auth';
-import { ApiError } from '../data/client';
+import { toErrorText } from '../i18n/errors';
 import {
   Badge,
   Banner,
@@ -48,7 +48,7 @@ export function TotpDrawer({ open, enabled, onClose, onSessionRevoked }: TotpDra
       const next = await setupTotp();
       setSetup(next);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '生成 TOTP 密钥失败');
+      setError(toErrorText(err, '生成 TOTP 密钥失败'));
     } finally {
       setLoadingSetup(false);
     }
@@ -62,7 +62,7 @@ export function TotpDrawer({ open, enabled, onClose, onSessionRevoked }: TotpDra
       await enableTotp(code);
       onSessionRevoked('已启用两步验证，请重新登录');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '启用两步验证失败');
+      setError(toErrorText(err, '启用两步验证失败'));
     } finally {
       setSubmitting(false);
     }
@@ -76,7 +76,7 @@ export function TotpDrawer({ open, enabled, onClose, onSessionRevoked }: TotpDra
       await disableTotp(code);
       onSessionRevoked('已关闭两步验证，请重新登录');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '关闭两步验证失败');
+      setError(toErrorText(err, '关闭两步验证失败'));
     } finally {
       setSubmitting(false);
     }

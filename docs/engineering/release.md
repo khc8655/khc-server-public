@@ -1,6 +1,6 @@
 # 发版与部署
 
-> 状态：现行 ｜ 最后核验：2026-12-22 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
+> 状态：现行 ｜ 最后核验：2026-12-23 ｜ 关联：ADR-0013、ADR-0016、ADR-0019
 
 本文是版本规则、发版流程、Agent 发版与回滚的唯一来源。决策理由见 ADR，历史记录见 `docs/archive/2026-11/release-history.md`。
 
@@ -64,7 +64,7 @@
 | Auto rollback Worker on verify failure | 当部署后入口或 Agent 包校验失败且存在 `prev_version_id` 时，自动执行 `wrangler versions deploy <prev_version_id>@100% -y` | 打印告警并需人工处理 |
 | Tag release | 打 `release-<khcRelease>[-N]`，注解记录面板版本、Agent 版本、Version ID、提交 | — |
 
-部署后校验失败会自动将 Worker 流量切回 `prev_version_id`（若回滚本身失败，按 §5 人工处理）。
+部署后校验失败会自动将 Worker 流量切回 `prev_version_id`（若回滚本身失败，按 §5 人工处理）。`Deploy` 步骤会打印脱敏后的 `wrangler deployments status --json` 摘要，解析为空时发出 `::warning::`；如需演练自动回滚，可在 GitHub Actions 手动触发 `workflow_dispatch` 并勾选 `force_verify_fail`。
 
 ### 3.3 部署后人工复核
 

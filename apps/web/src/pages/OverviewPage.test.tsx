@@ -1289,4 +1289,87 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(urls.filter((u) => u === '/api/v1/agent/releases')).toHaveLength(1);
     expect(urls.some((u) => u.endsWith('/state'))).toBe(false);
   });
+
+  it('离开首页（卸载 OverviewPage）后批量升级队列继续运行，顶栏任务中心仍可见', async () => {
+    let upgradeCalls = 0;
+    let resolveUpgrade!: () => void;
+    const upgradePromise = new Promise<void>((resolve) => {
+      resolveUpgrade = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === '/api/v1/auth/me') return json({ user: { name: 'admin' } });
+        if (url === '/api/v1/agent/releases') {
+          return json({
+            releases: [
+              {
+                version: '0.25.0',
+                url: 'https://releases.example.com/khc-agent-0.25.0.tar.gz',
+                sha256: 'a'.repeat(64),
+              },
+            ],
+          });
+        }
+        if (url === '/api/v1/nodes') {
+          return json({
+            nodes: [
+              {
+                id: 'n1',
+                name: 'hk-1',
+                endpoint: 'https://hk.example.dev',
+                tunnelEndpoint: null,
+                liveEndpoint: null,
+                domain: 'hk.example.dev',
+                accessMode: 'domain',
+                tunnelId: null,
+                allowInsecure: false,
+                preferredRoute: 'direct',
+                status: 'online',
+                lastSeenAt: NOW,
+                createdAt: 1,
+                updatedAt: 2,
+              },
+            ],
+          });
+        }
+        if (url === '/api/v1/certs/expiring') return json({ checkedAt: NOW, expiringCerts: [] });
+        if (url === '/api/v1/nodes/n1/probe') {
+          return json({
+            probedAt: NOW,
+            node: {
+              id: 'n1',
+              reachable: true,
+              route: 'direct',
+              via: 'fetch',
+              error: null,
+              lastSeenAt: NOW,
+              agentVersion: upgradeCalls > 0 ? '0.25.0' : '0.24.0',
+            },
+          });
+        }
+        if (url === '/api/v1/nodes/n1/agent/upgrade' && init?.method === 'POST') {
+          upgradeCalls += 1;
+          await upgradePromise;
+          return json({ ok: true });
+        }
+        return json({});
+      }),
+    );
+
+    const { router } = await renderOverview();
+    fireEvent.click(await screen.findByRole('button', { name: '逐台升级全部' }));
+    fireEvent.click(await screen.findByRole('button', { name: '开始逐台升级' }));
+    await waitFor(() => expect(upgradeCalls).toBe(1));
+
+    // 切到 /hubs（OverviewPage 卸载），任务中心仍展示进行中的批量升级队列
+    await router.navigate({ href: '/hubs' });
+    expect(await screen.findByRole('button', { name: '任务' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '任务' }));
+    expect(await screen.findByText(/逐台升级全部 · v0\.25\.0/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '停止队列' })).toBeTruthy();
+
+    resolveUpgrade();
+  });
 });

@@ -1,3 +1,4 @@
+import { toErrorText } from '../i18n/errors';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DiagnosticCheck } from '@khc/contracts';
@@ -542,11 +543,7 @@ export default function HubOpsPage() {
               <Banner
                 tone="danger"
                 title={zh.diagnostics.loadError}
-                description={
-                  diagnosticsQuery.error instanceof Error
-                    ? diagnosticsQuery.error.message
-                    : zh.diagnostics.loadErrorHint
-                }
+                description={toErrorText(diagnosticsQuery.error, zh.diagnostics.loadErrorHint)}
                 action={
                   <Button label={zh.common.retry} size="sm" onClick={() => void diagRefetch()} />
                 }

@@ -7,6 +7,12 @@ on:
   # 保留两个必需检查名（main 分支保护）；PR 按改动路径跳过无关重步骤，push main 全量执行。
   pull_request:
   workflow_dispatch:
+    inputs:
+      force_verify_fail:
+        description: '演练自动回滚：部署后故意让校验失败（仅限手动触发演练）'
+        required: false
+        type: boolean
+        default: false
 
 # PR 连续推送时取消旧运行；main 部署开始后必须跑完（deploy job 另配串行锁）。
 concurrency:
@@ -420,7 +426,14 @@ jobs:
           set -euo pipefail
           PREV_WID=""
           if npx wrangler deployments status --config wrangler.ci.toml --json > /tmp/prev-deploy.json 2>/dev/null; then
+            echo "--- wrangler deployments status (redacted summary) ---"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({"created_on": d.get("created_on"), "source": d.get("source"), "versions": [{"version_id": v.get("version_id"), "percentage": v.get("percentage")} for v in (d.get("versions") or [])]}, ensure_ascii=False))' /tmp/prev-deploy.json || true
             PREV_WID="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); vs=sorted(d.get("versions") or [], key=lambda x: x.get("percentage", 0), reverse=True); print(vs[0]["version_id"] if vs else "")' /tmp/prev-deploy.json 2>/dev/null || true)"
+          else
+            echo "::warning::读取 wrangler deployments status 失败，本次部署将无法在校验失败时自动回滚"
+          fi
+          if [ -z "$PREV_WID" ]; then
+            echo "::warning::prev_version_id 解析为空，本次部署若校验失败将无法自动回滚"
           fi
           echo "prev_version_id=$PREV_WID" >> "$GITHUB_OUTPUT"
           echo "记录部署前线上版本 prev_version_id=${PREV_WID:-<无>}"
@@ -446,8 +459,13 @@ jobs:
           WORKERS_DEV_ORIGIN: ${{ secrets.KHC_WORKERS_DEV_ORIGIN }}
           WANT_SHA: ${{ steps.deploy.outputs.sha12 }}
           WANT_WID: ${{ steps.deploy.outputs.version_id }}
+          FORCE_VERIFY_FAIL: ${{ inputs.force_verify_fail }}
         run: |
           set -uo pipefail
+          if [ "${FORCE_VERIFY_FAIL:-false}" = "true" ]; then
+            echo "::warning::收到 force_verify_fail=true，故意触发校验失败以演练自动回滚"
+            exit 1
+          fi
           URL="${PROD_ORIGIN}"
           HEALTH_CODE="$(curl -sS -o /tmp/prod-health.json -w '%{http_code}' --max-time 20 "$URL/api/v1/health" || echo 000)"
           VERSION_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$URL/api/v1/version" || echo 000)"

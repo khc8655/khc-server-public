@@ -75,6 +75,7 @@ export default function HubsPage() {
   const [batchDeleteDns, setBatchDeleteDns] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; current: string } | null>(null);
   const [batchFailures, setBatchFailures] = useState<Array<{ name: string; error: string }>>([]);
+  const [batchLastOkCount, setBatchLastOkCount] = useState(0);
 
   const [searchText, setSearchText] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -133,7 +134,7 @@ export default function HubsPage() {
       setFormError(null);
     },
     onError: (error) => {
-      setFormError(error instanceof ApiError ? error.message : zh.hubs.createFailed);
+      setFormError(toErrorText(error, zh.hubs.createFailed));
     },
   });
 
@@ -151,6 +152,7 @@ export default function HubsPage() {
     setBatchDeleteDns(false);
     setBatchProgress(null);
     setBatchFailures([]);
+    setBatchLastOkCount(0);
     setBatchConfirmOpen(false);
     setBatchOpen(true);
   };
@@ -261,7 +263,7 @@ export default function HubsPage() {
     try {
       script = await generateAgentCommand(deleteTarget.id, 'uninstall', { mode: 'system' });
     } catch (error) {
-      scriptError = error instanceof Error ? error.message : zh.agent.uninstallScriptFailedHint;
+      scriptError = toErrorText(error, zh.agent.uninstallScriptFailedHint);
     }
     let dnsErrors: string[] = [];
     if (deleteDns) {
@@ -269,7 +271,7 @@ export default function HubsPage() {
         const result = await deleteCfDnsRecordsForNode(deleteTarget.id);
         dnsErrors = result.errors ?? [];
       } catch (error) {
-        dnsErrors = [error instanceof Error ? error.message : zh.nodeSettings.dnsDeleteFailed];
+        dnsErrors = [toErrorText(error, zh.nodeSettings.dnsDeleteFailed)];
       }
     }
     await deleteHub(deleteTarget.id);
@@ -315,6 +317,7 @@ export default function HubsPage() {
 
     setBatchProgress(null);
     void queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
+    setBatchLastOkCount(deleted);
     setBatchFailures(failed);
     setBatchSelectedIds(failed.map((item) => selectedBatchHubs.find((h) => h.name === item.name)?.id ?? '').filter(Boolean));
 
@@ -608,7 +611,7 @@ export default function HubsPage() {
           {batchFailures.length > 0 ? (
             <InlineError
               message={fmt(zh.hubs.batchDeletePartial, {
-                ok: selectedBatchHubs.length - batchFailures.length,
+                ok: batchLastOkCount,
                 fail: batchFailures.length,
                 details: batchFailures.map((f) => `${f.name}（${f.error}）`).join('；'),
               })}

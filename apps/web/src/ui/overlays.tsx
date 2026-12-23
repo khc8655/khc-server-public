@@ -1,3 +1,4 @@
+import { toErrorText } from '../i18n/errors';
 import {
   Fragment,
   useCallback,
@@ -414,7 +415,7 @@ export function ConfirmDialog({
               try {
                 await onConfirm();
               } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
+                setError(toErrorText(err, zh.errors.loadHint));
               } finally {
                 setPending(false);
               }

@@ -519,6 +519,8 @@ describe('WireGuard 页', () => {
     expect(screen.getAllByText(/请勿通过不安全渠道发送/).length).toBeGreaterThan(0);
 
     await userEvent.click(screen.getByRole('tab', { name: '客户端 .conf' }));
+    expect(screen.queryByText(/PrivateKey = PRIVATEKEY/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '显示二维码' }));
     expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
   });
 
@@ -658,6 +660,8 @@ describe('WireGuard 页', () => {
     await userEvent.click(within(confirmDialog).getByRole('button', { name: '轮换密钥' }));
 
     expect(await screen.findByText('等待新设备握手')).toBeTruthy();
+    expect(screen.queryByText(/NEWPRIVATEKEY/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '显示二维码' }));
     expect(await screen.findByText(/NEWPRIVATEKEY/)).toBeTruthy();
     const confirmButton = await screen.findByRole('button', { name: '确认完成' });
     expect((confirmButton as HTMLButtonElement).disabled).toBe(true);
@@ -895,6 +899,8 @@ describe('WireGuard 页', () => {
     expect(screen.queryByRole('tab', { name: '卸载脚本' })).toBeNull();
 
     await userEvent.click(screen.getByRole('tab', { name: '客户端 .conf' }));
+    expect(screen.queryByText(/PrivateKey = PRIVATEKEY/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '显示二维码' }));
     expect(await screen.findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
   });
 
@@ -1247,10 +1253,14 @@ describe('WireGuard 页', () => {
     await userEvent.click(within(peerDrawer).getByRole('button', { name: '重新安装' }));
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(within(drawer).getByRole('tab', { name: '客户端 .conf' }));
-    expect(await within(drawer).findByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeTruthy();
-    await userEvent.click(within(drawer).getByRole('button', { name: '隐藏二维码' }));
+    // #262：二维码跟随 SecretField 默认遮挡，点击同一开关同步显隐明文与二维码
     expect(within(drawer).queryByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeNull();
+    expect(within(drawer).queryByText(/PrivateKey = PRIVATEKEY/)).toBeNull();
     await userEvent.click(within(drawer).getByRole('button', { name: '显示二维码' }));
     expect(await within(drawer).findByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeTruthy();
+    expect(await within(drawer).findByText(/PrivateKey = PRIVATEKEY/)).toBeTruthy();
+    await userEvent.click(within(drawer).getByRole('button', { name: '隐藏二维码' }));
+    expect(within(drawer).queryByRole('img', { name: 'WireGuard 客户端配置二维码' })).toBeNull();
+    expect(within(drawer).queryByText(/PrivateKey = PRIVATEKEY/)).toBeNull();
   });
 });

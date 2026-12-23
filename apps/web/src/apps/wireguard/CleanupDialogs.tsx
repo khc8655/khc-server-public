@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ConfirmAction } from '../../patterns';
 import { action, type ActionRef } from '../../registry/actions';
@@ -462,7 +463,7 @@ export function PeerUninstallResultDialog({
         if (options?.copyAfter) await copyText(cmd, item.peerName);
       }
     } catch (error) {
-      setRegenError(error instanceof Error ? error.message : zh.wireguard.uninstallUnavailable);
+      setRegenError(toErrorText(error, zh.wireguard.uninstallUnavailable));
     } finally {
       setBusyPeer(null);
     }

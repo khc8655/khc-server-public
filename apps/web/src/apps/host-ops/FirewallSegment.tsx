@@ -1,3 +1,4 @@
+import { toErrorText } from '../../i18n/errors';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AdvancedSection, ConfirmAction } from '../../patterns';
@@ -304,7 +305,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
       setError(
         {
           code: 'E_UNKNOWN',
-          message: err instanceof Error ? err.message : zh.hostOps.firewallRules.verifyFailed,
+          message: toErrorText(err, zh.hostOps.firewallRules.verifyFailed),
           details: null,
         },
         'load',
@@ -481,7 +482,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
         setError(
           {
             code: 'pkg_install_failed',
-            message: err instanceof Error ? err.message : zh.hostOps.errors.pkg_install_failed,
+            message: toErrorText(err, zh.hostOps.errors.pkg_install_failed),
             details: null,
           },
           'install',
@@ -580,7 +581,7 @@ export function useFirewallState(hubId: string, disabled: boolean, active: boole
         setError(
           {
             code: 'E_UNKNOWN',
-            message: err instanceof Error ? err.message : zh.hostOps.firewallRules.applyFailed,
+            message: toErrorText(err, zh.hostOps.firewallRules.applyFailed),
             details: null,
           },
           'apply',

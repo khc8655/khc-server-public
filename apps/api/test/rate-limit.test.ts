@@ -138,14 +138,14 @@ describe('rate-limit（D1 固定窗口计数 + 全局失败计数）', () => {
     expect(cdnOk.status).toBe(200);
   });
 
-  it('登录集成：CDN 全局锁（50 次）触发后，未开 TOTP 不能靠传入 totp 绕过；开启 TOTP 后合法口令+验证码可绕过且 TOTP 错误受 5 次严限', async () => {
+  it('登录集成：直连 workers.dev 伪造 Origin / X-Forwarded-Host 仍按 CF-Connecting-IP /64 单独计数', async () => {
     const ctx = makeTestContext();
     const env = {
       ...ctx.env,
       DB: new FakeD1() as unknown as D1Database,
       LIVE_ORIGINS: 'https://panel.example.com',
     } as typeof ctx.env;
-    const cdnRequest = (body: { password: string; totp?: string }) =>
+    const spoofedDirect = (password: string, ip = '2001:db8:0:9::1') =>
       ctx.app.request(
         'https://demo.workers.dev/api/v1/auth/login',
         {
@@ -153,7 +153,46 @@ describe('rate-limit（D1 固定窗口计数 + 全局失败计数）', () => {
           headers: {
             'content-type': 'application/json',
             origin: 'https://panel.example.com',
-            'cf-connecting-ip': '198.51.100.1',
+            'x-forwarded-host': 'panel.example.com',
+            'cf-connecting-ip': ip,
+          },
+          body: JSON.stringify({ password }),
+        },
+        env,
+      );
+
+    for (let i = 1; i <= 10; i += 1) {
+      expect((await spoofedDirect('wrong-pass', `2001:db8:0:9::${i}`)).status).toBe(401);
+    }
+    expect((await spoofedDirect('test-pass', '2001:db8:0:9::99')).status).toBe(429);
+    // 伪造头不会污染全局 CDN 桶，真实 CDN 入口仍正常登录
+    const cdnOk = await ctx.app.request(
+      'https://panel.example.com/api/v1/auth/login',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.5' },
+        body: JSON.stringify({ password: 'test-pass' }),
+      },
+      env,
+    );
+    expect(cdnOk.status).toBe(200);
+  });
+
+  it('登录集成：CDN 全局锁（50 次）触发后，绕过路径先验 TOTP 且按 IP 限流（不锁死其他 IP 管理员）', async () => {
+    const ctx = makeTestContext();
+    const env = {
+      ...ctx.env,
+      DB: new FakeD1() as unknown as D1Database,
+      LIVE_ORIGINS: 'https://panel.example.com',
+    } as typeof ctx.env;
+    const cdnRequest = (body: { password: string; totp?: string }, ip = '198.51.100.1') =>
+      ctx.app.request(
+        'https://panel.example.com/api/v1/auth/login',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'cf-connecting-ip': ip,
           },
           body: JSON.stringify(body),
         },
@@ -167,19 +206,20 @@ describe('rate-limit（D1 固定窗口计数 + 全局失败计数）', () => {
     expect((await cdnRequest({ password: 'test-pass' })).status).toBe(429);
     expect((await cdnRequest({ password: 'test-pass', totp: '123456' })).status).toBe(429);
 
-    // 启用 TOTP：合法管理员带有效 totp 可越过外层全局锁
+    // 启用 TOTP：攻击者 IP 用「错误口令 + 错误 totp」打满 5 次，只锁攻击者 IP
     const { generateTotpSecret, totpAt } = await import('../src/lib/totp');
     const secret = generateTotpSecret();
     await ctx.settings.put('auth.totp_secret', secret);
-    const code = await totpAt(secret, Math.floor(Date.now() / 1000));
-    const okRes = await cdnRequest({ password: 'test-pass', totp: code });
-    expect(okRes.status).toBe(200);
-
-    // 带错误 totp 暴力尝试：超过 5 次后同样触发 429
     for (let i = 1; i <= 5; i += 1) {
-      expect((await cdnRequest({ password: 'test-pass', totp: '000000' })).status).toBe(401);
+      expect((await cdnRequest({ password: 'wrong', totp: '000000' }, '198.51.100.2')).status).toBe(401);
     }
-    expect((await cdnRequest({ password: 'test-pass', totp: '000000' })).status).toBe(429);
+    expect((await cdnRequest({ password: 'test-pass', totp: '000000' }, '198.51.100.2')).status).toBe(429);
+
+    // 另一 IP 的管理员：先输错口令+有效 totp 不耗 TOTP 桶；再用正确口令+有效 totp（下一时间步防重放）仍可登录
+    const nowSec = Math.floor(Date.now() / 1000);
+    const code = await totpAt(secret, nowSec);
+    expect((await cdnRequest({ password: 'wrong', totp: code }, '203.0.113.8')).status).toBe(401);
+    expect((await cdnRequest({ password: 'test-pass', totp: code }, '203.0.113.8')).status).toBe(200);
   });
 
   it('每 20 次 D1 计数顺带清理过期 rate_limit 行，避免表无限增长', async () => {

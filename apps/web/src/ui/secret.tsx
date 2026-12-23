@@ -24,6 +24,8 @@ export interface SecretOnceProps {
   text: string;
   onDownload?: () => void;
   qrSlot?: ReactNode;
+  /** 默认遮挡明文与二维码，点击同一开关同步显隐（#262）。 */
+  defaultHidden?: boolean;
 }
 
 export interface SecretAgentProps {
@@ -34,6 +36,46 @@ export interface SecretAgentProps {
 }
 
 export type SecretFieldProps = SecretStoredProps | SecretOnceProps | SecretAgentProps;
+
+function SecretOnceField({ text, onDownload, qrSlot, defaultHidden = false }: Omit<SecretOnceProps, 'kind'>) {
+  const [revealed, setRevealed] = useState(!defaultHidden);
+  useEffect(() => {
+    setRevealed(!defaultHidden);
+  }, [text, defaultHidden]);
+
+  return (
+    <div className="ui-secret-once">
+      <div className="ui-secret-warning">
+        <Icon name="alert" size={14} />
+        {zh.secret.onceWarning}
+      </div>
+      {revealed ? (
+        <>
+          {qrSlot ? <div className="ui-secret-qr">{qrSlot}</div> : null}
+          <div className="ui-secret-code mono">
+            <Truncate text={text} mode="none" />
+          </div>
+        </>
+      ) : (
+        <div className="ui-secret-code mono ui-muted">••••••••••••••••••••••••</div>
+      )}
+      <div className="ui-secret-once-actions">
+        {defaultHidden ? (
+          <Button
+            label={revealed ? zh.wireguard.qrHide : zh.wireguard.qrShow}
+            size="sm"
+            variant="default"
+            onClick={() => setRevealed((prev) => !prev)}
+          />
+        ) : null}
+        <CopyButton value={text} label={zh.secret.copy} />
+        {onDownload ? (
+          <Button label={zh.secret.download} icon="download" size="sm" onClick={onDownload} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /** 机密字段三种形态（ui-spec §4.19）：永不在界面回显明文（只显示一次的内容除外）。 */
 export function SecretField(props: SecretFieldProps) {
@@ -83,22 +125,12 @@ export function SecretField(props: SecretFieldProps) {
 
   if (props.kind === 'once') {
     return (
-      <div className="ui-secret-once">
-        <div className="ui-secret-warning">
-          <Icon name="alert" size={14} />
-          {zh.secret.onceWarning}
-        </div>
-        <div className="ui-secret-code mono">
-          <Truncate text={props.text} mode="none" />
-        </div>
-        <div className="ui-secret-once-actions">
-          <CopyButton value={props.text} label={zh.secret.copy} />
-          {props.qrSlot ? <span className="ui-secret-qr">{props.qrSlot}</span> : null}
-          {props.onDownload ? (
-            <Button label={zh.secret.download} icon="download" size="sm" onClick={props.onDownload} />
-          ) : null}
-        </div>
-      </div>
+      <SecretOnceField
+        text={props.text}
+        onDownload={props.onDownload}
+        qrSlot={props.qrSlot}
+        defaultHidden={props.defaultHidden}
+      />
     );
   }
 

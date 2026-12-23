@@ -2,6 +2,7 @@
  * 共享节点安装 / 重装与探活面板（ui-redesign）：
  * 用于「添加节点」成功页、AccessCard 改接/离线改证后重装，以及 AgentCard「安装 Agent」。
  */
+import { toErrorText } from '../../i18n/errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { NodeAccessMode, NodeProbeItem } from '@khc/contracts';
@@ -147,7 +148,7 @@ export function NodeInstallPanel({
         if (err instanceof AgentCommandError && (err.field === 'packageUrl' || err.field === 'sha256')) {
           setErrors((prev) => ({ ...prev, [err.field]: err.message }));
         }
-        setInstallError(err instanceof Error && err.message ? err.message : zh.hubs.installFailed);
+        setInstallError(toErrorText(err, zh.hubs.installFailed));
         setCommand(null);
       } finally {
         setGenerating(false);
@@ -177,7 +178,7 @@ export function NodeInstallPanel({
       .catch((err) => {
         if (cancelled) return;
         setGenerating(false);
-        setInstallError(err instanceof Error && err.message ? err.message : zh.hubs.installFailed);
+        setInstallError(toErrorText(err, zh.hubs.installFailed));
       });
     return () => {
       cancelled = true;
@@ -230,7 +231,7 @@ export function NodeInstallPanel({
       await queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'overview'] });
     } catch (error) {
       setProbeState('error');
-      setProbeError(error instanceof Error ? error.message : zh.hubs.probeError);
+      setProbeError(toErrorText(error, zh.hubs.probeError));
     }
   };
 
