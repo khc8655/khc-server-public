@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Node } from '@khc/contracts';
 import {
   TUNNELS_SETTINGS_HREF,
   accessDraftIssue,
   initialAccessDraft,
   isAccessDraftSubmittable,
+  materializeTunnelDraft,
   toCreatePayload,
   toPatchPayload,
   type NodeAccessDraft,
@@ -23,6 +24,10 @@ function draft(patch: Partial<NodeAccessDraft> = {}): NodeAccessDraft {
     tlsCertId: '',
     tunnelId: '',
     tunnelHostname: '',
+    tunnelSource: 'existing',
+    tunnelZoneId: '',
+    tunnelSubdomain: '',
+    tunnelOriginPort: '8880',
     ipHost: '',
     ipPort: '8880',
     insecureConfirmed: false,
@@ -295,3 +300,70 @@ describe('AccessForm 纯函数', () => {
     ).toMatchObject({ provider: null });
   });
 });
+
+describe('Tunnel 新建隧道（ADR-0026）', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const newDraft = (patch: Partial<NodeAccessDraft> = {}) =>
+    draft({
+      accessMode: 'tunnel',
+      tunnelSource: 'new',
+      tunnelZoneId: 'zone-1',
+      tunnelSubdomain: 'hub-a',
+      tunnelOriginPort: '8880',
+      ...patch,
+    });
+
+  it('校验：缺 Zone、子域名非法、端口非法分别拦截；齐全即可提交（不要求 tunnelId）', () => {
+    expect(accessDraftIssue(newDraft({ tunnelZoneId: '' }))).toBe('请选择域名');
+    expect(accessDraftIssue(newDraft({ tunnelSubdomain: 'a.b' }))).toBe(
+      '子域名只能包含小写字母、数字和连字符',
+    );
+    expect(accessDraftIssue(newDraft({ tunnelOriginPort: '70000' }))).toBe('端口需为 1–65535');
+    expect(isAccessDraftSubmittable(newDraft())).toBe(true);
+  });
+
+  it('materializeTunnelDraft：调用 provision 并把草稿改为引用新隧道', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          tunnel: {
+            id: 'tn_new',
+            name: 'node-9',
+            hostname: 'hub-a.example.com',
+            originPort: 8880,
+            hasToken: true,
+            managed: true,
+            cfTunnelId: 'cf-1',
+            hasDnsRecord: true,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const ready = await materializeTunnelDraft(newDraft(), [{ id: 'zone-1', accountId: 'cf_cred' }]);
+    expect(ready).toMatchObject({ tunnelSource: 'existing', tunnelId: 'tn_new', tunnelHostname: 'hub-a.example.com' });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/v1/tunnels/provision');
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: 'node-9',
+      credentialId: 'cf_cred',
+      zoneId: 'zone-1',
+      subdomain: 'hub-a',
+      originPort: 8880,
+    });
+    expect(toCreatePayload(ready)).toMatchObject({ accessMode: 'tunnel', tunnelId: 'tn_new' });
+  });
+
+  it('非新建隧道原样返回，不发请求', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const existing = draft({ accessMode: 'tunnel', tunnelId: 't1' });
+    expect(await materializeTunnelDraft(existing, [])).toBe(existing);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+

@@ -49,3 +49,4 @@
 | 0023 | [应用分发 v2：声明式应用包与免发版适配](./ADR-0023-app-manifest-v2.md) | 已接受 |
 | 0024 | [SSH 密钥对托管与主机 SSH 访问策略](./ADR-0024-ssh-keypair-and-access-policy.md) | 已接受 |
 | 0025 | [短期一行引导命令票据与无明文令牌安装流程](./ADR-0025-bootstrap-script-tickets.md) | 已接受 |
+| 0026 | [面板经 Cloudflare API 建隧道，与域名管理共用一条凭据](./ADR-0026-cf-tunnel-provisioning.md) | 已接受 |

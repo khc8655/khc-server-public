@@ -287,11 +287,22 @@ export interface SshKeyRepo {
 // PR1：全局隧道配置（只存配置，不做 Cloudflare Tunnel CRUD）
 // ---------------------------------------------------------------------------
 
-export interface TunnelRecord extends Tunnel {
+/** Cloudflare 侧引用（ADR-0026）：面板建 / 导入的隧道才有；手工填 Token 的旧行全为 null。 */
+export interface TunnelCfRefs {
+  cfTunnelId: string | null;
+  cfAccountId: string | null;
+  /** 「设置 → 账号」凭据 id，清理时用它的 Token */
+  credentialId: string | null;
+  zoneId: string | null;
+  /** 面板代建的 CNAME 记录 id（导入的隧道为 null，清理时不删 DNS） */
+  dnsRecordId: string | null;
+}
+
+export interface TunnelRecord extends Tunnel, TunnelCfRefs {
   tokenEnc: string;
 }
 
-export interface NewTunnel {
+export interface NewTunnel extends Partial<TunnelCfRefs> {
   name: string;
   hostname: string;
   originPort: number;

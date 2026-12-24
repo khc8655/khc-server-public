@@ -2,6 +2,15 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.66.0] - 2026-12-24
+### Added
+- 添加节点选 Tunnel 时可一键新建 Cloudflare 隧道：自动配好回源 `http://127.0.0.1:<端口>`、代理 CNAME 并保存 Token。
+- 「设置 → 隧道」支持新建隧道与从 Cloudflare 导入已有隧道，列表显示来源（面板新建 / 已导入 / 手工）。
+- 删除节点或隧道时默认勾选清理 Cloudflare 侧隧道与面板代建的 CNAME；隧道仍在运行时可在卸载抽屉稍后重试。
+### Changed
+- Cloudflare 凭据可选追加账户级「Cloudflare Tunnel → Edit」，面板自动探测并标出是否能建隧道。
+- Tunnel 节点的卸载命令会一并注销 `cloudflared` 服务。
+
 ## [0.65.8] - 2026-12-23
 ### Security
 - 加固登录限流绕过路径：不再采信可伪造的 `Origin`/`X-Forwarded-Host`，外层锁定后先验 TOTP 再验口令且 TOTP 失败改按 IP 独立限流（#248）。

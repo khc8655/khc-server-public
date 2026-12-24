@@ -482,7 +482,7 @@ describe('CF DNS 多凭据', () => {
     const zones = await ctx.app.request('/api/v1/cf-dns/zones', { headers: authHeaders(cookie) }, ctx.env);
     const zoneBody = (await zones.json()) as { zones: Array<{ id: string; name: string; accountId: string }> };
     expect(zoneBody.zones).toEqual([
-      { id: 'z-b', name: 'b.example.com', accountId: account.id, accountName: '双 Zone' },
+      { id: 'z-b', name: 'b.example.com', accountId: account.id, accountName: '双 Zone', tunnelCapable: false },
     ]);
   });
 
