@@ -378,28 +378,38 @@ describe('apps: 真实 AgentClient 集成（B-6 / T4.15）', () => {
 });
 
 const realSetImmediate = globalThis.setImmediate;
+const realNow = performance.now.bind(performance);
 
-async function driveUntilSettled(request: Promise<Response> | Response): Promise<Response> {
-  let settled: Response | undefined;
-  const guarded = Promise.resolve(request).then((res) => {
-    settled = res;
-    return res;
+/**
+ * 驱动一个依赖假时钟（sleep / Date.now 截止）的请求直到落定。
+ *
+ * 不按固定轮数推进：请求中途会等 WebCrypto（HMAC / AES-GCM）这类真实异步工作，
+ * 它们在 libuv 线程池上完成，与假时钟无关。按轮数推进时，CI 高负载下几十毫秒内
+ * 就能把轮数空转完，而加解密还没返回（#263 / #264 的偶发失败）。
+ *
+ * 做法：有待触发的假定时器就推进到下一个；没有就让出真实事件循环，等真实异步工作落定。
+ * 上限按真实耗时计（默认 20s），只在请求真的卡死时报错。
+ */
+async function driveUntilSettled(
+  request: Promise<Response> | Response,
+  realBudgetMs = 20_000,
+): Promise<Response> {
+  let settled = false;
+  const guarded = Promise.resolve(request).finally(() => {
+    settled = true;
   });
-  const start = Date.now();
-  const STEPS = 120;
-  for (let i = 0; i < STEPS && !settled; i += 1) {
-    // 放行一个真实事件循环 tick，确保 libuv 线程池上的 WebCrypto（HMAC/AES-GCM）回调先落定，
-    // 避免 Linux CI 高负载下假时钟在加解密返回前就把循环空转耗尽。
+  const startedAt = realNow();
+  while (!settled) {
+    if (realNow() - startedAt > realBudgetMs) {
+      throw new Error(`请求在真实 ${realBudgetMs}ms 内未落定（假定时器 ${vi.getTimerCount()} 个待触发）`);
+    }
+    // 先放行真实事件循环，让线程池上的加解密回调与随后的微任务链跑完。
     await new Promise<void>((resolve) => realSetImmediate(resolve));
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(2_000);
-    const target = start + (i + 1) * 2_000;
-    if (Date.now() < target) vi.setSystemTime(target);
-    await Promise.resolve();
+    if (settled) break;
+    if (vi.getTimerCount() > 0) {
+      await vi.advanceTimersToNextTimerAsync();
+    }
   }
-  await new Promise<void>((resolve) => realSetImmediate(resolve));
-  await vi.advanceTimersByTimeAsync(0);
-  if (!settled) throw new Error('请求未在假时钟窗口内收敛');
   return guarded;
 }
 
