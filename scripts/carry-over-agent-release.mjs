@@ -34,7 +34,9 @@ import {
   verifyKhcHostSignature,
   verifyManifestSignature,
 } from './lib/agent-manifest.mjs';
-export { readBuiltinPubkey } from './verify-agent-release.mjs';
+// 本文件 main() 要调用它，必须先 import 再转出；只写 `export { … } from` 不会在本模块内绑定该名字。
+import { readBuiltinPubkey } from './verify-agent-release.mjs';
+export { readBuiltinPubkey };
 
 const DEFAULT_DEST = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
