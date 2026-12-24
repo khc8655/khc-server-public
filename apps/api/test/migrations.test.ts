@@ -41,6 +41,7 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
       '0018_ssh_key_private.sql',
       '0019_bootstrap_tickets.sql',
       '0020_node_provider_and_ports.sql',
+      '0021_tunnel_cf_refs.sql',
     ]);
     const raw = openRawDatabase();
     const { applied, skipped } = applyMigrations(raw);
@@ -73,6 +74,10 @@ describe('migrations: 顺序与幂等（批次 F）', () => {
     // 0009 / 0018：公钥库指纹唯一 + 可空加密私钥列
     expect(columnNames(raw, 'ssh_keys')).toEqual(
       expect.arrayContaining(['fingerprint', 'private_key_enc']),
+    );
+    // 0021：隧道记录 Cloudflare 侧引用（ADR-0026）
+    expect(columnNames(raw, 'tunnels')).toEqual(
+      expect.arrayContaining(['cf_tunnel_id', 'cf_account_id', 'credential_id', 'zone_id', 'dns_record_id']),
     );
     // 0019：引导脚本短期票据表与分片表
     expect(columnNames(raw, 'bootstrap_tickets')).toEqual(

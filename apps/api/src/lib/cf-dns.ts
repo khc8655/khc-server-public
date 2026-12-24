@@ -114,6 +114,8 @@ export interface CfZoneInfo {
   status: string;
   /** Zone 所属 Cloudflare 账号名（/zones 返回的 account.name）；旧接口不填 */
   accountName?: string;
+  /** Zone 所属 Cloudflare 账号 ID（/zones 返回的 account.id），建隧道用（ADR-0026） */
+  accountId?: string;
 }
 
 /** GET /user/tokens/verify：Token 有效性。 */
@@ -152,12 +154,13 @@ export async function listZones(fetcher: CfFetch, token: string): Promise<CfZone
   return zones
     .filter((zone) => zone.id && zone.name)
     .map((zone) => {
-      const account = zone.account as { name?: unknown } | undefined;
+      const account = zone.account as { id?: unknown; name?: unknown } | undefined;
       return {
         id: String(zone.id),
         name: String(zone.name),
         status: String(zone.status ?? ''),
         ...(typeof account?.name === 'string' && account.name ? { accountName: account.name } : {}),
+        ...(typeof account?.id === 'string' && account.id ? { accountId: account.id } : {}),
       };
     });
 }
@@ -226,6 +229,28 @@ export async function listDnsRecords(
     if (page >= totalPages) break;
   }
   return records;
+}
+
+/** GET /zones/:id/dns_records?name=：精确查同名记录（任意类型），用于建记录前的冲突预检。 */
+export async function findRecordsByName(
+  fetcher: CfFetch,
+  token: string,
+  zoneId: string,
+  name: string,
+): Promise<Array<{ id: string; type: string; content: string }>> {
+  const { body } = await call(
+    fetcher,
+    `${CF_API_BASE}/zones/${zoneId}/dns_records?name=${encodeURIComponent(name)}&per_page=20`,
+    token,
+  );
+  const rows = Array.isArray(body.result) ? (body.result as Array<Record<string, unknown>>) : [];
+  return rows
+    .filter((row) => row.id && String(row.name ?? '').toLowerCase() === name.toLowerCase())
+    .map((row) => ({
+      id: String(row.id),
+      type: String(row.type ?? ''),
+      content: String(row.content ?? ''),
+    }));
 }
 
 /** POST /zones/:id/dns_records。 */

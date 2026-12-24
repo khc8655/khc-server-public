@@ -356,6 +356,12 @@ export const tunnelSchema = z.object({
   originPort: z.number().int().min(1).max(65535),
   /** 是否已保存可解密的 Token（响应永不回显明文） */
   hasToken: z.boolean(),
+  /** 由面板建或从 Cloudflare 导入（记有 Cloudflare 隧道 ID，可随删除清理）；手工填 Token 的为 false */
+  managed: z.boolean().default(false),
+  /** managed 时的 Cloudflare 隧道 ID */
+  cfTunnelId: z.string().nullable().default(null),
+  /** managed 时是否由面板代建了 CNAME（删除清理时一并删除） */
+  hasDnsRecord: z.boolean().default(false),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });
@@ -384,6 +390,66 @@ export const updateTunnelRequestSchema = z.object({
   token: z.string().trim().min(20).max(4096).optional(),
 });
 export type UpdateTunnelRequest = z.infer<typeof updateTunnelRequestSchema>;
+
+/** 单级子域名标签（不含点；`@` 不支持，隧道必须用子域名）。 */
+export const tunnelSubdomainSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/, '子域名只能包含小写字母、数字和连字符');
+
+/**
+ * POST /tunnels/provision（ADR-0026）：用「设置 → 账号」凭据在 Zone 所属账号下
+ * 建远程托管隧道、写回源规则、建代理 CNAME、取 Token 并落库。
+ */
+export const provisionTunnelRequestSchema = z.object({
+  name: z.string().trim().min(1).max(64),
+  credentialId: z.string().trim().min(1).max(64),
+  zoneId: z.string().trim().min(1).max(64),
+  subdomain: tunnelSubdomainSchema,
+  originPort: z.number().int().min(1).max(65535).default(8880),
+});
+export type ProvisionTunnelRequest = z.infer<typeof provisionTunnelRequestSchema>;
+
+/** GET /tunnels/remote?credentialId=：凭据可见账号内的隧道（只读，不含 Token）。 */
+export const remoteTunnelSchema = z.object({
+  cfTunnelId: z.string().min(1),
+  cfAccountId: z.string().min(1),
+  name: z.string(),
+  /** Cloudflare 侧状态：inactive / healthy / degraded / down */
+  status: z.string(),
+  /** 回源到 127.0.0.1 / localhost 的公网域名（远程托管隧道才有） */
+  hostname: z.string().nullable(),
+  originPort: z.number().int().nullable(),
+  /** 远程托管且恰好一条回环 ingress 时才可导入 */
+  importable: z.boolean(),
+  /** 不可导入的原因（中文） */
+  reason: z.string().nullable(),
+  /** 已在面板隧道列表中 */
+  imported: z.boolean(),
+});
+export type RemoteTunnel = z.infer<typeof remoteTunnelSchema>;
+
+export const remoteTunnelListResponseSchema = z.object({ tunnels: z.array(remoteTunnelSchema) });
+export type RemoteTunnelListResponse = z.infer<typeof remoteTunnelListResponseSchema>;
+
+/** POST /tunnels/import：导入已有远程托管隧道（Worker 现场取 Token，不经浏览器）。 */
+export const importTunnelRequestSchema = z.object({
+  credentialId: z.string().trim().min(1).max(64),
+  cfAccountId: z.string().trim().min(1).max(64),
+  cfTunnelId: z.string().trim().min(1).max(64),
+  /** 不传沿用 Cloudflare 侧名称 */
+  name: z.string().trim().min(1).max(64).optional(),
+});
+export type ImportTunnelRequest = z.infer<typeof importTunnelRequestSchema>;
+
+/** DELETE /tunnels/:id?cleanup=1 的结果：cleanup 时说明 Cloudflare 侧清理情况。 */
+export const deleteTunnelResponseSchema = z.object({
+  ok: z.literal(true),
+  /** 本次是否尝试了 Cloudflare 侧清理 */
+  cleaned: z.boolean(),
+});
+export type DeleteTunnelResponse = z.infer<typeof deleteTunnelResponseSchema>;
 
 /**
  * POST /api/v1/nodes/probe：一次请求探测全部节点（首页打开时只发一次）。
@@ -1679,7 +1745,12 @@ export const cfZoneNameSchema = z
   .regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i, 'Zone 名必须是普通域名（如 example.com）');
 
 /** 单条凭据（账号）里可用的 Zone；Token 只存密文，响应永不回显。 */
-export const cfDnsZoneRefSchema = z.object({ id: z.string(), name: z.string() });
+export const cfDnsZoneRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Zone 所属 Cloudflare 账号 ID（/zones 返回的 account.id）；旧数据刷新凭据后补齐（ADR-0026） */
+  cfAccountId: z.string().optional(),
+});
 export type CfDnsZoneRef = z.infer<typeof cfDnsZoneRefSchema>;
 
 export const cfDnsAccountSchema = z.object({
@@ -1690,6 +1761,8 @@ export const cfDnsAccountSchema = z.object({
   /** 是否已保存可解密的 Token（响应永不回显明文） */
   hasToken: z.boolean(),
   enabled: z.boolean(),
+  /** Token 是否带账户级 Cloudflare Tunnel 权限（保存/刷新凭据时探测，ADR-0026） */
+  tunnelCapable: z.boolean().default(false),
   /** Token 能看到的全部 Zone */
   zones: z.array(cfDnsZoneRefSchema),
   /** 主人勾选启用的 Zone id（子集） */
@@ -1717,6 +1790,8 @@ export type CfDnsAccountUpdateRequest = z.infer<typeof cfDnsAccountUpdateRequest
 export const cfDnsZoneOptionSchema = cfDnsZoneRefSchema.extend({
   accountId: z.string(),
   accountName: z.string(),
+  /** 所属凭据带隧道权限且已知 Cloudflare 账号 ID，可在该 Zone 一键建隧道（ADR-0026） */
+  tunnelCapable: z.boolean().default(false),
 });
 export type CfDnsZoneOption = z.infer<typeof cfDnsZoneOptionSchema>;
 

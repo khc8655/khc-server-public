@@ -596,6 +596,8 @@ describe('uninstall-command', () => {
     extractBootstrapUrl(parsed.command, true);
     const script = parsed.script ?? '';
     expect(script).toContain('sudo ./uninstall.sh --purge --system');
+    // 非 Tunnel 节点不动 cloudflared
+    expect(script).not.toContain('cloudflared');
     expect(script).toContain('sha256sum -c -');
     expect(script).toContain('tar -xzf "$tmp/agent.tgz" -C "$tmp"');
     expect(script).not.toContain(value.node.token);

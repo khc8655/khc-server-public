@@ -402,6 +402,7 @@ export function agentLifecycleRoutes(deps: AppDeps): Hono<AppBindings> {
       packageUrl,
       sha256,
       purge: body.purge,
+      removeCloudflared: node.accessMode === 'tunnel' || Boolean(node.tunnelId),
     });
     const issued = await issueBootstrapCommand({
       repo: bootstrapRepoFor(deps),

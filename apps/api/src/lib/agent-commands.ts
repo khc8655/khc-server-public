@@ -222,6 +222,8 @@ export interface AgentUninstallCommandOptions {
   packageUrl: string;
   sha256: string;
   purge?: boolean;
+  /** Tunnel 节点：卸载后注销 cloudflared 服务（ADR-0026） */
+  removeCloudflared?: boolean;
 }
 
 /** POSIX 单引号转义：' -> '\'' ，结果可安全作为 shell 的单个 token。 */
@@ -360,8 +362,22 @@ export function buildAgentUninstallCommand(options: AgentUninstallCommandOptions
     ...downloadAndVerify(options.packageUrl, options.sha256),
     'cd "$tmp"/khc-agent-*',
     options.mode === 'system' ? `sudo ./uninstall.sh ${flags.join(' ')}` : `./uninstall.sh ${flags.join(' ')}`,
+    ...(options.removeCloudflared && options.mode === 'system' ? cloudflaredRemoveLines() : []),
   ];
   return wrapSubshell(lines);
+}
+
+/**
+ * Tunnel 节点卸载时一并注销 cloudflared 服务：Agent 卸载后隧道连接器没有用处，
+ * 且 Cloudflare 拒绝删除仍有活跃连接的隧道（ADR-0026 清理前提）。
+ */
+function cloudflaredRemoveLines(): string[] {
+  return [
+    '# 注销 Cloudflare Tunnel 连接器（之后面板才能删除 Cloudflare 侧隧道）',
+    'if command -v cloudflared >/dev/null 2>&1; then',
+    '  sudo cloudflared service uninstall || true',
+    'fi',
+  ];
 }
 
 /** 简短别名（同一实现；路由/测试可按 install/upgrade/uninstall 语义导入）。 */

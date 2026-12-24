@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import type { Node } from '@khc/contracts';
 import { ApiError } from '../data/client';
 import { createHub, deleteHub } from '../data/hubs';
 import { removeHubFromCache, writeBackHub } from '../data/queries';
 import { generateAgentCommand, type AgentCommandResult } from '../data/agent';
-import { deleteCfDnsRecordsForNode, createCfDnsRecordForNode } from '../data/cfDns';
+import { deleteCfDnsRecordsForNode, createCfDnsRecordForNode, fetchCfDnsZones } from '../data/cfDns';
+import { deleteTunnel, tunnelsQueryOptions } from '../data/tunnels';
 import {
   hubConfirmedOffline,
   hubOutageDays,
@@ -24,6 +25,7 @@ import {
   accessDraftDirty,
   accessDraftIssue,
   initialAccessDraft,
+  materializeTunnelDraft,
   toCreatePayload,
   type NodeAccessDraft,
 } from '../apps/node-settings/AccessForm';
@@ -64,6 +66,18 @@ export default function HubsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
   // 默认保留全局 DNS 记录（可复用给其他节点）；仅在主人显式勾选时才顺手清理代建记录。
   const [deleteDns, setDeleteDns] = useState(false);
+  // 托管隧道（面板新建 / 导入）默认随节点一起清理 Cloudflare 侧资源（ADR-0026）。
+  const [deleteTunnelToo, setDeleteTunnelToo] = useState(true);
+  const [tunnelCleanup, setTunnelCleanup] = useState<{
+    tunnelId: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+  const tunnelsQuery = useQuery({ ...tunnelsQueryOptions(), enabled: Boolean(deleteTarget?.tunnelId) });
+  const deleteTargetTunnel =
+    deleteTarget?.tunnelId
+      ? (tunnelsQuery.data ?? []).find((tunnel) => tunnel.id === deleteTarget.tunnelId && tunnel.managed)
+      : undefined;
   const [uninstallScript, setUninstallScript] = useState<{
     name: string;
     command: AgentCommandResult | null;
@@ -226,7 +240,20 @@ export default function HubsPage() {
             subdomain: draft.dnsSubdomain.trim() || undefined,
           }
         : undefined;
-    const data = await createMutation.mutateAsync(toCreatePayload(draft));
+    // 「新建隧道」先在 Cloudflare 落实成一条隧道配置，并写回草稿：建节点失败后重试不会重复建隧道。
+    let ready = draft;
+    if (draft.accessMode === 'tunnel' && draft.tunnelSource === 'new') {
+      try {
+        const zones = await queryClient.fetchQuery({ queryKey: ['cfDns', 'zones'], queryFn: fetchCfDnsZones });
+        ready = await materializeTunnelDraft(draft, zones);
+      } catch (error) {
+        setFormError(`${zh.access.tunnelProvisionFailed}：${toErrorText(error, zh.common.actionFailed)}`);
+        return;
+      }
+      setDraft(ready);
+      void queryClient.invalidateQueries({ queryKey: ['tunnels'] });
+    }
+    const data = await createMutation.mutateAsync(toCreatePayload(ready));
     // 只在用户显式选了 Zone 时代建 DNS；默认「不自动创建」不发请求。
     if (data.node.accessMode === 'ip' && dnsSelection) void autoCreateDns(data.node, dnsSelection);
   };
@@ -250,6 +277,7 @@ export default function HubsPage() {
     }
     if (ref.id === 'hub.delete' && node) {
       setDeleteDns(false);
+      setDeleteTunnelToo(true);
       setDeleteTarget(node);
     }
   };
@@ -274,16 +302,59 @@ export default function HubsPage() {
         dnsErrors = [toErrorText(error, zh.nodeSettings.dnsDeleteFailed)];
       }
     }
+    const managedTunnelId = deleteTunnelToo ? deleteTargetTunnel?.id : undefined;
     await deleteHub(deleteTarget.id);
     removeHubFromCache(queryClient, deleteTarget.id);
     void queryClient.invalidateQueries({ queryKey: ['hubs'], exact: true });
     toast.show({ message: zh.nodeSettings.deleted });
+    setTunnelCleanup(null);
+    if (managedTunnelId) {
+      // 节点已删；隧道仍在运行时 Cloudflare 会拒绝，留在卸载抽屉里等主人跑完脚本再清理。
+      try {
+        await deleteTunnel(managedTunnelId, { cleanup: true });
+        void queryClient.invalidateQueries({ queryKey: ['tunnels'] });
+        toast.show({ message: zh.hubs.tunnelCleanedToast });
+      } catch (error) {
+        setTunnelCleanup({
+          tunnelId: managedTunnelId,
+          busy: false,
+          error: error instanceof ApiError && error.code === 'cf_tunnel_active' ? null : toErrorText(error, zh.common.actionFailed),
+        });
+      }
+    }
     // 节点已删、DNS 部分清理失败：错误留在页面上，不随 Toast 消失（DS-05）
     setActionError(
       dnsErrors.length > 0 ? fmt(zh.nodeSettings.dnsDeleteErrors, { items: dnsErrors.join('、') }) : null,
     );
     setDeleteTarget(null);
     setUninstallScript({ name, command: script, error: scriptError });
+  };
+
+  const closeUninstallDrawer = () => {
+    setUninstallScript(null);
+    setTunnelCleanup(null);
+  };
+
+  /** 主人在主机上跑完卸载脚本（注销 cloudflared）后，重试清理 Cloudflare 侧隧道。 */
+  const retryTunnelCleanup = async () => {
+    if (!tunnelCleanup) return;
+    const { tunnelId } = tunnelCleanup;
+    setTunnelCleanup({ tunnelId, busy: true, error: null });
+    try {
+      await deleteTunnel(tunnelId, { cleanup: true });
+      setTunnelCleanup(null);
+      void queryClient.invalidateQueries({ queryKey: ['tunnels'] });
+      toast.show({ message: zh.hubs.tunnelCleanedToast });
+    } catch (error) {
+      setTunnelCleanup({
+        tunnelId,
+        busy: false,
+        error:
+          error instanceof ApiError && error.code === 'cf_tunnel_active'
+            ? null
+            : toErrorText(error, zh.common.actionFailed),
+      });
+    }
   };
 
   /** L3 批量清理离线节点：逐台串行删除，保留每节点审计与部分失败汇总。 */
@@ -520,6 +591,14 @@ export default function HubsPage() {
               label={zh.nodeSettings.dnsDeleteLabel}
               description={zh.nodeSettings.dnsDeleteHint}
             />
+            {deleteTargetTunnel ? (
+              <Checkbox
+                checked={deleteTunnelToo}
+                onChange={setDeleteTunnelToo}
+                label={fmt(zh.hubs.deleteTunnelLabel, { hostname: deleteTargetTunnel.hostname })}
+                description={zh.hubs.deleteTunnelHint}
+              />
+            ) : null}
           </Stack>
         </ConfirmAction>
       ) : null}
@@ -528,10 +607,10 @@ export default function HubsPage() {
         open={Boolean(uninstallScript)}
         title={fmt(zh.agent.uninstallScriptTitle, { name: uninstallScript?.name ?? '' })}
         context={zh.agent.uninstallScriptContext}
-        onClose={() => setUninstallScript(null)}
+        onClose={closeUninstallDrawer}
         footer={
           <Row gap={2} wrap>
-            <Button label={zh.common.close} onClick={() => setUninstallScript(null)} />
+            <Button label={zh.common.close} onClick={closeUninstallDrawer} />
             <Button
               label={zh.agent.downloadScript}
               icon="download"
@@ -550,6 +629,25 @@ export default function HubsPage() {
         {uninstallScript ? (
           <Stack gap={3}>
             <Banner tone="info" title={zh.agent.scriptAfterDeleteTitle} description={zh.agent.scriptAfterDeleteHint} />
+            {tunnelCleanup ? (
+              <Banner
+                tone={tunnelCleanup.error ? 'danger' : 'warn'}
+                title={zh.hubs.tunnelCleanupPendingTitle}
+                description={
+                  tunnelCleanup.error
+                    ? fmt(zh.hubs.tunnelCleanupFailed, { error: tunnelCleanup.error })
+                    : zh.hubs.tunnelCleanupPendingHint
+                }
+                action={
+                  <Button
+                    label={zh.hubs.tunnelCleanupRetry}
+                    size="sm"
+                    loading={tunnelCleanup.busy}
+                    onClick={() => void retryTunnelCleanup()}
+                  />
+                }
+              />
+            ) : null}
             {uninstallScript.error ? (
               <Banner
                 tone="danger"

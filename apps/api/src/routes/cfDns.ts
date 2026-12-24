@@ -27,6 +27,7 @@ import { requireAuth } from '../middleware/auth';
 import { forgetNode, requireNode } from './helpers';
 import { newId, nowSec } from '../lib/ids';
 import { resolveDnsName } from '../lib/doh';
+import { probeTunnelAccess } from '../lib/cf-tunnel';
 import {
   KHC_RECORD_COMMENT,
   createRecord,
@@ -63,6 +64,8 @@ interface StoredAccount {
   enabled: boolean;
   zones: CfDnsZoneRef[];
   enabledZoneIds: string[];
+  /** 探测到具备隧道权限的 Cloudflare 账号 ID（ADR-0026）；旧行缺省视为无 */
+  tunnelAccountIds?: string[];
 }
 
 interface StoredAccounts {
@@ -77,6 +80,7 @@ export interface CfAccountRuntime {
   enabled: boolean;
   zones: CfDnsZoneRef[];
   enabledZoneIds: string[];
+  tunnelAccountIds: string[];
 }
 
 type AccountRuntime = CfAccountRuntime;
@@ -122,9 +126,44 @@ export async function loadCfAccounts(deps: AppDeps, env: Env): Promise<AccountRu
       enabledZoneIds: Array.isArray(account.enabledZoneIds)
         ? account.enabledZoneIds
         : (account.zones ?? []).map((zone) => zone.id),
+      tunnelAccountIds: Array.isArray(account.tunnelAccountIds) ? account.tunnelAccountIds : [],
     });
   }
   return result;
+}
+
+/** 该凭据能否在指定 Zone 所属账号下建隧道（需刷新凭据后才有 cfAccountId）。 */
+export function canProvisionTunnelInZone(account: CfAccountRuntime, zone: CfDnsZoneRef): boolean {
+  return Boolean(zone.cfAccountId && account.tunnelAccountIds.includes(zone.cfAccountId));
+}
+
+/**
+ * 对 Token 可见的每个 Cloudflare 账号探测隧道读权限（通常只有 1 个账号，1 个子请求）。
+ * 网络等临时错误记为无权限，不阻断凭据保存；主人可稍后「重新拉取 Zone」重新探测。
+ */
+async function probeTunnelAccounts(
+  fetcher_: CfFetch,
+  token: string,
+  zones: CfDnsZoneRef[],
+): Promise<string[]> {
+  const accountIds = [...new Set(zones.map((zone) => zone.cfAccountId).filter((id): id is string => !!id))];
+  const capable: string[] = [];
+  for (const accountId of accountIds) {
+    try {
+      if (await probeTunnelAccess(fetcher_, token, accountId)) capable.push(accountId);
+    } catch {
+      // 临时故障不记为有权限
+    }
+  }
+  return capable;
+}
+
+function zoneRefs(listed: Array<{ id: string; name: string; accountId?: string }>): CfDnsZoneRef[] {
+  return listed.map((zone) => ({
+    id: zone.id,
+    name: zone.name,
+    ...(zone.accountId ? { cfAccountId: zone.accountId } : {}),
+  }));
 }
 
 const loadAccounts = loadCfAccounts;
@@ -140,6 +179,7 @@ async function persistAccounts(deps: AppDeps, env: Env, accounts: AccountRuntime
     enabled: account.enabled,
     zones: account.zones,
     enabledZoneIds: account.enabledZoneIds,
+    tunnelAccountIds: account.tunnelAccountIds,
   }));
   await deps.settings.put(CF_DNS_ACCOUNTS_KEY, { accounts: stored });
 }
@@ -151,6 +191,7 @@ function sanitize(account: AccountRuntime): CfDnsAccount {
     accountName: account.accountName,
     hasToken: !!account.token,
     enabled: account.enabled,
+    tunnelCapable: account.tunnelAccountIds.length > 0,
     zones: account.zones,
     enabledZoneIds: account.enabledZoneIds,
   };
@@ -274,7 +315,8 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
     if (listed.length === 0) {
       throw new AppError(400, 'cf_dns_no_zones', '该 Token 下没有可用 Zone（需要 Zone:Read 权限）');
     }
-    const zones: CfDnsZoneRef[] = listed.map((zone) => ({ id: zone.id, name: zone.name }));
+    const zones: CfDnsZoneRef[] = zoneRefs(listed);
+    const tunnelAccountIds = await probeTunnelAccounts(fetcher_, body.token, zones);
     const accounts = await loadAccounts(deps, c.env);
     const account: AccountRuntime = {
       id: newId('cf'),
@@ -284,13 +326,19 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
       enabled: true,
       zones,
       enabledZoneIds: zones.map((zone) => zone.id),
+      tunnelAccountIds,
     };
     const next = [...accounts, account];
     await persistAccounts(deps, c.env, next);
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cfDns.account.create',
-      detail: { accountId: account.id, name: account.name, zones: zones.length },
+      detail: {
+        accountId: account.id,
+        name: account.name,
+        zones: zones.length,
+        tunnelCapable: tunnelAccountIds.length > 0,
+      },
     });
     return c.json(
       cfDnsAccountResponseSchema.parse({
@@ -351,8 +399,10 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
     const accounts = await loadAccounts(deps, c.env);
     const account = accounts.find((item) => item.id === id);
     if (!account) throw notFound('凭据不存在');
-    const listed = await listZones(fetcher(deps), account.token);
-    const zones = listed.map((zone) => ({ id: zone.id, name: zone.name }));
+    const fetcher_ = fetcher(deps);
+    const listed = await listZones(fetcher_, account.token);
+    const zones = zoneRefs(listed);
+    account.tunnelAccountIds = await probeTunnelAccounts(fetcher_, account.token, zones);
     const known = new Set(zones.map((zone) => zone.id));
     account.accountName = listed.find((zone) => zone.accountName)?.accountName ?? account.accountName;
     account.zones = zones;
@@ -361,7 +411,7 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
     await deps.audit.log({
       actor: c.get('user').name,
       action: 'cfDns.account.refresh',
-      detail: { accountId: id, zones: zones.length },
+      detail: { accountId: id, zones: zones.length, tunnelCapable: account.tunnelAccountIds.length > 0 },
     });
     return c.json(cfDnsAccountResponseSchema.parse({ account: sanitize(account), zones }));
   });
@@ -392,7 +442,14 @@ export function cfDnsRoutes(deps: AppDeps): Hono<AppBindings> {
             continue;
           }
         }
-        zones.push({ id, name: zone.name, accountId: account.id, accountName: account.name });
+        zones.push({
+          id,
+          name: zone.name,
+          ...(zone.cfAccountId ? { cfAccountId: zone.cfAccountId } : {}),
+          accountId: account.id,
+          accountName: account.name,
+          tunnelCapable: canProvisionTunnelInZone(account, zone),
+        });
       }
     }
     if (migrated) await persistAccounts(deps, c.env, accounts);

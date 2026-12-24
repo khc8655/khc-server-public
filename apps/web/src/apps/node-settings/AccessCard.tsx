@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Node, NodeOverviewResponse } from '@khc/contracts';
 import { bindCertificate, certificatesQueryOptions } from '../../data/certs';
 import { updateHub } from '../../data/hubs';
+import { fetchCfDnsZones } from '../../data/cfDns';
 import { refreshHubRuntime, writeBackHub } from '../../data/queries';
 import { listTunnels } from '../../data/tunnels';
 import { ApiError } from '../../data/client';
@@ -13,6 +14,7 @@ import {
   accessDraftIssue,
   accessModeLabel,
   initialAccessDraft,
+  materializeTunnelDraft,
   toPatchPayload,
   type NodeAccessDraft,
 } from './AccessForm';
@@ -38,6 +40,8 @@ function sameDraft(got: NodeAccessDraft, base: NodeAccessDraft): boolean {
     got.domainPort === base.domainPort &&
     got.tlsCertId === base.tlsCertId &&
     got.tunnelId === base.tunnelId &&
+    // 选了「新建隧道」一定是改动（提交时才会生成新的 tunnelId）
+    !(got.accessMode === 'tunnel' && got.tunnelSource === 'new') &&
     got.ipHost === base.ipHost &&
     got.ipPort === base.ipPort &&
     got.insecureConfirmed === base.insecureConfirmed &&
@@ -127,6 +131,7 @@ export function AccessCard({
       form.domain === snapshotBase.domain &&
       form.domainPort === snapshotBase.domainPort &&
       form.tunnelId === snapshotBase.tunnelId &&
+      !(form.accessMode === 'tunnel' && form.tunnelSource === 'new') &&
       form.ipHost === snapshotBase.ipHost &&
       form.ipPort === snapshotBase.ipPort &&
       form.insecureConfirmed === snapshotBase.insecureConfirmed;
@@ -135,7 +140,20 @@ export function AccessCard({
     setBusy(true);
     setError(null);
     try {
-      const patch = toPatchPayload(form, snapshotBase);
+      // 「新建隧道」先在 Cloudflare 落实，并写回表单：保存失败后重试不会重复建隧道。
+      let ready = form;
+      if (form.accessMode === 'tunnel' && form.tunnelSource === 'new') {
+        try {
+          const zones = await queryClient.fetchQuery({ queryKey: ['cfDns', 'zones'], queryFn: fetchCfDnsZones });
+          ready = await materializeTunnelDraft(form, zones);
+        } catch (provisionError) {
+          setError(`${zh.access.tunnelProvisionFailed}：${toErrorText(provisionError, zh.common.actionFailed)}`);
+          return;
+        }
+        setForm(ready);
+        void queryClient.invalidateQueries({ queryKey: ['tunnels'] });
+      }
+      const patch = toPatchPayload(ready, snapshotBase);
       const name = form.name.trim();
       if (name !== hub.name) patch.name = name;
       const updated = await updateHub(hub.id, patch);

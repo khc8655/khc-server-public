@@ -110,7 +110,7 @@
 | `GET /settings`，`PUT/DELETE /settings/:key` | 全局设置（DNS 凭据等，0002）；拒绝写入/删除 `auth.*` 前缀键（`403 forbidden_setting_key`，仅 `/auth/*` 可改） | `settings.ts` |
 | `GET/POST /cf-dns/accounts`，`PUT/DELETE /cf-dns/accounts/:id`，`POST /cf-dns/accounts/:id/refresh` | DNS 多凭据（Token 密文存 `settings.cf_dns_accounts`，只写不回显） | `cfDns.ts` |
 | `GET /cf-dns/zones`，`GET /cf-dns/records?zoneId=`，`POST /cf-dns/records`，`POST /cf-dns/records/:zoneId`，`PATCH/DELETE /cf-dns/records/:zoneId/:recordId`，`DELETE /cf-dns/records/:nodeId` | 跨凭据启用 Zone 汇总；列出现有 A/AAAA/CNAME；全局域名管理可新增/改/删单条记录（设置页）；按 Zone+子域名代建记录并写 `nodes.domain`；按节点联动删除 | `cfDns.ts` |
-| `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文）。面板只存配置，不做 Cloudflare Tunnel CRUD；被节点引用时禁止删除 | `tunnels.ts` |
+| `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id`，`POST /tunnels/provision`，`GET /tunnels/remote`，`POST /tunnels/import` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文）。手工行只存配置；`provision` / `import` 用「设置 → 账号」凭据经 Cloudflare API 建或导入远程托管隧道并记录 Cloudflare 侧引用，`DELETE ?cleanup=1` 一并删隧道与面板代建 CNAME（ADR-0026）；托管隧道只能改名称；被节点引用时禁止删除 | `tunnels.ts`（`lib/cf-tunnel.ts`） |
 | `GET/POST /certs`，`GET /certs/expiring`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`GET /certs/expiring` 输出 ≤14 天临期及已过期证书摘要供首页并发待办；`issue-dns01` 默认开启 `autoSync=true`，ACME 签发共享 44 次非清理子请求硬预算并在 `finally` 兜底清理 TXT；`renew`/`PUT` 返回 `syncTargets` 交由前端按 `nodeId` 逐台调用 `/certs/:id/sync` 覆盖绑定节点（热重载控制通道 TLS）、`sourceNodeId` 与 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
 | `GET/POST /ssh-keys`，`POST /ssh-keys/generate`，`GET /ssh-keys/:id/private-key`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 密钥库（0009 / 0018）：支持生成 Ed25519 密钥对、导入公钥/私钥、可选以 `MASTER_ENC_KEY` AES-256-GCM 加密托管私钥（按需下载，`no-store` + 审计），Worker 规范化与 `SHA256:` 指纹查重 409 | `sshKeys.ts` |
 | `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
@@ -220,6 +220,7 @@ Peers、反代站点、端口转发不再单独建表，都是各自应用 `conf
 | `0018_ssh_key_private.sql` | `ssh_keys` 加可空 `private_key_enc`（AES-256-GCM 托管私钥，见 ADR-0024） |
 | `0019_bootstrap_tickets.sql` | 新增 `bootstrap_tickets` 与分片表 `bootstrap_ticket_parts`（AES-256-GCM 加密暂存短期 1 行安装/卸载引导脚本，见 ADR-0025） |
 | `0020_node_provider_and_ports.sql` | `nodes` 加可空 `provider`（云厂商/提供商）与 `open_ports_json`（已开放端口池声明） |
+| `0021_tunnel_cf_refs.sql` | `tunnels` 加可空 `cf_tunnel_id` / `cf_account_id` / `credential_id` / `zone_id` / `dns_record_id`（面板建或导入隧道的 Cloudflare 侧引用，见 ADR-0026） |
 
 **rev 语义（冻结）**：`PUT` 配置时 Worker 将 `rev = max+1`；`apply` 必须带 `expectRev`，Agent 成功返回 `appliedRev`，不匹配返回 `409 conflict`；`rollback` = 用旧 config 生成**新 rev** 再 apply，不直接改 `applied_rev`。节点重建/恢复后 rev 从低重新计数时，由 `rev_epoch` 纪元判定旧纪元并自动重置 Agent 的 `appliedRev` 基线（§2.2），`409 conflict` 不再永久卡死恢复流程。
 

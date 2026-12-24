@@ -7,11 +7,17 @@ interface TunnelRow {
   hostname: string;
   origin_port: number;
   token_enc: string;
+  cf_tunnel_id: string | null;
+  cf_account_id: string | null;
+  credential_id: string | null;
+  zone_id: string | null;
+  dns_record_id: string | null;
   created_at: number;
   updated_at: number;
 }
 
-const COLUMNS = 'id, name, hostname, origin_port, token_enc, created_at, updated_at';
+const COLUMNS =
+  'id, name, hostname, origin_port, token_enc, cf_tunnel_id, cf_account_id, credential_id, zone_id, dns_record_id, created_at, updated_at';
 
 function mapTunnel(row: TunnelRow): TunnelRecord {
   return {
@@ -20,7 +26,14 @@ function mapTunnel(row: TunnelRow): TunnelRecord {
     hostname: row.hostname,
     originPort: row.origin_port,
     hasToken: Boolean(row.token_enc),
+    managed: Boolean(row.cf_tunnel_id),
+    cfTunnelId: row.cf_tunnel_id ?? null,
+    hasDnsRecord: Boolean(row.dns_record_id),
     tokenEnc: row.token_enc,
+    cfAccountId: row.cf_account_id ?? null,
+    credentialId: row.credential_id ?? null,
+    zoneId: row.zone_id ?? null,
+    dnsRecordId: row.dns_record_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -52,18 +65,30 @@ export class D1TunnelRepo implements TunnelRepo {
       hostname: input.hostname,
       originPort: input.originPort,
       hasToken: true,
+      managed: Boolean(input.cfTunnelId),
+      cfTunnelId: input.cfTunnelId ?? null,
+      hasDnsRecord: Boolean(input.dnsRecordId),
       tokenEnc: input.tokenEnc,
+      cfAccountId: input.cfAccountId ?? null,
+      credentialId: input.credentialId ?? null,
+      zoneId: input.zoneId ?? null,
+      dnsRecordId: input.dnsRecordId ?? null,
       createdAt: now,
       updatedAt: now,
     };
     await this.db
-      .prepare(`INSERT INTO tunnels (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .prepare(`INSERT INTO tunnels (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(
         tunnel.id,
         tunnel.name,
         tunnel.hostname,
         tunnel.originPort,
         tunnel.tokenEnc,
+        tunnel.cfTunnelId,
+        tunnel.cfAccountId,
+        tunnel.credentialId,
+        tunnel.zoneId,
+        tunnel.dnsRecordId,
         tunnel.createdAt,
         tunnel.updatedAt,
       )

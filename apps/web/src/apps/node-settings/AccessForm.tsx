@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DEFAULT_DOMAIN_PORT } from '@khc/contracts';
 import type {
+  CfDnsZoneOption,
   CreateNodeRequest,
   Node,
   NodeAccessMode,
@@ -21,7 +22,7 @@ import {
   matchingCertsForDomain,
   pickPreferredCertId,
 } from '../../data/certs';
-import { listTunnels } from '../../data/tunnels';
+import { listTunnels, provisionTunnel } from '../../data/tunnels';
 import { fetchNodeGeoIp } from '../../data/hubs';
 import { daysLeftFromDate } from '../../patterns/NodePresentation';
 import {
@@ -84,6 +85,12 @@ export interface NodeAccessDraft {
   /** 隧道模式：全局隧道配置 id / 域名（仅用于满足建节点契约的 endpoint 字段） */
   tunnelId: string;
   tunnelHostname: string;
+  /** 隧道模式：选择已有配置，或提交时经 Cloudflare API 新建（ADR-0026） */
+  tunnelSource: TunnelSource;
+  /** 新建隧道：所选 Zone（含凭据 id）、子域名与 Agent 回环端口 */
+  tunnelZoneId: string;
+  tunnelSubdomain: string;
+  tunnelOriginPort: string;
   /** IP 直连模式 */
   ipHost: string;
   ipPort: string;
@@ -98,6 +105,10 @@ export interface NodeAccessDraft {
   /** 节点固定到期日期 YYYY-MM-DD（可选） */
   expiresAt: string;
 }
+
+export type TunnelSource = 'existing' | 'new';
+
+const TUNNEL_SUBDOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export const NODE_PROVIDER_PRESETS = [
   '阿里云',
@@ -241,6 +252,10 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
       tlsCertId: '',
       tunnelId: '',
       tunnelHostname: '',
+      tunnelSource: 'existing',
+      tunnelZoneId: '',
+      tunnelSubdomain: '',
+      tunnelOriginPort: '8880',
       ipHost: '',
       ipPort: '8880',
       insecureConfirmed: false,
@@ -295,6 +310,10 @@ export function initialAccessDraft(node?: Node): NodeAccessDraft {
     tlsCertId: node.tlsCertId ?? '',
     tunnelId: node.tunnelId ?? '',
     tunnelHostname: '',
+    tunnelSource: 'existing',
+    tunnelZoneId: '',
+    tunnelSubdomain: '',
+    tunnelOriginPort: '8880',
     ipHost: cleanHost(host),
     ipPort,
     insecureConfirmed: node.allowInsecure || protocol === 'http:',
@@ -333,6 +352,14 @@ export function accessDraftIssue(
   }
 
   if (draft.accessMode === 'tunnel') {
+    if (draft.tunnelSource === 'new') {
+      if (!draft.tunnelZoneId) return zh.tunnels.zoneRequired;
+      if (!TUNNEL_SUBDOMAIN_RE.test(draft.tunnelSubdomain.trim().toLowerCase())) {
+        return zh.tunnels.subdomainInvalid;
+      }
+      if (!portValid(draft.tunnelOriginPort)) return zh.access.ipPortInvalid;
+      return null;
+    }
     if (!draft.tunnelId.trim()) return zh.access.tunnelRequired;
     return null;
   }
@@ -358,6 +385,8 @@ export function accessDraftDirty(draft: NodeAccessDraft): boolean {
     draft.domain.trim().length > 0 ||
     draft.tlsCertId.length > 0 ||
     draft.tunnelId.trim().length > 0 ||
+    draft.tunnelZoneId.length > 0 ||
+    draft.tunnelSubdomain.trim().length > 0 ||
     draft.ipHost.trim().length > 0 ||
     draft.insecureConfirmed ||
     draft.dnsZoneId.length > 0 ||
@@ -366,6 +395,33 @@ export function accessDraftDirty(draft: NodeAccessDraft): boolean {
     draft.provider.trim().length > 0 ||
     draft.expiresAt.trim().length > 0
   );
+}
+
+/**
+ * 提交前把「新建隧道」落实为一条真实隧道配置：调用 Worker 在 Cloudflare 建隧道，
+ * 返回带 tunnelId 的草稿（source 改为 existing）。调用方应把返回值写回表单状态，
+ * 这样建节点失败后重试不会重复建隧道。非新建隧道时原样返回。
+ */
+export async function materializeTunnelDraft(
+  draft: NodeAccessDraft,
+  zones: Pick<CfDnsZoneOption, 'id' | 'accountId'>[],
+): Promise<NodeAccessDraft> {
+  if (draft.accessMode !== 'tunnel' || draft.tunnelSource !== 'new') return draft;
+  const zone = zones.find((item) => item.id === draft.tunnelZoneId);
+  if (!zone) throw new Error(zh.tunnels.zoneRequired);
+  const tunnel = await provisionTunnel({
+    name: draft.name.trim() || draft.tunnelSubdomain.trim(),
+    credentialId: zone.accountId,
+    zoneId: zone.id,
+    subdomain: draft.tunnelSubdomain.trim().toLowerCase(),
+    originPort: Number(draft.tunnelOriginPort),
+  });
+  return {
+    ...draft,
+    tunnelSource: 'existing',
+    tunnelId: tunnel.id,
+    tunnelHostname: tunnel.hostname,
+  };
 }
 
 export function toCreatePayload(draft: NodeAccessDraft): CreateNodeRequest {
@@ -478,8 +534,8 @@ export function AccessForm({
     queryKey: ['cfDns', 'zones'],
     queryFn: fetchCfDnsZones,
     retry: false,
-    // IP 直连也读 Zone 列表：用于可选的自动代建 DNS 记录。
-    enabled: draft.accessMode === 'domain' || draft.accessMode === 'ip',
+    // IP 直连也读 Zone 列表：用于可选的自动代建 DNS 记录；Tunnel 模式用于一键新建隧道。
+    enabled: draft.accessMode === 'domain' || draft.accessMode === 'ip' || draft.accessMode === 'tunnel',
   });
   const recordsQuery = useQuery({
     queryKey: ['cfDns', 'records', draft.zoneId],
@@ -527,6 +583,24 @@ export function AccessForm({
   const selectedTunnel: Tunnel | undefined = (tunnelsQuery.data ?? []).find(
     (tunnel) => tunnel.id === draft.tunnelId,
   );
+  const tunnelZones = zones.filter((zone) => zone.tunnelCapable);
+  const canProvisionTunnel = tunnelZones.length > 0;
+  const tunnelSourceTouchedRef = useRef(false);
+  // 新建节点：有可建隧道的凭据时默认「新建隧道」，主人手动切换过就不再改。
+  useEffect(() => {
+    if (mode !== 'create' || draft.accessMode !== 'tunnel') return;
+    if (tunnelSourceTouchedRef.current || draft.tunnelId) return;
+    if (canProvisionTunnel && draft.tunnelSource !== 'new') {
+      onChange({ ...draftRef.current, tunnelSource: 'new' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, draft.accessMode, canProvisionTunnel]);
+  const tunnelSource: TunnelSource =
+    draft.tunnelSource === 'new' && canProvisionTunnel ? 'new' : 'existing';
+  const tunnelHostPreview =
+    draft.tunnelSubdomain.trim() && draft.tunnelZoneId
+      ? `${draft.tunnelSubdomain.trim().toLowerCase()}.${tunnelZones.find((zone) => zone.id === draft.tunnelZoneId)?.name ?? ''}`
+      : '';
   const manualDomainError =
     draft.accessMode === 'domain' ? manualDomainInputIssue(draft.domain) : null;
   const normalizedDomain = normalizeDomain(draft.domain);
@@ -1124,43 +1198,113 @@ export function AccessForm({
 
       {draft.accessMode === 'tunnel' ? (
         <Stack gap={3}>
-          {tunnelsQuery.isLoading ? (
-            <span className="ui-muted">{zh.access.tunnelsLoading}</span>
-          ) : tunnelsQuery.error ? (
-            <InlineError
-              message={`${zh.access.tunnelsFailed}：${toErrorText(tunnelsQuery.error, zh.common.actionFailed)}`}
-              onRetry={() => void tunnelsQuery.refetch()}
-            />
-          ) : (tunnelsQuery.data ?? []).length === 0 ? (
-            <Banner
-              tone="info"
-              title={zh.access.tunnelsEmpty}
-              description={zh.access.tunnelsEmptyHint}
-              action={<Link to={TUNNELS_SETTINGS_HREF} label={zh.access.goTunnelSettings} />}
-            />
-          ) : (
-            <Field id="access-tunnel" label={zh.access.tunnelLabel} required>
-              <Select
-                id="access-tunnel"
-                value={draft.tunnelId}
-                placeholder={zh.access.tunnelPlaceholder}
-                options={(tunnelsQuery.data ?? []).map((tunnel) => ({
-                  value: tunnel.id,
-                  label: `${tunnel.name} · ${tunnel.hostname}`,
-                }))}
-                onChange={(tunnelId) => {
-                  const hit = (tunnelsQuery.data ?? []).find((tunnel) => tunnel.id === tunnelId);
-                  update({ tunnelId, tunnelHostname: hit?.hostname ?? '' });
+          {canProvisionTunnel ? (
+            <Field id="access-tunnel-source" label={zh.access.tunnelSourceLabel}>
+              <Segmented
+                ariaLabel={zh.access.tunnelSourceLabel}
+                value={tunnelSource}
+                options={[
+                  { value: 'new', label: zh.access.tunnelSourceNew },
+                  { value: 'existing', label: zh.access.tunnelSourceExisting },
+                ]}
+                onChange={(value) => {
+                  tunnelSourceTouchedRef.current = true;
+                  update({ tunnelSource: value as TunnelSource });
                 }}
               />
             </Field>
+          ) : null}
+
+          {tunnelSource === 'new' ? (
+            <Stack gap={3}>
+              <Field id="access-tunnel-zone" label={zh.tunnels.zoneLabel} required>
+                <Select
+                  id="access-tunnel-zone"
+                  value={draft.tunnelZoneId}
+                  placeholder={zh.tunnels.zonePlaceholder}
+                  options={tunnelZones.map((zone) => ({
+                    value: zone.id,
+                    label: `${zone.name} · ${zone.accountName}`,
+                  }))}
+                  onChange={(tunnelZoneId) => update({ tunnelZoneId })}
+                />
+              </Field>
+              <Field
+                id="access-tunnel-subdomain"
+                label={zh.tunnels.subdomainLabel}
+                help={tunnelHostPreview ? `https://${tunnelHostPreview}` : zh.tunnels.subdomainHelp}
+                required
+              >
+                <TextInput
+                  id="access-tunnel-subdomain"
+                  value={draft.tunnelSubdomain}
+                  mono
+                  placeholder="hub-a"
+                  onChange={(tunnelSubdomain) => update({ tunnelSubdomain })}
+                />
+              </Field>
+              <Field
+                id="access-tunnel-new-port"
+                label={zh.access.tunnelOriginPort}
+                help={zh.tunnels.originPortHelp}
+                required
+              >
+                <TextInput
+                  id="access-tunnel-new-port"
+                  value={draft.tunnelOriginPort}
+                  mono
+                  inputMode="numeric"
+                  placeholder="8880"
+                  onChange={(tunnelOriginPort) => update({ tunnelOriginPort })}
+                />
+              </Field>
+              <span className="ui-muted">{zh.access.tunnelNewHelp}</span>
+            </Stack>
+          ) : (
+            <Stack gap={3}>
+              {tunnelsQuery.isLoading ? (
+                <span className="ui-muted">{zh.access.tunnelsLoading}</span>
+              ) : tunnelsQuery.error ? (
+                <InlineError
+                  message={`${zh.access.tunnelsFailed}：${toErrorText(tunnelsQuery.error, zh.common.actionFailed)}`}
+                  onRetry={() => void tunnelsQuery.refetch()}
+                />
+              ) : (tunnelsQuery.data ?? []).length === 0 ? (
+                <Banner
+                  tone="info"
+                  title={zh.access.tunnelsEmpty}
+                  description={zh.access.tunnelsEmptyHint}
+                  action={<Link to={TUNNELS_SETTINGS_HREF} label={zh.access.goTunnelSettings} />}
+                />
+              ) : (
+                <Field id="access-tunnel" label={zh.access.tunnelLabel} required>
+                  <Select
+                    id="access-tunnel"
+                    value={draft.tunnelId}
+                    placeholder={zh.access.tunnelPlaceholder}
+                    options={(tunnelsQuery.data ?? []).map((tunnel) => ({
+                      value: tunnel.id,
+                      label: `${tunnel.name} · ${tunnel.hostname}`,
+                    }))}
+                    onChange={(tunnelId) => {
+                      const hit = (tunnelsQuery.data ?? []).find((tunnel) => tunnel.id === tunnelId);
+                      update({ tunnelId, tunnelHostname: hit?.hostname ?? '' });
+                    }}
+                  />
+                </Field>
+              )}
+            </Stack>
           )}
 
-          {draft.tunnelId && !selectedTunnel && !tunnelsQuery.isLoading ? (
+          {tunnelSource === 'existing' && !canProvisionTunnel && !zonesQuery.isLoading ? (
+            <span className="ui-muted">{zh.access.tunnelNoCapableHint}</span>
+          ) : null}
+
+          {tunnelSource === 'existing' && draft.tunnelId && !selectedTunnel && !tunnelsQuery.isLoading ? (
             <InlineError message={zh.access.tunnelMissing} />
           ) : null}
 
-          {selectedTunnel ? (
+          {tunnelSource === 'existing' && selectedTunnel ? (
             <Stack gap={3}>
               <Field id="access-tunnel-endpoint" label={zh.access.tunnelEndpointLabel}>
                 <TextInput

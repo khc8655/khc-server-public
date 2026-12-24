@@ -1,6 +1,6 @@
 # ADR-0026: 面板经 Cloudflare API 建隧道，与域名管理共用一条凭据
 
-- 状态：提议
+- 状态：已接受
 - 日期：2026-12-24
 - 决策者：主人
 - 关联：ADR-0012、`docs/cf-dns.md`、`docs/runbook/node-onboarding.md` §4.1
