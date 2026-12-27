@@ -5,7 +5,7 @@
 
 ## 1. 是什么（域名解析 + 前置发证收口）
 
-域名托管在 Cloudflare 的用户可在「设置 → 域名管理」维护 Zone 下的 A/AAAA/CNAME 记录，并在**新建 A/AAAA 记录时顺手签发 Cloudflare DNS-01 证书**（默认勾选，可选泛域名 `*.<Zone>` 或当前域名，入库默认开启 `autoSync`；若同一域名已被有效证书覆盖则提示免签；证书签发失败**不回滚**已建 DNS 记录并在抽屉顶部提供「重试签发证书」；已有未覆盖的 A/AAAA 记录亦可在列表中一键补签）。
+域名托管在 Cloudflare 的用户可在「设置 → Cloudflare → 域名」维护 Zone 下的 A/AAAA/CNAME 记录，并在**新建 A/AAAA 记录时顺手签发 Cloudflare DNS-01 证书**（默认勾选，可选泛域名 `*.<Zone>` 或当前域名，入库默认开启 `autoSync`；若同一域名已被有效证书覆盖则提示免签；证书签发失败**不回滚**已建 DNS 记录并在抽屉顶部提供「重试签发证书」；已有未覆盖的 A/AAAA 记录亦可在列表中一键补签）。
 
 **添加节点时不再提供抽屉内临时建解析或自动发布 HTTPS**：域名模式仅提供「已有解析记录（只读选用 `/cf-dns/records`）」或「手动输入域名」，并按所选域名自动匹配与选用面板全局证书库中的有效证书（`nodes.tls_cert_id`）。绑定面板证书后，生成的安装命令自动带 `--with-caddy` 与 `--tls-bootstrap-url`——Agent 安装时直接用节点 token 做 HMAC 签名拉取证书落盘（**零 `acme.sh`**、不占入站 80/443）；仅当未绑定面板证书时才回退 `--acme <域名>` 兜底。
 
@@ -14,12 +14,12 @@
 节点概况的「域名 / 证书状态」仍按**控制面实测 → Agent 站点探测 → 未知**三级判定（先看 `/state` 附带的 `tls.state`，再退回 `caddy-site` 探测）。默认 Agent 监听端口仍为 `2053`（避开 `443`，留给后续应用目录 / 站点发布使用），可在 Cloudflare 代理白名单下使用。
 
 
-## 2. 配置步骤（设置页「账号」与「域名管理」分段）
+## 2. 配置步骤（设置页「Cloudflare」分段）
 
 1. 在 Cloudflare 控制台创建 **API Token**，权限：**`Zone → DNS → Edit` + `Zone → Zone → Read`**——这是面板能工作的最小权限（**不需要 record tags 权限**）。只读取已有记录时，`Zone → DNS → Read` 即可；要代建记录才需要 Edit（Edit 含读取）。一个 Token 可覆盖同账号下多个 Zone；不同账号分开添加凭据。
    - **可选：账户级 `Account → Cloudflare Tunnel → Edit`**。加上后同一条凭据还能在面板里新建、导入和清理隧道（ADR-0026，见 `docs/runbook/node-onboarding.md` §4.1 方案 B）。**除这一项外不允许任何账户级权限。**保存或「重新拉取 Zone」时面板会探测隧道权限，结果显示在凭据上；没有这项权限的凭据照常管理域名。
-2. 面板 `/settings` 默认落在「域名管理」（紧邻「账号」）。进入「设置 → 账号」（`?tab=accounts`，旧 `?tab=cloudflare` 兼容映射至此）→ 页头「添加凭据」：填凭据名称 + 掩码版 API Token（`POST /api/v1/cf-dns/accounts`）。保存时面板实际调 CF API 拉取该 Token 可见的 Zone，**默认全选**；仅有 1 个 Zone 时自动关闭抽屉，多 Zone 时在抽屉内取消不需要的 Zone 再保存（`PUT /api/v1/cf-dns/accounts/:id`）。`cf_dns_accounts` 整行由 `D1SettingsRepo` 使用 `MASTER_ENC_KEY` + AAD 做 AES-GCM 加密存库（读路径兼容历史内层 `encToken`），**只写不回显**；已启用的 Zone、解析记录 CRUD（行内确认删除，保留抽屉并仅刷新当前 Zone）与 DoH 生效检测展示在「设置 → 域名管理」（`?tab=domain`，兼容 `?tab=domains`）。添加节点如需启用未勾选域名，可跳转「设置 → 账号」勾选后就地「刷新域名」，不在抽屉内叠弹确认窗。
-3. 每条凭据可在抽屉里「重新拉取 Zone」（`POST /api/v1/cf-dns/accounts/:id/refresh`）验证 Token 与刷新 Zone 列表；停用后该凭据的 Zone 不再出现在添加节点的候选里。注意：**`DNS → Edit` 权限在首次代建记录时才实际验证**——拉取 Zone 通过但漏配 Edit 的话，会在第一次代建记录时收到权限错误。
+2. 面板 `/settings` 默认落在「Cloudflare」分段：账号在上，下面切换该账号的「域名」与「隧道」（`?tab=domain` / `?tab=tunnels`，旧 `?tab=accounts`、`domains`、`cloudflare` 兼容）→ 页头「添加账号」：填账号名称 + 掩码版 API Token（`POST /api/v1/cf-dns/accounts`）。保存时面板实际调 CF API 拉取该 Token 可见的 Zone，**默认全选**；仅有 1 个 Zone 时自动关闭抽屉，多 Zone 时在抽屉内取消不需要的 Zone 再保存（`PUT /api/v1/cf-dns/accounts/:id`）。`cf_dns_accounts` 整行由 `D1SettingsRepo` 使用 `MASTER_ENC_KEY` + AAD 做 AES-GCM 加密存库（读路径兼容历史内层 `encToken`），**只写不回显**；已启用的 Zone、解析记录 CRUD（行内确认删除，保留抽屉并仅刷新当前 Zone）与 DoH 生效检测展示在「设置 → Cloudflare → 域名」（`?tab=domain`，兼容 `?tab=domains`）。添加节点如需启用未勾选域名，可跳转「设置 → Cloudflare」在账号里勾选后就地「刷新域名」，不在抽屉内叠弹确认窗。
+3. 每个账号可在编辑抽屉里「重新拉取 Zone」（`POST /api/v1/cf-dns/accounts/:id/refresh`）验证 Token 与刷新 Zone 列表；停用后该凭据的 Zone 不再出现在添加节点的候选里。注意：**`DNS → Edit` 权限在首次代建记录时才实际验证**——拉取 Zone 通过但漏配 Edit 的话，会在第一次代建记录时收到权限错误。
 
 ## 3. 日常行为
 
@@ -32,7 +32,7 @@
 | 读取已有记录失败（权限/网络） | 抽屉内提示具体原因（权限不足 / Token 失效 / 网络），并提供「手动输入域名」路径兜底 |
 | IP 直连模式选择自动代建 DNS | 调 `POST /api/v1/cf-dns/records`（`{nodeId, zoneId, subdomain}`）代建 A/AAAA 记录；代建失败不阻断节点创建，通过 toast 明确报错 |
 | 直接调接口建域名节点 | `POST /api/v1/nodes` 支持只给 `domain`（省略 `endpoint` 自动推导 `https://<domain>:2053`）与可选 `tlsCertId`；若同时给 `endpoint` 与 `domain`，两者主机必须一致，否则 `400 domain_mismatch` |
-| 设置 → 域名管理 → 展开 Zone → 添加记录 | 调 `POST /api/v1/cf-dns/records/:zoneId` 建单条记录；A/AAAA 记录默认同时调用 `POST /certs/issue-dns01` 签发证书（`*.<zone>` 或当前域名，开启 `autoSync`）；已被现有证书覆盖则跳过，签发失败不回滚 DNS 并提供重试 |
+| 设置 → Cloudflare → 域名 → 展开 Zone → 添加记录 | 调 `POST /api/v1/cf-dns/records/:zoneId` 建单条记录；A/AAAA 记录默认同时调用 `POST /certs/issue-dns01` 签发证书（`*.<zone>` 或当前域名，开启 `autoSync`）；已被现有证书覆盖则跳过，签发失败不回滚 DNS 并提供重试 |
 | 删除节点 | 确认框**默认不勾选**「同时删除面板代建的 DNS 记录」（保留全局记录可复用）；显式勾选时调 `DELETE /api/v1/cf-dns/records/:nodeId` |
 | 未配置 / 未启用凭据 | 代建端点返回 `cf_dns_disabled`；节点仍创建成功，抽屉用 toast 显式提示（不再静默跳过），可稍后手工建记录 |
 

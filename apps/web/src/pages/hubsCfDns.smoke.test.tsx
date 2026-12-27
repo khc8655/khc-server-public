@@ -442,7 +442,7 @@ describe('添加节点：统一接入表单', () => {
     });
   });
 
-  it('域名模式：有账户但没启用域名时跳转「设置 → 账号」并支持刷新选中，切换来源清理旧域名', async () => {
+  it('域名模式：有账户但没启用域名时跳转「设置 → Cloudflare」并支持刷新选中，切换来源清理旧域名', async () => {
     accounts = [
       {
         id: 'acc-1',
@@ -472,7 +472,7 @@ describe('添加节点：统一接入表单', () => {
     await userEvent.click(screen.getByRole('button', { name: '域名（HTTPS）' }));
 
     expect(await screen.findByText('已有 DNS 账户，但还没有启用的域名')).toBeTruthy();
-    const accountsLink = screen.getByRole('link', { name: /前往设置 → 账号/ });
+    const accountsLink = screen.getByRole('link', { name: /前往设置 → Cloudflare/ });
     expect(accountsLink.getAttribute('href')).toBe('/settings?tab=accounts');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
 

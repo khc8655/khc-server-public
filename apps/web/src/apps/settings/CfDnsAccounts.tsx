@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   Certificate,
@@ -23,6 +23,8 @@ import {
 } from '../../data/cfDns';
 import { certCoversDomain, fetchCertificates, findCoveringCert, issueCfDnsCertificate } from '../../data/certs';
 import { fetchHubs } from '../../data/hubs';
+import { tunnelsQueryOptions } from '../../data/tunnels';
+import { Tunnels } from './Tunnels';
 import { ApiError } from '../../data/client';
 import { nodeByDomain } from '../../data/endpoint';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
@@ -36,8 +38,10 @@ import {
   Drawer,
   EmptyState,
   Field,
+  HelpTip,
   InlineError,
   Row,
+  Segmented,
   Select,
   Stack,
   Table,
@@ -768,7 +772,9 @@ function AccountCard({
           {account.accountName ? <Tag label={account.accountName} /> : null}
           <Tag label={account.hasToken ? zh.cfDns.tokenOk : zh.cfDns.tokenMissing} />
           <Tag label={fmt(zh.cfDns.enabledZonesCount, { count: enabledCount })} />
+          {account.tunnelCapable ? <Tag label={zh.cfDns.tunnelCapableTag} /> : null}
           {account.enabled ? null : <Tag label={zh.cfDns.statusDisabled} />}
+          <HelpTip label={zh.cfDns.noticeTitle} content={zh.cfDns.notice} />
         </div>
         <Row gap={1} wrap>
           <Button
@@ -789,21 +795,25 @@ function AccountCard({
   );
 }
 
+export type CloudflareView = 'domain' | 'tunnels';
+
+/** 账号选择项：手工隧道（或所属账号已删除的隧道）归到这里。 */
+const UNLINKED = '__unlinked__';
+
 /**
- * 账号与域名管理（设置页重组：拆为「账号」与「域名管理」两个独立分段，共用同一数据源与抽屉）：
- * - view="accounts"：仅管理 DNS Token 凭据与启用 Zone（当前支持 Cloudflare，预留腾讯云/阿里云 provider 栏位）；
- * - view="domains"：管理已启用域名、记录 CRUD、DoH 解析检测与节点绑定。
+ * 设置 → Cloudflare：账号是第一层对象，域名与隧道都归在所选账号下面。
+ * 详情与编辑仍走右侧抽屉，不新增导航层级。
  */
-export function CfDnsAccounts({
-  view = 'accounts',
-  createSignal = 0,
-  hideEmptyAction = false,
-  onOpenAccounts,
+export function CloudflarePanel({
+  view,
+  onViewChange,
+  accountCreateSignal = 0,
+  tunnelCreateSignal = 0,
 }: {
-  view?: 'accounts' | 'domains';
-  createSignal?: number;
-  hideEmptyAction?: boolean;
-  onOpenAccounts?: () => void;
+  view: CloudflareView;
+  onViewChange: (view: CloudflareView) => void;
+  accountCreateSignal?: number;
+  tunnelCreateSignal?: number;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -829,6 +839,18 @@ export function CfDnsAccounts({
     enabled: accounts.length > 0 || Boolean(drawer),
   });
   const nodes = nodesQuery.data ?? [];
+  const tunnelsQuery = useQuery(tunnelsQueryOptions());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const accountIds = accounts.map((account) => account.id);
+  const hasUnlinked =
+    accounts.length > 0 &&
+    (tunnelsQuery.data ?? []).some(
+      (tunnel) => !tunnel.credentialId || !accountIds.includes(tunnel.credentialId),
+    );
+  const unlinkedSelected = hasUnlinked && selectedId === UNLINKED;
+  const selected = unlinkedSelected
+    ? null
+    : (accounts.find((account) => account.id === selectedId) ?? accounts[0] ?? null);
 
   const openCreate = () => {
     setShowToken(false);
@@ -845,9 +867,14 @@ export function CfDnsAccounts({
     });
   };
 
+  // 只响应页头按钮的新点击；切到别的分区再回来不应自动弹抽屉。
+  const lastCreateSignal = useRef(accountCreateSignal);
   useEffect(() => {
-    if (createSignal > 0) openCreate();
-  }, [createSignal]);
+    if (accountCreateSignal !== lastCreateSignal.current) {
+      lastCreateSignal.current = accountCreateSignal;
+      openCreate();
+    }
+  }, [accountCreateSignal]);
 
   const openEdit = (account: CfDnsAccount) => {
     setShowToken(false);
@@ -883,6 +910,7 @@ export function CfDnsAccounts({
         }
         const result = await createCfDnsAccount({ name: drawer.name.trim(), token: drawer.token.trim() });
         await invalidate();
+        setSelectedId(result.account.id);
         toast.show({ message: zh.cfDns.createdToast });
         // 仅含 <=1 个 Zone 时直接关闭抽屉；存在多个 Zone 时进入第二步供取消勾选
         if (result.zones.length <= 1) {
@@ -985,11 +1013,11 @@ export function CfDnsAccounts({
     }
   };
 
-  const domainRows: DomainTableRow[] = accounts.flatMap((account) =>
-    account.zones
-      .filter((zone) => account.enabledZoneIds.includes(zone.id))
-      .map((zone) => buildDomainRow(account, zone, nodes, certs)),
-  );
+  const domainRows: DomainTableRow[] = selected
+    ? selected.zones
+        .filter((zone) => selected.enabledZoneIds.includes(zone.id))
+        .map((zone) => buildDomainRow(selected, zone, nodes, certs))
+    : [];
 
   const domainColumns: ColumnDef<DomainTableRow>[] = [
     {
@@ -998,13 +1026,6 @@ export function CfDnsAccounts({
       header: zh.cfDns.colDomain,
       width: '22%',
       value: (row) => row.zone.name,
-    },
-    {
-      key: 'account',
-      type: 'text',
-      header: zh.cfDns.colAccount,
-      width: '16%',
-      value: (row) => row.account.name || '—',
     },
     {
       key: 'records',
@@ -1054,12 +1075,71 @@ export function CfDnsAccounts({
     },
   ];
 
+  const viewSwitch = (
+    <Row gap={2} align="center">
+      <Segmented
+        value={view}
+        ariaLabel={zh.cfDns.viewLabel}
+        options={[
+          { value: 'domain', label: zh.cfDns.viewDomains },
+          { value: 'tunnels', label: zh.cfDns.viewTunnels },
+        ]}
+        onChange={(value) => onViewChange(value === 'tunnels' ? 'tunnels' : 'domain')}
+      />
+      <HelpTip
+        label={view === 'tunnels' ? zh.cfDns.tunnelsHelp : zh.cfDns.domainsHelp}
+        content={view === 'tunnels' ? zh.tunnels.notice : zh.cfDns.domainTabSummary}
+      />
+    </Row>
+  );
+
+  const tunnelsTable = (accountId: string | null) => (
+    <Tunnels
+      key={accountId ?? UNLINKED}
+      accountId={accountId}
+      accountIds={accountIds}
+      createSignal={tunnelCreateSignal}
+      onCreated={(tunnel) => setSelectedId(tunnel.credentialId ?? UNLINKED)}
+    />
+  );
+
+  const domainTable =
+    domainRows.length === 0 ? (
+      <EmptyState
+        icon="globe"
+        title={zh.cfDns.noDomainsEnabledTitle}
+        description={zh.cfDns.noDomainsEnabledDesc}
+        action={
+          selected ? (
+            <Button label={zh.cfDns.pickDomains} variant="primary" onClick={() => openEdit(selected)} />
+          ) : undefined
+        }
+      />
+    ) : (
+      <Card padded={false}>
+        <Table
+          rows={domainRows}
+          columns={domainColumns}
+          rowKey={(row) => `${row.account.id}:${row.zone.id}`}
+          objectLabel={zh.cfDns.colDomain}
+          onRowOpen={(row) => setDomainTarget({ account: row.account, zone: row.zone })}
+          empty={{
+            icon: 'globe',
+            title: zh.cfDns.noDomainsEnabledTitle,
+            description: zh.cfDns.noDomainsEnabledDesc,
+          }}
+        />
+      </Card>
+    );
+
+  const accountOptions = [
+    ...accounts.map((account) => ({ value: account.id, label: account.name })),
+    ...(hasUnlinked ? [{ value: UNLINKED, label: zh.cfDns.unlinked }] : []),
+  ];
+
   return (
     <Stack gap={4}>
       {actionError ? <InlineError message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {view === 'accounts' ? (
-        <Banner tone="info" title={zh.cfDns.noticeTitle} description={zh.cfDns.notice} />
-      ) : null}
 
       {accountsQuery.error ? (
         <Banner
@@ -1074,85 +1154,57 @@ export function CfDnsAccounts({
 
       {accountsQuery.isLoading ? (
         <span className="ui-muted">{zh.cfDns.loadingAccounts}</span>
-      ) : view === 'accounts' ? (
-        accounts.length === 0 ? (
-          <EmptyState
-            icon="globe"
-            title={zh.cfDns.emptyTitle}
-            description={zh.cfDns.emptyHint}
-            action={
-              hideEmptyAction ? undefined : (
-                <Button
-                  label={actionLabel(action('cfDns.account.create'))}
-                  variant="primary"
-                  icon="plus"
-                  onClick={openCreate}
-                />
-              )
-            }
-          />
-        ) : (
-          accounts.map((account) => (
-            <AccountCard
-              key={account.id}
-              account={account}
-              onEdit={() => openEdit(account)}
-              onDelete={() => setDeleteTarget(account)}
-            />
-          ))
-        )
       ) : accounts.length === 0 ? (
-        <EmptyState
-          icon="globe"
-          title={zh.cfDns.noAccountForDomainsTitle}
-          description={zh.cfDns.noAccountForDomainsDesc}
-          action={
-            onOpenAccounts ? (
-              <Button
-                label={zh.cfDns.goToAccounts}
-                variant="primary"
-                onClick={onOpenAccounts}
-              />
-            ) : undefined
-          }
-        />
+        <>
+          {viewSwitch}
+          {view === 'tunnels' ? (
+            tunnelsTable(null)
+          ) : (
+            <EmptyState icon="globe" title={zh.cfDns.emptyTitle} description={zh.cfDns.emptyHint} />
+          )}
+        </>
       ) : (
         <>
-          <span className="ui-muted">{zh.cfDns.domainTabSummary}</span>
-          {domainRows.length === 0 ? (
-            <EmptyState
-              icon="globe"
-              title={zh.cfDns.noDomainsEnabledTitle}
-              description={zh.cfDns.noDomainsEnabledDesc}
-              action={
-                onOpenAccounts ? (
-                  <Button
-                    label="前往「账号」勾选域名"
-                    variant="primary"
-                    onClick={onOpenAccounts}
-                  />
-                ) : undefined
-              }
-            />
-          ) : (
-            <Card padded={false}>
-              <Table
-                rows={domainRows}
-                columns={domainColumns}
-                rowKey={(row) => `${row.account.id}:${row.zone.id}`}
-                objectLabel={zh.cfDns.colDomain}
-                onRowOpen={(row) => setDomainTarget({ account: row.account, zone: row.zone })}
-                empty={{
-                  icon: 'globe',
-                  title: zh.cfDns.noDomainsEnabledTitle,
-                  description: zh.cfDns.noDomainsEnabledDesc,
+          {accountOptions.length > 1 || view === 'tunnels' ? (
+            <Row justify="between" gap={2} wrap>
+              <Segmented
+                value={unlinkedSelected ? UNLINKED : (selected?.id ?? '')}
+                ariaLabel={zh.cfDns.accountSwitchLabel}
+                options={accountOptions}
+                onChange={(value) => {
+                  setSelectedId(value);
+                  if (value === UNLINKED) onViewChange('tunnels');
                 }}
               />
-            </Card>
+              {view === 'tunnels' ? (
+                <Button
+                  label={actionLabel(action('cfDns.account.create'))}
+                  variant="ghost"
+                  size="sm"
+                  onClick={openCreate}
+                />
+              ) : null}
+            </Row>
+          ) : null}
+
+          {selected ? (
+            <>
+              <AccountCard
+                account={selected}
+                onEdit={() => openEdit(selected)}
+                onDelete={() => setDeleteTarget(selected)}
+              />
+              {viewSwitch}
+              {view === 'tunnels' ? tunnelsTable(selected.id) : domainTable}
+            </>
+          ) : (
+            <>
+              <span className="ui-muted">{zh.cfDns.unlinkedHint}</span>
+              {tunnelsTable(null)}
+            </>
           )}
         </>
       )}
-
 
       {drawer ? (
         <Drawer
@@ -1310,24 +1362,4 @@ export function CfDnsAccounts({
       ) : null}
     </Stack>
   );
-}
-
-/** 全局设置 → 账号分段：只管理 DNS API Token 凭据。 */
-export function DnsAccountsPanel({
-  createSignal = 0,
-  hideEmptyAction = false,
-}: {
-  createSignal?: number;
-  hideEmptyAction?: boolean;
-}) {
-  return <CfDnsAccounts view="accounts" createSignal={createSignal} hideEmptyAction={hideEmptyAction} />;
-}
-
-/** 全局设置 → 域名管理分段：管理已启用域名、解析记录 CRUD 与解析检测。 */
-export function DomainManagementPanel({
-  onOpenAccounts,
-}: {
-  onOpenAccounts?: () => void;
-}) {
-  return <CfDnsAccounts view="domains" onOpenAccounts={onOpenAccounts} />;
 }

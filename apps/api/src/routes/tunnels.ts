@@ -42,7 +42,7 @@ import {
 /**
  * 全局隧道配置。
  * - 手工路径（PR1）：主人在 Cloudflare 侧建隧道，面板只存「域名 / 源站端口 / Token」；
- * - 托管路径（ADR-0026）：用「设置 → 账号」凭据经 Cloudflare API 建隧道或导入已有隧道，
+ * - 托管路径（ADR-0026）：用「设置 → Cloudflare」凭据经 Cloudflare API 建隧道或导入已有隧道，
  *   记录 Cloudflare 侧引用，删除时可一并清理；手工行永不触碰 Cloudflare 侧资源；
  * - Token 只写不读：响应只回 hasToken；
  * - 节点通过 tunnelId 引用；删除隧道前先解除节点引用（避免安装命令失效）。
@@ -70,8 +70,8 @@ async function requireCredential(
 ): Promise<CfAccountRuntime> {
   const accounts = await loadCfAccounts(deps, env);
   const account = accounts.find((item) => item.id === credentialId);
-  if (!account) throw notFound('Cloudflare 凭据不存在');
-  if (!account.enabled) throw badRequest('该 Cloudflare 凭据已停用', { credentialId: '已停用' });
+  if (!account) throw notFound('Cloudflare 账号不存在');
+  if (!account.enabled) throw badRequest('该 Cloudflare 账号已停用', { credentialId: '已停用' });
   return account;
 }
 
@@ -92,6 +92,7 @@ function sanitize(tunnel: TunnelRecord): Tunnel {
     managed: Boolean(tunnel.cfTunnelId),
     cfTunnelId: tunnel.cfTunnelId ?? null,
     hasDnsRecord: Boolean(tunnel.dnsRecordId),
+    credentialId: tunnel.credentialId ?? null,
     createdAt: tunnel.createdAt,
     updatedAt: tunnel.updatedAt,
   };
@@ -205,12 +206,12 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     let cleaned = false;
     if (cleanup && current.cfTunnelId && current.cfAccountId) {
-      if (!current.credentialId) throw badRequest('隧道缺少凭据引用，无法清理 Cloudflare 侧资源');
+      if (!current.credentialId) throw badRequest('隧道缺少账号引用，无法清理 Cloudflare 侧资源');
       const accounts = await loadCfAccounts(deps, c.env);
       const credential = accounts.find((item) => item.id === current.credentialId);
       if (!credential) {
-        throw badRequest('建隧道用的 Cloudflare 凭据已删除，无法清理；可不勾选清理只删面板记录', {
-          credentialId: '凭据不存在',
+        throw badRequest('建隧道用的 Cloudflare 账号已删除，无法清理；可不勾选清理只删面板记录', {
+          credentialId: '账号不存在',
         });
       }
       const fetcher_ = fetcher(deps);
@@ -239,13 +240,13 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
     const credential = await requireCredential(deps, c.env, body.credentialId);
     const zone = credential.zones.find((item) => item.id === body.zoneId);
     if (!zone || !credential.enabledZoneIds.includes(zone.id)) {
-      throw badRequest('所选域名不属于该凭据或未启用', { zoneId: '不可用' });
+      throw badRequest('所选域名不属于该账号或未启用', { zoneId: '不可用' });
     }
     if (!canProvisionTunnelInZone(credential, zone)) {
       throw new AppError(
         400,
         'cf_tunnel_not_capable',
-        '该凭据没有账户级「Cloudflare Tunnel → Edit」权限；补权限后在「设置 → 账号」重新拉取 Zone',
+        '该账号没有账户级「Cloudflare Tunnel → Edit」权限；补权限后在「设置 → Cloudflare」重新拉取 Zone',
       );
     }
     const cfAccountId = zone.cfAccountId!;
@@ -319,7 +320,7 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
       throw new AppError(
         400,
         'cf_tunnel_not_capable',
-        '该凭据没有账户级「Cloudflare Tunnel → Edit」权限；补权限后在「设置 → 账号」重新拉取 Zone',
+        '该账号没有账户级「Cloudflare Tunnel → Edit」权限；补权限后在「设置 → Cloudflare」重新拉取 Zone',
       );
     }
     const fetcher_ = fetcher(deps);
@@ -379,7 +380,7 @@ export function tunnelRoutes(deps: AppDeps): Hono<AppBindings> {
     if (!c.env.MASTER_ENC_KEY) throw misconfigured('MASTER_ENC_KEY 未配置');
     const credential = await requireCredential(deps, c.env, body.credentialId);
     if (!credential.tunnelAccountIds.includes(body.cfAccountId)) {
-      throw badRequest('该 Cloudflare 账号不属于此凭据或没有隧道权限', { cfAccountId: '不可用' });
+      throw badRequest('该 Cloudflare 账号不属于此账号条目或没有隧道权限', { cfAccountId: '不可用' });
     }
     const local = await deps.tunnels.list();
     if (local.some((tunnel) => tunnel.cfTunnelId === body.cfTunnelId)) {

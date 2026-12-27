@@ -13,9 +13,9 @@
 | 1 | `/login` | LoginPage | 登录入口 | L |
 | 2 | `/` | OverviewPage | 集群分诊概览 | A |
 | 3 | `/hubs` | HubsPage | 节点列表与创建（一级导航入口） | B |
-| 4a | `/settings?tab=domain` | SettingsPage + Domain/DnsAccounts | 域名与 DNS（默认域管 / 账号；支持 `?tab=accounts/domains/cloudflare`） | B + D |
+| 4a | `/settings?tab=domain` | SettingsPage + CloudflarePanel | Cloudflare 账号与其域名（默认页；`?tab=accounts/domains/cloudflare` 同落此处） | B + D |
 | 4b | `/settings?tab=certs` | SettingsPage + Certs | 全局证书库与签发（默认 `?drawer=`） | B + D |
-| 4c | `/settings?tab=tunnels` | SettingsPage + Tunnels | 全局隧道配置 | B + D |
+| 4c | `/settings?tab=tunnels` | SettingsPage + CloudflarePanel + Tunnels | 所选账号下的隧道 | B + D |
 | 5 | `/settings?tab=manifests` | SettingsPage + AppManifests | 应用管理（清单库与只写凭据；旧 `?tab=catalog` 兼容） | B + D |
 | 6 | `/settings?tab=keys` | SettingsPage + SshKeys | 全局 SSH 密钥库 | B + D |
 | 7 | `/settings?tab=system` | SettingsPage | 兼容回落到证书库（4b） | — |
@@ -51,7 +51,8 @@
 - **刷新边界**：挂载按节点并发自动探测（30s 复用；离线仅重探离线节点，按 60/120/240s 复核最多 3 次）。
 
 ### 1.4 `/settings` 全局设置（类型 B + D）
-- **结构**：5 段 Segmented（域名与 DNS / 证书库 / 应用管理 / 隧道 / SSH 公钥），每段使用单一对象表 + 页面级唯一右抽屉，危险删除走页面级 ConfirmAction（抽屉内不弹 Dialog）。
+- **结构**：4 段 Segmented（Cloudflare / 证书库 / 应用管理 / SSH 公钥），每段使用单一对象表 + 页面级唯一右抽屉，危险删除走页面级 ConfirmAction（抽屉内不弹 Dialog）。
+- **Cloudflare 段**：账号是第一层对象（多账号时 Segmented 切换，当前账号一张账号卡），下面用 Segmented 切「域名 / 隧道」各一张对象表；手工隧道与所属账号已删除的隧道归「未关联账号」（仅存在时出现）。页头主操作随视图为「添加账号」或「添加隧道」。
 
 ### 1.5 `/certs` → 302 `/settings?tab=certs`
 - 过渡重定向，保留兼容旧外链。

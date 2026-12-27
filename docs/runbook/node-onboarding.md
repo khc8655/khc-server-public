@@ -24,7 +24,7 @@ sudo ./install.sh --check
 
 ## 3. 面板建节点、token 与安装验活
 
-1. **前置准备域名与证书（推荐）**：在面板「设置 → 域名管理」新建 A/AAAA 解析记录时，默认同步通过 Cloudflare DNS-01 签发全局证书（推荐 `*.<主域名>` 泛域名，自动开启续期同步）；若已有泛域名证书覆盖则免重复签发。
+1. **前置准备域名与证书（推荐）**：在面板「设置 → Cloudflare → 域名」新建 A/AAAA 解析记录时，默认同步通过 Cloudflare DNS-01 签发全局证书（推荐 `*.<主域名>` 泛域名，自动开启续期同步）；若已有泛域名证书覆盖则免重复签发。
 2. **添加节点**：面板「节点」页 → [添加节点]，在统一接入表单（`AccessForm`）中填名称并选定接入方式：**域名（HTTPS）** / **Tunnel** / **IP 直连**。域名模式可选已有解析记录或手动输入域名，自动匹配选中面板证书库证书（`tlsCertId`）；若尚未准备证书可跳转域名管理/证书库签发，或不绑定并由节点侧 ACME 兜底。
 3. **安装与验活**：创建后在同一抽屉（`NodeInstallPanel`）查看一次性 token 与自动生成的安装命令（域名模式默认带 `--with-caddy`，绑定了面板证书时带 `--tls-bootstrap-url` 零 `acme.sh` 导入）。目标机执行完毕后点 [我已完成安装]，自动检查 Agent 在线与 Caddy 就绪态并直达「去发布应用」。
 
@@ -114,7 +114,7 @@ acme.sh 自带续期任务（依赖 cron，容器镜像里常装不上）；`--r
 
 **方案 B：Cloudflare Tunnel。** Hub 安装常驻 `cloudflared` 出站连接，Agent 以**明文 HTTP 回环**监听 `http://127.0.0.1:<originPort>`（零公网入站端口），节点 `tunnel_endpoint` 填隧道域名并**选定本方案**。Cloudflare Zero Trust Public Hostname 的源站服务类型**必须选 `HTTP`**（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），**切勿选 `HTTPS`**（否则 `cloudflared` 报 `tls: first record does not look like a TLS handshake` 并返回 `HTTP 502`）；且域名 DNS 记录必须是已开启代理的 `CNAME` 指向 `<tunnelId>.cfargotunnel.com`（不可残留旧 A 记录）。适用于无入站端口、备案/端口受限或主动不暴露端口的节点；**不是方案 A 失败后的兜底**。**前置条件**：域名托管在 Cloudflare（Free 计划即可）。**费用**：Tunnel 本体免费（自托管 connector，无按量费用）；进阶可在隧道入口挂 Access Service Token（免费计划 50 用户额度内）增强准入。
 
-**面板一键建隧道（推荐）**：「设置 → 账号」的凭据带账户级 `Cloudflare Tunnel → Edit` 时（见 `docs/cf-dns.md` §2），添加节点选 Tunnel 后默认是「新建隧道」：选域名、填子域名，提交时 Worker 在 Cloudflare 建远程托管隧道、写回源 `http://127.0.0.1:<端口>`、建代理 CNAME 并加密保存 Token，上面的源站类型与 CNAME 不会配错。也可以在「设置 → 隧道」新建，或「从 Cloudflare 导入」回源指向回环的已有隧道。删除节点时默认勾选清理隧道与面板代建的 CNAME；隧道仍在运行时 Cloudflare 会拒绝，先在主机执行卸载脚本（会注销 `cloudflared`），再在卸载抽屉点「清理隧道」。手工填 Token 的隧道面板不会去删 Cloudflare 侧资源。
+**面板一键建隧道（推荐）**：「设置 → Cloudflare」里的账号带账户级 `Cloudflare Tunnel → Edit` 时（见 `docs/cf-dns.md` §2），添加节点选 Tunnel 后默认是「新建隧道」：选域名、填子域名，提交时 Worker 在 Cloudflare 建远程托管隧道、写回源 `http://127.0.0.1:<端口>`、建代理 CNAME 并加密保存 Token，上面的源站类型与 CNAME 不会配错。也可以在「设置 → Cloudflare」账号下的「隧道」视图新建，或「从 Cloudflare 导入」回源指向回环的已有隧道。删除节点时默认勾选清理隧道与面板代建的 CNAME；隧道仍在运行时 Cloudflare 会拒绝，先在主机执行卸载脚本（会注销 `cloudflared`），再在卸载抽屉点「清理隧道」。手工填 Token 的隧道面板不会去删 Cloudflare 侧资源。
 
 **方案 C：https + 域名 + 自签证书。** Worker 直连自签不可行——`fetch()` 与 `cloudflare:sockets` 的 TLS 一律校验证书，没有 `rejectUnauthorized:false` 或自定义 CA 开关（见 §5.3）。自签要落地，需把它放在 **Tunnel 源站段**（cloudflared `caPool` 指向自签 CA PEM 并配 `originServerName`，保留源站身份验证）或 **Workers VPC 私有服务段**；两种形态下 Worker 侧始终面对 Cloudflare 可信证书。`noTLSVerify: true` 会关闭源站校验，官方标注不推荐用于生产。
 

@@ -2,13 +2,11 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { action, type ActionRef } from '../registry/actions';
 import CertificatesPage from '../apps/certificates/page';
-import { DnsAccountsPanel, DomainManagementPanel } from '../apps/settings/CfDnsAccounts';
-import { Tunnels } from '../apps/settings/Tunnels';
+import { CloudflarePanel } from '../apps/settings/CfDnsAccounts';
 import { AppManifests } from '../apps/settings/AppManifests';
 import { SshKeys } from '../apps/settings/SshKeys';
 import {
   PageHeader,
-  Row,
   Segmented,
   Stack,
 } from '../ui';
@@ -25,7 +23,7 @@ export default function SettingsPage() {
     | 'tunnels'
     | 'manifests'
     | 'keys';
-  type PrimarySettingsGroup = 'dns' | 'certs' | 'manifests' | 'tunnels' | 'keys';
+  type PrimarySettingsGroup = 'cloudflare' | 'certs' | 'manifests' | 'keys';
 
   const tabFromSearch = (tab: string | undefined): SettingsTab | null => {
     if (tab === 'cloudflare') return 'accounts';
@@ -62,8 +60,11 @@ export default function SettingsPage() {
     });
   };
 
+  // ?tab=accounts / domain / tunnels 都落在 Cloudflare 分区（旧链接保持可用）。
   const primaryGroup: PrimarySettingsGroup =
-    activeTab === 'accounts' || activeTab === 'domain' ? 'dns' : activeTab;
+    activeTab === 'accounts' || activeTab === 'domain' || activeTab === 'tunnels'
+      ? 'cloudflare'
+      : activeTab;
 
   // 页头唯一主操作触发对应分段的新建抽屉（避免页面与空白卡出现双按钮）。
   const [cfCreateSignal, setCfCreateSignal] = useState(0);
@@ -93,9 +94,9 @@ export default function SettingsPage() {
     <Stack gap={4}>
       <PageHeader
         title={zh.nav.settings}
-        summary="管理全局域名与 DNS、证书库、应用管理、隧道与 SSH 密钥"
+        summary="管理 Cloudflare 账号（域名与隧道）、证书库、应用与 SSH 密钥"
         primaryAction={
-          activeTab === 'accounts'
+          activeTab === 'accounts' || activeTab === 'domain'
             ? action('cfDns.account.create')
             : activeTab === 'certs'
               ? action('cert.create')
@@ -112,43 +113,26 @@ export default function SettingsPage() {
         value={primaryGroup}
         ariaLabel="设置分类"
         options={[
-          { value: 'dns', label: zh.cfDns.tabDns },
+          { value: 'cloudflare', label: zh.cfDns.groupLabel },
           { value: 'certs', label: '证书库' },
           { value: 'manifests', label: '应用管理' },
-          { value: 'tunnels', label: zh.tunnels.tab },
           { value: 'keys', label: zh.sshKeys.tab },
         ]}
         onChange={(val) => {
           const group = val as PrimarySettingsGroup;
-          selectTab(group === 'dns' ? 'domain' : group);
+          selectTab(group === 'cloudflare' ? 'domain' : group);
         }}
       />
 
-      {primaryGroup === 'dns' ? (
-        <Row gap={2}>
-          <Segmented
-            value={activeTab === 'accounts' ? 'accounts' : 'domain'}
-            ariaLabel={zh.cfDns.tabDns}
-            options={[
-              { value: 'domain', label: zh.cfDns.tab },
-              { value: 'accounts', label: zh.cfDns.tabAccounts },
-            ]}
-            onChange={(val) => selectTab(val === 'accounts' ? 'accounts' : 'domain')}
-          />
-        </Row>
-      ) : null}
-
-      {activeTab === 'accounts' ? (
-        <DnsAccountsPanel
-          createSignal={cfCreateSignal}
-          hideEmptyAction
+      {primaryGroup === 'cloudflare' ? (
+        <CloudflarePanel
+          view={activeTab === 'tunnels' ? 'tunnels' : 'domain'}
+          onViewChange={(view) => selectTab(view)}
+          accountCreateSignal={cfCreateSignal}
+          tunnelCreateSignal={tunnelCreateSignal}
         />
-      ) : activeTab === 'domain' ? (
-        <DomainManagementPanel onOpenAccounts={() => selectTab('accounts')} />
       ) : activeTab === 'certs' ? (
         <CertificatesPage embedded createSignal={certCreateSignal} />
-      ) : activeTab === 'tunnels' ? (
-        <Tunnels createSignal={tunnelCreateSignal} hideEmptyAction />
       ) : activeTab === 'manifests' ? (
         <AppManifests />
       ) : (
