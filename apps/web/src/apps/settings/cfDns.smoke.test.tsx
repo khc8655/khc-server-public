@@ -8,7 +8,7 @@ import { createAppRouter } from '../../app/router';
 
 /**
  * 设置页 Cloudflare DNS 分段（B 列表对象）：
- * 一条凭据一行；页头「添加凭据」打开同一抽屉；Zone 复选；Token 只写不读。
+ * 一条凭据一行；页头「添加账号」打开同一抽屉；Zone 复选；Token 只写不读。
  */
 
 function json(body: unknown, status = 200): Response {
@@ -28,6 +28,7 @@ let records: Array<Record<string, unknown>> = [];
 let certs: Array<Record<string, unknown>> = [];
 let issueCertFails = false;
 let requests: { url: string; init?: RequestInit }[] = [];
+let tunnels: Array<Record<string, unknown>> = [];
 
 function defaultRecords(): Array<Record<string, unknown>> {
   return [
@@ -54,6 +55,7 @@ function mockApi() {
       if (url === '/api/v1/settings') return json({ settings: [] });
       if (url === '/api/v1/nodes') return json({ nodes: [] });
       if (url === '/api/v1/certs') return json({ certificates: certs });
+      if (url === '/api/v1/tunnels') return json({ tunnels });
       if (url === '/api/v1/certs/issue-dns01' && init?.method === 'POST') {
         if (issueCertFails) {
           return json({ error: { code: 'acme_failed', message: 'CF DNS-01 鉴权超时' } }, 502);
@@ -139,6 +141,7 @@ beforeEach(() => {
   accounts = [];
   records = defaultRecords();
   certs = [];
+  tunnels = [];
   issueCertFails = false;
   mockApi();
 });
@@ -163,12 +166,12 @@ async function renderSettings(path = '/settings?tab=accounts') {
   return router;
 }
 
-describe('设置页：账号与域名管理分离（S1）', () => {
-  it('账号分段（?tab=cloudflare 兼容映射）展示凭据空态与「添加凭据」，顶层收口为 5 段并隐藏「应用目录」Tab', async () => {
+describe('设置页：Cloudflare 账号下管理域名与隧道', () => {
+  it('无账号（?tab=cloudflare 兼容映射）展示空态与「添加账号」，顶层收口为 4 段并隐藏「应用目录」Tab', async () => {
     await renderSettings('/settings?tab=cloudflare');
-    expect(await screen.findByText('还没有 Cloudflare 凭据')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: '添加凭据' }).length).toBeGreaterThan(0);
-    for (const label of ['域名与 DNS', '证书库', '应用管理', '隧道', 'SSH 密钥']) {
+    expect(await screen.findByText('还没有 Cloudflare 账号')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '添加账号' }).length).toBeGreaterThan(0);
+    for (const label of ['Cloudflare', '证书库', '应用管理', 'SSH 密钥']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole('button', { name: '应用目录' })).toBeNull();
@@ -179,14 +182,14 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     expect(await screen.findByText('内置只读应用清单')).toBeTruthy();
   });
 
-  it('添加凭据抽屉含服务商栏位，提交后进入编辑态可取消勾选 Zone', async () => {
+  it('添加账号抽屉含服务商栏位，提交后进入编辑态可取消勾选 Zone', async () => {
     await renderSettings();
-    const buttons = screen.getAllByRole('button', { name: '添加凭据' });
+    const buttons = screen.getAllByRole('button', { name: '添加账号' });
     await userEvent.click(buttons[0]!);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Cloudflare')).toBeTruthy();
 
-    await userEvent.type(within(dialog).getByLabelText('凭据名称（备注）'), '主账号');
+    await userEvent.type(within(dialog).getByLabelText('账号名称（备注）'), '主账号');
     await userEvent.type(within(dialog).getByLabelText('API Token'), 'cf-api-token-0123456789abcdef');
     await userEvent.click(within(dialog).getByRole('button', { name: '验证并添加' }));
 
@@ -203,7 +206,7 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     expect(payload).toEqual({ name: '主账号', token: 'cf-api-token-0123456789abcdef' });
 
     // 拉取成功后切成编辑态，Zone 全部默认勾选
-    await screen.findByRole('heading', { name: '编辑 Cloudflare 凭据' });
+    await screen.findByRole('heading', { name: '编辑 Cloudflare 账号' });
     const second = screen.getByRole('checkbox', { name: 'second.example.com' }) as HTMLInputElement;
     expect(second.checked).toBe(true);
     await userEvent.click(second);
@@ -225,37 +228,70 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     });
   });
 
-  it('账号与域名管理职责分离：账号卡无「查看域名」假跳转，切换到域名管理仅列已启用域名', async () => {
-    accounts = [
-      {
-        id: 'acc-1',
-        name: '主账号',
-        accountName: '示例账号',
-        hasToken: true,
-        enabled: true,
-        zones,
-        enabledZoneIds: ['z1'],
-      },
-    ];
-    await renderSettings('/settings?tab=accounts');
-    expect((await screen.findAllByText('主账号')).length).toBeGreaterThan(0);
-    expect(screen.getByText('Cloudflare')).toBeTruthy();
-    expect(screen.getByText('已启用 1 个域名')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '查看域名' })).toBeNull();
-    expect(screen.queryByText('example.com')).toBeNull();
-    expect(document.body.textContent).not.toContain('cf-api-token');
-
-    await userEvent.click(screen.getByRole('button', { name: '域名管理' }));
-    expect((await screen.findAllByText('example.com')).length).toBeGreaterThan(0);
-    expect(document.querySelector('table')).toBeTruthy();
-    expect(screen.queryByText('second.example.com')).toBeNull();
+  const account = (id: string, name: string, enabledZoneIds: string[]) => ({
+    id,
+    name,
+    accountName: '示例账号',
+    hasToken: true,
+    enabled: true,
+    zones,
+    enabledZoneIds,
+  });
+  const tunnel = (id: string, name: string, credentialId: string | null) => ({
+    id,
+    name,
+    hostname: `${id}.example.com`,
+    originPort: 8880,
+    hasToken: true,
+    managed: Boolean(credentialId),
+    cfTunnelId: credentialId ? `cf-${id}` : null,
+    hasDnsRecord: Boolean(credentialId),
+    credentialId,
+    createdAt: 1,
+    updatedAt: 1,
   });
 
-  it('域名管理无账号时提示前往配置账号，点击按钮跳到账号分段', async () => {
+  it('账号卡下直接列该账号已启用域名，Token 不回显', async () => {
+    accounts = [account('acc-1', '主账号', ['z1'])];
+    await renderSettings('/settings?tab=accounts');
+    expect((await screen.findAllByText('主账号')).length).toBeGreaterThan(0);
+    expect(screen.getByText('已启用 1 个域名')).toBeTruthy();
+    expect((await screen.findAllByText('example.com')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('second.example.com')).toBeNull();
+    expect(document.body.textContent).not.toContain('cf-api-token');
+    // 只有一个账号且没有未关联隧道时不显示账号切换
+    expect(screen.queryByRole('group', { name: '账号' })).toBeNull();
+  });
+
+  it('切换账号后域名与隧道只显示该账号的；手工隧道归到「未关联账号」', async () => {
+    accounts = [account('acc-1', '主账号', ['z1']), account('acc-2', '备用账号', ['z2'])];
+    tunnels = [tunnel('tn-a', '甲隧道', 'acc-1'), tunnel('tn-b', '乙隧道', 'acc-2'), tunnel('tn-m', '手工隧道', null)];
+    const router = await renderSettings('/settings?tab=tunnels');
+    const switcher = await screen.findByRole('group', { name: '账号' });
+    expect((await screen.findAllByText('甲隧道')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('乙隧道')).toBeNull();
+    expect(screen.queryByText('手工隧道')).toBeNull();
+
+    await userEvent.click(within(switcher).getByRole('button', { name: '备用账号' }));
+    expect((await screen.findAllByText('乙隧道')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('甲隧道')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: '域名' }));
+    expect((await screen.findAllByText('second.example.com')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('example.com')).toBeNull();
+
+    await userEvent.click(within(switcher).getByRole('button', { name: '未关联账号' }));
+    expect((await screen.findAllByText('手工隧道')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('乙隧道')).toBeNull();
+    expect(router.state.location.search).toMatchObject({ tab: 'tunnels' });
+  });
+
+  it('无账号时仍可进入隧道视图手工添加', async () => {
     await renderSettings('/settings?tab=domain');
-    expect(await screen.findByText('还没有配置 DNS 账号')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '前往配置账号' }));
-    expect(await screen.findByText('还没有 Cloudflare 凭据')).toBeTruthy();
+    expect(await screen.findByText('还没有 Cloudflare 账号')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '隧道' }));
+    expect(await screen.findByText('还没有隧道配置')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '添加隧道' })).toBeTruthy();
   });
 
   it('域名管理「管理记录」按需请求解析记录，显示只读记录与代理标记', async () => {
@@ -385,7 +421,7 @@ describe('设置页：账号与域名管理分离（S1）', () => {
       },
     ];
     await renderSettings('/settings?tab=accounts');
-    await userEvent.click(screen.getAllByRole('button', { name: '添加凭据' })[0]!);
+    await userEvent.click(screen.getAllByRole('button', { name: '添加账号' })[0]!);
     const createDrawer = await screen.findByRole('dialog');
     const tokenInput = within(createDrawer).getByLabelText('API Token') as HTMLInputElement;
     expect(tokenInput.type).toBe('password');
@@ -395,7 +431,6 @@ describe('设置页：账号与域名管理分离（S1）', () => {
     expect(tokenInput.type).toBe('password');
     await userEvent.click(within(createDrawer).getByRole('button', { name: '关闭' }));
 
-    await userEvent.click(screen.getByRole('button', { name: '域名管理' }));
     const manageBtns = await screen.findAllByRole('button', { name: '管理记录' });
     await userEvent.click(manageBtns[0]!);
     const drawer = await screen.findByRole('dialog');

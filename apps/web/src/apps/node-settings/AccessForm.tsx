@@ -804,7 +804,7 @@ export function AccessForm({
   /**
    * 域名模式的三种状态：
    * - select：有可用域名 → 选已有记录，也可切到手填；
-   * - enable：有账户但未启用域名 → 引导前往「设置 → 账号」勾选后就地刷新（不在抽屉内弹 Dialog），也可直接手填；
+   * - enable：有账户但未启用域名 → 引导前往「设置 → Cloudflare」勾选后就地刷新（不在抽屉内弹 Dialog），也可直接手填；
    * - no-account：连账户都没有 → 引导去设置页，同时允许直接手填域名建节点。
    */
   const domainState: 'loading' | 'select' | 'enable' | 'no-account' | 'unavailable' =
@@ -868,10 +868,10 @@ export function AccessForm({
             <Banner
               tone="info"
               title={zh.access.enableZoneTitle}
-              description="请到「设置 → 账号」勾选需要启用的域名，或直接在下方手动输入域名。"
+              description="请到「设置 → Cloudflare」勾选需要启用的域名，或直接在下方手动输入域名。"
               action={
                 <Row gap={2}>
-                  <Link to={ACCOUNTS_SETTINGS_HREF} label="前往设置 → 账号" />
+                  <Link to={ACCOUNTS_SETTINGS_HREF} label="前往设置 → Cloudflare" />
                   <Button
                     label="刷新域名"
                     size="sm"

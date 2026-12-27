@@ -11,6 +11,7 @@ import {
   updateTunnel,
 } from '../../data/tunnels';
 import { fetchCfDnsAccounts, fetchCfDnsZones } from '../../data/cfDns';
+import { fetchHubs } from '../../data/hubs';
 import { action, actionLabel, type ActionRef } from '../../registry/actions';
 import { ConfirmAction } from '../../patterns';
 import {
@@ -73,15 +74,19 @@ function portValid(value: string): boolean {
 }
 
 /**
- * 设置页「隧道」分段（B 列表对象）：一行一条全局隧道配置，
- * 单抽屉新增/编辑，删除走 L2 确认；Token 只写不读。
+ * 某个账号下的隧道表（B 列表对象）：单抽屉新增 / 编辑，删除走 L2 确认；Token 只写不读。
+ * accountId 为 null 时显示手工隧道与所属账号已删除的隧道。
  */
 export function Tunnels({
+  accountId,
+  accountIds,
   createSignal,
-  hideEmptyAction = false,
+  onCreated,
 }: {
+  accountId: string | null;
+  accountIds: string[];
   createSignal: number;
-  hideEmptyAction?: boolean;
+  onCreated?: (tunnel: Tunnel) => void;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -103,9 +108,22 @@ export function Tunnels({
     retry: false,
     enabled: creating,
   });
-  const tunnelZones = (zonesQuery.data ?? []).filter((zone) => zone.tunnelCapable);
-  const tunnelAccounts = (accountsQuery.data ?? []).filter((account) => account.enabled && account.tunnelCapable);
-  const capable = tunnelZones.length > 0 || tunnelAccounts.length > 0;
+  const tunnelZones = (zonesQuery.data ?? []).filter(
+    (zone) => zone.tunnelCapable && zone.accountId === accountId,
+  );
+  const account = (accountsQuery.data ?? []).find((item) => item.id === accountId);
+  const capable = tunnelZones.length > 0 || Boolean(account?.enabled && account.tunnelCapable);
+  const rows = (tunnelsQuery.data ?? []).filter((tunnel) =>
+    accountId
+      ? tunnel.credentialId === accountId
+      : !tunnel.credentialId || !accountIds.includes(tunnel.credentialId),
+  );
+  const nodesQuery = useQuery({ queryKey: ['hubs'], queryFn: fetchHubs, retry: false });
+  const usedBy = (tunnelId: string) =>
+    (nodesQuery.data ?? [])
+      .filter((node) => node.tunnelId === tunnelId)
+      .map((node) => node.name)
+      .join('、') || '—';
   const remoteQuery = useQuery({
     queryKey: ['tunnels', 'remote', drawer?.credentialId ?? ''],
     queryFn: () => listRemoteTunnels(drawer!.credentialId),
@@ -125,7 +143,7 @@ export function Tunnels({
       token: '',
       zoneId: '',
       subdomain: '',
-      credentialId: '',
+      credentialId: accountId ?? '',
       remoteKey: '',
       busy: false,
       error: null,
@@ -249,6 +267,7 @@ export function Tunnels({
           created = await createTunnel({ ...input, token: drawer.token.trim() });
         }
         queryClient.setQueryData<Tunnel[]>(['tunnels'], (old) => [...(old ?? []), created]);
+        onCreated?.(created);
         toast.show({
           message:
             source === 'provision'
@@ -325,12 +344,12 @@ export function Tunnels({
       }),
     },
     {
-      key: 'updatedAt',
-      type: 'time',
+      key: 'nodes',
+      type: 'text',
+      header: zh.tunnels.colNodes,
       width: '148px',
-      header: zh.tunnels.colUpdated,
       priority: 'low',
-      value: (tunnel) => formatAbsoluteTime(tunnel.updatedAt),
+      value: (tunnel) => usedBy(tunnel.id),
     },
     { key: 'actions', type: 'actions', header: '' },
   ];
@@ -345,8 +364,6 @@ export function Tunnels({
 
   return (
     <Stack gap={4}>
-      <Banner tone="info" title={zh.tunnels.noticeTitle} description={zh.tunnels.notice} />
-
       {tunnelsQuery.error ? (
         <Banner
           tone="danger"
@@ -359,7 +376,7 @@ export function Tunnels({
       ) : null}
 
       <Table
-        rows={tunnelsQuery.isLoading ? undefined : (tunnelsQuery.data ?? [])}
+        rows={tunnelsQuery.isLoading ? undefined : rows}
         columns={columns}
         rowKey={(tunnel) => tunnel.id}
         objectLabel={zh.tunnels.colName}
@@ -367,18 +384,6 @@ export function Tunnels({
           icon: 'globe',
           title: zh.tunnels.emptyTitle,
           description: zh.tunnels.emptyHint,
-          ...(hideEmptyAction
-            ? {}
-            : {
-                action: (
-                  <Button
-                    label={actionLabel(action('tunnel.create'))}
-                    variant="primary"
-                    icon="plus"
-                    onClick={openCreate}
-                  />
-                ),
-              }),
         }}
         rowActions={() => [action('tunnel.update'), action('tunnel.delete')]}
         onRowAction={(ref, tunnel) => handleAction(ref, tunnel)}
@@ -425,25 +430,15 @@ export function Tunnels({
             !capable &&
             !zonesQuery.isLoading &&
             !accountsQuery.isLoading ? (
-              <Banner tone="info" title={zh.tunnels.addSourceManual} description={zh.tunnels.noCapableCredential} />
+              <Banner
+                tone="info"
+                title={zh.tunnels.addSourceManual}
+                description={accountId ? zh.tunnels.noCapableCredential : zh.tunnels.unlinkedManualHint}
+              />
             ) : null}
 
             {effectiveSource(activeDrawer) === 'import' ? (
               <>
-                <Field id="tunnel-credential" label={zh.tunnels.credentialLabel} required>
-                  <Select
-                    id="tunnel-credential"
-                    value={activeDrawer.credentialId}
-                    placeholder={zh.tunnels.credentialPlaceholder}
-                    options={tunnelAccounts.map((account) => ({
-                      value: account.id,
-                      label: account.accountName ? `${account.name} · ${account.accountName}` : account.name,
-                    }))}
-                    onChange={(credentialId) =>
-                      setDrawer((prev) => (prev ? { ...prev, credentialId, remoteKey: '', error: null } : prev))
-                    }
-                  />
-                </Field>
                 {activeDrawer.credentialId ? (
                   remoteQuery.isLoading ? (
                     <span className="ui-muted">{zh.tunnels.remoteLoading}</span>

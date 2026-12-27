@@ -362,6 +362,8 @@ export const tunnelSchema = z.object({
   cfTunnelId: z.string().nullable().default(null),
   /** managed 时是否由面板代建了 CNAME（删除清理时一并删除） */
   hasDnsRecord: z.boolean().default(false),
+  /** 建 / 导入该隧道的「设置 → 账号」条目 id（UI 按账号归类）；手工隧道为 null */
+  credentialId: z.string().nullable().default(null),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });

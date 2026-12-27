@@ -211,7 +211,7 @@ describe('一键建隧道', () => {
     const tunnel = (JSON.parse(text) as {
       tunnel: { id: string; hostname: string; managed: boolean; hasDnsRecord: boolean; cfTunnelId: string };
     }).tunnel;
-    expect(tunnel).toMatchObject({ hostname: `hub-a.${ZONE}`, managed: true, hasDnsRecord: true });
+    expect(tunnel).toMatchObject({ hostname: `hub-a.${ZONE}`, managed: true, hasDnsRecord: true, credentialId: id });
 
     const created = cf.calls.find((call) => call.method === 'POST' && call.path.endsWith('/cfd_tunnel'));
     expect(created?.body).toEqual({ name: `khc-hub-a.${ZONE}`, config_src: 'cloudflare' });
@@ -385,7 +385,7 @@ describe('删除与清理', () => {
       body: { name: '手工', hostname: `manual.${ZONE}`, originPort: 8880, token: 'manual-token-0123456789abcdef' },
     });
     const tunnel = ((await created.json()) as { tunnel: { id: string; managed: boolean } }).tunnel;
-    expect(tunnel.managed).toBe(false);
+    expect(tunnel).toMatchObject({ managed: false, credentialId: null });
     const res = await req(`/tunnels/${tunnel.id}?cleanup=1`, { method: 'DELETE' });
     expect(await res.json()).toEqual({ ok: true, cleaned: false });
     expect(cf.calls).toEqual([]);

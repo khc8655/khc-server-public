@@ -291,7 +291,7 @@ export interface SshKeyRepo {
 export interface TunnelCfRefs {
   cfTunnelId: string | null;
   cfAccountId: string | null;
-  /** 「设置 → 账号」凭据 id，清理时用它的 Token */
+  /** 「设置 → Cloudflare」凭据 id，清理时用它的 Token */
   credentialId: string | null;
   zoneId: string | null;
   /** 面板代建的 CNAME 记录 id（导入的隧道为 null，清理时不删 DNS） */

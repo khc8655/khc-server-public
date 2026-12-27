@@ -320,7 +320,7 @@ async function renderRoute(path: string) {
 }
 
 describe('C3 页面', () => {
-  it('全局 /certs 暗路由 302 到设置页证书 Tab；裸 /settings 默认落在域名管理（P3）', async () => {
+  it('全局 /certs 暗路由 302 到设置页证书 Tab；裸 /settings 默认落在 Cloudflare 域名视图（P3）', async () => {
     const router = await renderRoute('/certs');
     expect(await screen.findByRole('heading', { name: '设置' })).toBeTruthy();
     expect((await screen.findAllByText('blog-cert')).length).toBeGreaterThan(0);
@@ -330,7 +330,7 @@ describe('C3 页面', () => {
     await renderRoute('/settings');
     expect(await screen.findByRole('heading', { name: '设置' })).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '域名管理' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: '域名' }).getAttribute('aria-pressed')).toBe('true');
     });
   });
 
@@ -355,14 +355,14 @@ describe('C3 页面', () => {
     await renderRoute('/settings?tab=domains');
     expect(await screen.findByRole('heading', { name: '设置' })).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '域名管理' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: '域名' }).getAttribute('aria-pressed')).toBe('true');
     });
 
     cleanup();
     await renderRoute('/settings?tab=cloudflare');
     expect(await screen.findByRole('heading', { name: '设置' })).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '账号' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Cloudflare' }).getAttribute('aria-pressed')).toBe('true');
     });
 
     cleanup();

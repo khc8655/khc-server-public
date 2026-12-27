@@ -23,6 +23,7 @@ const baseTunnel = {
   managed: true,
   cfTunnelId: 'cf-1',
   hasDnsRecord: true,
+  credentialId: 'cf_cred',
   createdAt: 1,
   updatedAt: 1,
 };
@@ -99,13 +100,13 @@ function stubApi() {
   );
 }
 
-function renderPage(createSignal = 0) {
+function renderPage(createSignal = 0, accountId: string | null = 'cf_cred') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = (signal: number) => (
     <QueryClientProvider client={client}>
       <ToastContextProvider value={{ show: showToast }}>
         <ErrorNoticeContextProvider value={{ show: vi.fn(), showError: vi.fn() }}>
-          <Tunnels createSignal={signal} />
+          <Tunnels accountId={accountId} accountIds={['cf_cred']} createSignal={signal} />
         </ErrorNoticeContextProvider>
       </ToastContextProvider>
     </QueryClientProvider>
@@ -161,7 +162,6 @@ describe('设置 · 隧道', () => {
     await screen.findByText('还没有隧道配置');
     page.openCreate();
     fireEvent.click(await screen.findByRole('button', { name: '从 Cloudflare 导入' }));
-    pick(/Cloudflare 凭据/, /主凭据 · 主账号/);
     await waitFor(() => expect(screen.getByRole('combobox', { name: /选择隧道/ })).toBeTruthy());
     fireEvent.click(screen.getByRole('combobox', { name: /选择隧道/ }));
     expect((screen.getByRole('option', { name: /web/ }) as HTMLButtonElement).disabled).toBe(true);
@@ -175,12 +175,12 @@ describe('设置 · 隧道', () => {
     });
   });
 
-  it('凭据无隧道权限：只能手工填写，出现 Token 输入框与补权限提示', async () => {
+  it('账号无隧道权限：只能手工填写，出现 Token 输入框与补权限提示', async () => {
     capable = false;
     const page = renderPage();
     await screen.findByText('还没有隧道配置');
     page.openCreate();
-    await screen.findByText(/还没有带隧道权限的 Cloudflare 凭据/);
+    await screen.findByText(/还没有带隧道权限的账号/);
     expect(screen.queryByRole('group', { name: '添加方式' })).toBeNull();
     expect(screen.getByLabelText(/Cloudflare Tunnel Token/)).toBeTruthy();
   });
