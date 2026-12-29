@@ -6,6 +6,8 @@ hash_password 动作、status。
 
 from __future__ import annotations
 
+import http.client
+import http.server
 import json
 import os
 import ssl
@@ -291,6 +293,11 @@ class RenderTestBase(unittest.TestCase):
         self.runner = CaddyRunner()
         self.adapter = CaddySite()
         self.ctx = Ctx(self.paths, command_runner=self.runner)
+        # 探测用到的本机回环与 Caddy 指标一律打桩，单测不碰开发机端口。
+        for name, value in (("_loopback_address", None), ("_caddy_metrics_text", "")):
+            patcher = mock.patch.object(self.adapter, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -408,7 +415,7 @@ class SchemaTests(unittest.TestCase):
         adapter = CaddySite()
         self.assertEqual(adapter.name, APP_NAME)
         self.assertEqual(adapter.name, "caddy-site")
-        self.assertEqual(adapter.version, "1.2.0")
+        self.assertEqual(adapter.version, "1.2.1")
         self.assertEqual(adapter.api, 1)
         self.assertTrue(adapter.requires_root)
         self.assertIsInstance(adapter, Adapter)
@@ -1309,7 +1316,7 @@ class LoaderTests(unittest.TestCase):
         names = [adapter.name for adapter in adapters]
         self.assertEqual(names, ["caddy-site"])
         adapter = adapters[0]
-        self.assertEqual(adapter.version, "1.2.0")
+        self.assertEqual(adapter.version, "1.2.1")
         self.assertTrue(adapter.requires_root)
         self.assertEqual(adapter.ports, [])
 
@@ -1915,6 +1922,78 @@ class StatusHealthTests(RenderTestBase):
         self.assertEqual(health[0]["state"], "ok")
         self.assertEqual(health[0]["status"], 200)
         self.assertEqual(health[0]["upstreams"], ["10.99.0.2:8080"])
+
+    def test_https_site_is_probed_via_loopback_with_domain_url(self) -> None:
+        self._write_applied(config(site(name="hairpin", domain="a.example.com", listenPort=8443)))
+        probe = {"state": "ok", "status": 401, "latencyMs": 1, "error": None}
+        with mock.patch.object(self.adapter, "_loopback_address", return_value="127.0.0.1"):
+            with mock.patch.object(self.adapter, "_probe_url", return_value=probe) as mocked:
+                self.adapter.status(self.ctx)
+                time.sleep(0.05)
+        self.assertEqual(mocked.call_args.args, ("https://a.example.com:8443/",))
+        self.assertEqual(mocked.call_args.kwargs, {"connect": "127.0.0.1"})
+
+    def test_unhealthy_upstreams_come_from_caddy_metrics_zero_only(self) -> None:
+        self._write_applied(
+            config(site(name="multi", upstream="", upstreams=["127.0.0.1:8887", "10.99.0.2:8080", "app.internal:80"]))
+        )
+        metrics = (
+            "# TYPE caddy_reverse_proxy_upstreams_healthy gauge\n"
+            'caddy_reverse_proxy_upstreams_healthy{upstream="127.0.0.1:8887"} 1\n'
+            'caddy_reverse_proxy_upstreams_healthy{upstream="10.99.0.2:8080"} 0\n'
+            'caddy_reverse_proxy_upstreams_healthy{upstream="app.internal:80"} 0\n'
+        )
+        probe = {"state": "ok", "status": 200, "latencyMs": 1, "error": None}
+        with mock.patch.object(self.adapter, "_caddy_metrics_text", return_value=metrics):
+            with mock.patch.object(self.adapter, "_probe_url", return_value=probe):
+                entry = self.adapter.status(self.ctx)["siteHealth"][0]
+        self.assertEqual(entry["unhealthyUpstreams"], ["10.99.0.2:8080", "app.internal:80"])
+
+    def test_missing_caddy_metrics_adds_no_upstream_verdict(self) -> None:
+        self._write_applied(config(site(name="plain", upstream="", upstreams=["127.0.0.1:8887"])))
+        probe = {"state": "ok", "status": 200, "latencyMs": 1, "error": None}
+        with mock.patch.object(self.adapter, "_probe_url", return_value=probe):
+            entry = self.adapter.status(self.ctx)["siteHealth"][0]
+        self.assertNotIn("unhealthyUpstreams", entry)
+
+    def test_dial_address_matches_caddy_metric_labels(self) -> None:
+        dial = caddy_site_mod._dial_address
+        self.assertEqual(dial("127.0.0.1:8887"), "127.0.0.1:8887")
+        self.assertEqual(dial("http://svc:8080"), "svc:8080")
+        self.assertEqual(dial("https://svc"), "svc:443")
+        self.assertEqual(dial("svc"), "svc:80")
+
+    def test_pinned_probe_connects_to_address_and_keeps_domain_as_host(self) -> None:
+        seen: list[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(handler) -> None:  # noqa: N805
+                seen.append(handler.headers["Host"])
+                handler.send_response(401)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+
+            def log_message(handler, *args) -> None:  # noqa: N805
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+
+        class Plain(http.client.HTTPConnection):
+            """用明文连接代替 TLS：这里验证的是「连到回环、Host 仍是域名」。"""
+
+            default_port = 443
+
+            def __init__(self, netloc: str, *, context=None, **kwargs) -> None:
+                super().__init__(netloc, **kwargs)
+
+        with mock.patch.object(http.client, "HTTPSConnection", Plain):
+            result = self.adapter._probe_url(f"https://hairpin.example.invalid:{port}/", connect="127.0.0.1")
+        self.assertEqual((result["state"], result["status"]), ("ok", 401))
+        self.assertEqual(seen, [f"hairpin.example.invalid:{port}"])
 
     def test_site_health_carries_checked_at_and_3s_timeout(self) -> None:
         # 单站点探测超时回到 3 秒；每条结果带探测完成时间，SWR 返回旧缓存时前端据此判断新旧

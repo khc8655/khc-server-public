@@ -74,16 +74,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Iterable, Mapping, Optional
@@ -108,7 +111,7 @@ from khc.util import (
 )
 
 APP_NAME = "caddy-site"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 CADDY_BIN = "caddy"
 CADDY_UNIT = "caddy.service"
 # 证书文件属主：Caddy 可能以非 root 用户运行（发行版 unit 默认 User=caddy）。
@@ -134,6 +137,12 @@ HEALTH_CACHE_TTL = 15.0
 HEALTH_STALE_TTL = 300.0
 HEALTH_COLD_WAIT = 0.4
 HEALTH_MAX_WORKERS = 4
+#: Caddy admin 接口默认带上游健康指标；没配健康检查的上游恒为 1，所以只采信 0。
+CADDY_METRICS_URL = "http://127.0.0.1:2019/metrics"
+CADDY_METRICS_MAX_BYTES = 1024 * 1024
+UNHEALTHY_UPSTREAM_RE = re.compile(
+    r'(?m)^caddy_reverse_proxy_upstreams_healthy\{upstream="([^"]*)"\}\s+0(?:\.0+)?\s*$'
+)
 # 401/403 说明上游与鉴权层均正常响应（例如带登录 Key 或 BasicAuth 的面板），不报 warn
 _AUTH_OK_STATUSES = frozenset({401, 403})
 
@@ -1203,6 +1212,34 @@ def _is_tls_verify_error(exc: BaseException) -> bool:
 # ---------------------------------------------------------------------------
 # 模式影响（适配器自己的知识；Worker 只汇总渲染）
 # ---------------------------------------------------------------------------
+
+
+def _pinned_opener(host: str, address: str, context: Optional[ssl.SSLContext]) -> urllib.request.OpenerDirector:
+    """连接固定到 address，SNI 与 Host 仍是 host（等价 curl --resolve）；跳转到别的主机时照常解析。"""
+
+    class _Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req: Any) -> Any:
+            def build(netloc: str, **kwargs: Any) -> http.client.HTTPSConnection:
+                connection = http.client.HTTPSConnection(netloc, **kwargs)
+                if connection.host.lower() == host.lower():
+                    connection._create_connection = (  # type: ignore[attr-defined]  # noqa: SLF001
+                        lambda target, *args: socket.create_connection((address, target[1]), *args)
+                    )
+                return connection
+
+            return self.do_open(build, req, context=context)
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _Handler())
+
+
+def _dial_address(upstream: str) -> str:
+    """上游配置 → Caddy 指标里的拨号地址（去掉 scheme，补默认端口）。"""
+
+    scheme, separator, rest = upstream.partition("://")
+    address = (rest if separator else upstream).split("/", 1)[0]
+    if re.search(r":\d+$", address):
+        return address
+    return f"{address}:{443 if separator and scheme == 'https' else 80}"
 
 
 def _site_upstreams(site: Mapping[str, Any]) -> list[str]:
@@ -2712,6 +2749,7 @@ class CaddySite(Adapter):
         insecure: bool,
         timeout: float,
         headers: Optional[Mapping[str, str]] = None,
+        connect: Optional[str] = None,
     ) -> int:
         context = ssl._create_unverified_context() if insecure else None  # noqa: SLF001 - 标准库接口
         request = urllib.request.Request(
@@ -2719,8 +2757,35 @@ class CaddySite(Adapter):
             method=method,
             headers={"User-Agent": f"khc-agent/{VERSION}", **(headers or {})},
         )
+        if connect:
+            opener = _pinned_opener(urllib.parse.urlsplit(url).hostname or "", connect, context)
+            with opener.open(request, timeout=timeout) as response:
+                return int(response.status)
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310
             return int(response.status)
+
+    @staticmethod
+    def _loopback_address(port: int) -> Optional[str]:
+        """Caddy 在本机回环上接这个端口时返回回环地址；否则 None（按域名探测）。"""
+
+        for address in ("127.0.0.1", "::1"):
+            try:
+                with socket.create_connection((address, port), timeout=0.5):
+                    return address
+            except OSError:
+                continue
+        return None
+
+    def _unhealthy_dial_addresses(self) -> set[str]:
+        return set(UNHEALTHY_UPSTREAM_RE.findall(self._caddy_metrics_text()))
+
+    def _caddy_metrics_text(self) -> str:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(CADDY_METRICS_URL, timeout=1.0) as response:
+                return response.read(CADDY_METRICS_MAX_BYTES).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 - admin 接口关闭或旧版本：当作没有指标
+            return ""
 
     @staticmethod
     def _probe_error(exc: BaseException) -> str:
@@ -2731,10 +2796,12 @@ class CaddySite(Adapter):
         url: str,
         timeout: float = HEALTH_TIMEOUT,
         headers: Optional[Mapping[str, str]] = None,
+        connect: Optional[str] = None,
     ) -> dict[str, Any]:
         """HEAD -> GET 探测；TLS 证书校验失败（自签/internal）记为 warn。"""
 
         started = time.monotonic()
+        pinned = {"connect": connect} if connect else {}
 
         def result(state: str, status: Optional[int] = None, error: Optional[str] = None) -> dict[str, Any]:
             return {
@@ -2745,7 +2812,7 @@ class CaddySite(Adapter):
             }
 
         try:
-            status = self._http_status(url, "HEAD", insecure=False, timeout=timeout, headers=headers)
+            status = self._http_status(url, "HEAD", insecure=False, timeout=timeout, headers=headers, **pinned)
             if _is_probe_ok_status(status):
                 return result("ok", status)
             return result("warn", status, f"HTTP {status}")
@@ -2759,7 +2826,7 @@ class CaddySite(Adapter):
                     pass
             if code in (405, 501):  # 某些服务不支持 HEAD
                 try:
-                    status = self._http_status(url, "GET", insecure=False, timeout=timeout, headers=headers)
+                    status = self._http_status(url, "GET", insecure=False, timeout=timeout, headers=headers, **pinned)
                     if _is_probe_ok_status(status):
                         return result("ok", status)
                     return result("warn", status, f"HTTP {status}")
@@ -2785,7 +2852,7 @@ class CaddySite(Adapter):
                 return result("down", None, self._probe_error(exc))
             # 自签/internal 证书：退回不校验证书再试一次，能连通即 warn。
             try:
-                status = self._http_status(url, "GET", insecure=True, timeout=timeout, headers=headers)
+                status = self._http_status(url, "GET", insecure=True, timeout=timeout, headers=headers, **pinned)
                 return result("warn", status, "TLS 证书校验失败（自签/internal 证书）")
             except urllib.error.HTTPError as exc2:
                 try:
@@ -2911,6 +2978,13 @@ class CaddySite(Adapter):
                     futures = [pool.submit(_probe_one, idx, raw) for idx, raw in enumerate(sites)]
                     for future in futures:
                         future.result()
+            unhealthy = self._unhealthy_dial_addresses()
+            if unhealthy:
+                with self._health_lock:
+                    for idx, raw in enumerate(sites):
+                        down = [u for u in _site_upstreams(raw) if _dial_address(u) in unhealthy]
+                        if down and (_text(raw.get("kind")) or "proxy") == "proxy":
+                            partial_results[idx]["unhealthyUpstreams"] = down
         finally:
             with self._health_lock:
                 if self._health_inflight is inflight:
@@ -2987,7 +3061,10 @@ class CaddySite(Adapter):
             entry.update(self._probe_url(f"http://{netloc}{probe_path}", headers={"Host": domain}))
         else:
             netloc = domain if int(port) == default_port else f"{domain}:{int(port)}"
-            entry.update(self._probe_url(f"https://{netloc}{probe_path}"))
+            # 节点从公网绕回自己常常不通（云上 NAT / IPv6 回环），改连本机回环，证书仍按域名校验。
+            address = self._loopback_address(int(port))
+            pinned = {"connect": address} if address else {}
+            entry.update(self._probe_url(f"https://{netloc}{probe_path}", **pinned))
         return entry
 
     # ------------------------------------------------------------------

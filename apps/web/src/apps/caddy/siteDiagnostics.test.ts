@@ -96,6 +96,35 @@ describe('diagnoseSiteIssues', () => {
     expect(issues[0]?.summary).toContain('10.99.0.4');
   });
 
+  it('没有任何 HTTP 响应时给出节点的原始错误，不归咎于上游', () => {
+    const error = '<urlopen error _ssl.c:984: The handshake operation timed out>';
+    const issues = diagnoseSiteIssues({
+      rows: [{ site: site(), health: health({ error }) }],
+      ops: {},
+      backendContext: {},
+    });
+    expect(issues[0]?.code).toBe('site_unreachable');
+    expect(issues[0]?.summary).toContain('handshake operation timed out');
+    expect(issues[0]?.summary).not.toContain('127.0.0.1:8787');
+  });
+
+  it('Caddy 判定上游不健康：站点仍能访问时也列出是哪一个', () => {
+    const issues = diagnoseSiteIssues({
+      rows: [
+        {
+          site: site({ upstreams: ['127.0.0.1:8787', '127.0.0.1:8788'] }),
+          health: health({ state: 'ok', status: 200, error: null, unhealthyUpstreams: ['127.0.0.1:8788'] }),
+        },
+      ],
+      ops: {},
+      backendContext: {},
+    });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.code).toBe('caddy_upstream_unhealthy');
+    expect(issues[0]?.statusLabel).toBe('上游异常');
+    expect(issues[0]?.summary).toContain('127.0.0.1:8788');
+  });
+
   it('健康站点与已停用站点不进入排查列表', () => {
     const issues = diagnoseSiteIssues({
       rows: [
