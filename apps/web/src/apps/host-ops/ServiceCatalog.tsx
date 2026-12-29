@@ -18,7 +18,7 @@ import { Table, Truncate, type ColumnDef, type TableEmpty, type Tone } from '../
 import { HOST_GUIDE } from './serviceGuide';
 import { serviceRowTone } from './serviceStatus';
 
-export type ServiceView = 'managed' | 'common' | 'slim';
+export type ServiceView = 'managed' | 'common' | 'vendor' | 'slim';
 
 export type CatalogCommandVerb = 'start' | 'stop' | 'restart' | 'reset-failed';
 

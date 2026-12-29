@@ -17,7 +17,7 @@
   - `cron.set` 可写任意 crontab 行 → 带外升级为任意命令执行；
   - `fw.apply` 可改动 Peer 防火墙（`E_LOCKOUT` 护栏与 60s 回滚只防误锁死，拦不住故意放行）。
 - **本设计的真实价值**：无守护进程、无交互式 shell、动作全审计、脚本与公钥不可被 Hub 远程覆盖——攻击成本与留痕显著高于 B1（免安装 SSH = 完整 shell）；**不是**把"Hub 失陷"降为无害。
-- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`、`ssh.set-auth`），直接拒绝 `cron.set`、`fw.*`、`svc.start/stop`、`pkg.check/add-repo/upgrade`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
+- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`、`ssh.set-auth`），直接拒绝 `cron.set`、`fw.*`、`svc.start/stop`、`pkg.check/add-repo/upgrade`、`vendor.disable/enable/uninstall`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
 - **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。
 - 原「`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件」待办**撤销**（2026-11-30），不再实施。
 
@@ -100,6 +100,9 @@ Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可�
 | `pkg.status` | 读 | `{ unit }` | 仅 `caddy.service` / `cloudflared[@*].service`（ADR-0028）：已装与候选版本、是否有软件源、能否添加、上次升级结果；不联网 |
 | `pkg.check` / `pkg.add-repo` | 写 | `{ unit }` | 长任务，仅 Hub `self` + `root`。`check` 执行 `apt-get update`；`add-repo` 仅给没有源的 cloudflared 写入 Cloudflare 官方源 |
 | `pkg.upgrade` | 写 | `{ unit, version, controlPort? }` | 长任务，仅 Hub `self` + `root`。`version` 必须等于当前候选版本；保留现有配置；服务没有恢复运行时换回原二进制（软件包记录仍是新版本）。控制通道服务的重启与检查脱离 Agent 执行，返回 `delayed: true` |
+| `vendor.list` | 读 | — | 本机检测到的云厂商预装组件（ADR-0029）：单元、残留进程、可用的卸载途径与不能卸载的原因。清单以 `khc_host.py` 为准 |
+| `vendor.disable` / `vendor.enable` | 写 | `{ id }` | 长任务，仅 Hub `self` + `root`；对组件单元 `systemctl disable/enable --now`，回读进程是否仍在 |
+| `vendor.uninstall` | 写 | `{ id, confirm }` | 长任务，仅 Hub `self` + `root`；`confirm` 须等于 `id`。只用 `snap remove`、`apt-get purge`（连带删除其他包时拒绝）或节点上属 root 且他人不可写的厂商脚本；不下载脚本、不删目录 |
 | `svc.slim-list` | 读 | — | 只返回 12 项保守白名单（`docs/plans/host-ops-toolbox-2026-11-26.md` §4.1）中本机存在的单元组、内存（`MemoryCurrent`）与运行状态；存在 snap 应用或无法核实时对 `snapd` 标 `blocked=true` |
 | `svc.logs` | 读 | `{ unit, user?, lines≤200 }` | `journalctl` 尾读（带 `user` 时按 `_UID` + `_SYSTEMD_USER_UNIT` 读应用用户日志），默认 100、上限 200 行 |
 | `svc.restart` | 写 | `{ unit, user? }` | 受保护单元拒绝；带 `user`（仅限 `khc-app-*`）时通过 `runuser` 调 `systemctl --user restart`；重启后回读 `is-active`。控制通道单元经 `systemd-run` 延迟 2 秒执行，先返回 `delayed: true` |
@@ -158,7 +161,7 @@ Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化
 |---|---|---|---|
 | 状态（CPU/内存/磁盘/服务/运行时长） | 只读 | `snapshot` | 状态带；内存 → 进程段，磁盘 → 清理与优化，服务 → 服务段 |
 | 进程 | 只读 | `snapshot{processes,sort:"mem",limit:10}` | 只看内存占用前 10；点行看详情（名称、PID、用户、CPU、内存、启动时间、完整命令）；不提供结束进程 |
-| 服务 | 看日志 + 重启 | `svc.catalog`（旧脚本回落 `svc.list`） / `svc.logs` / `logs.errors` / `svc.restart` | 无启动/停止、升级、精简、停用/启用、清除失败状态 |
+| 服务 | 看日志 + 重启 | `svc.catalog`（旧脚本回落 `svc.list`） / `svc.logs` / `logs.errors` / `svc.restart` | 无启动/停止、升级、云厂商组件、精简、停用/启用、清除失败状态 |
 | 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |
 | 优化 | 写 | `tune.swap` / `tune.bbr` | Swap 开启/关闭走 L2 确认（关闭前 Peer 脚本侧校验可用内存余量，不足 `E_CONFLICT`）；`call_task` 经 SSH 时沿用长任务超时（`tune.swap` 900s，其余 180s） |
 | SSH 访问与公钥 | 读 + 写 | `keys.list` / `keys.add` / `keys.remove` / `ssh.set-auth` | 扫描本机可登录用户、管理 `authorized_keys`、受限公钥标注与安全开关密码登录；Hub 运维公钥受保护 |
@@ -282,7 +285,7 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 | `E_CONFLICT` | 防火墙已被他处修改 | 刷新后重试 |
 | `E_UNSUPPORTED` | 无 nft | 防火墙功能不可用 |
 | `E_COMMAND_TOO_LONG` | 接入命令超过单参数上限 | 升级 Hub 的 Agent 后重新生成 |
-| `E_PEER_FORBIDDEN` | Peer 目标调用了仅限 Hub `self` 的动词（防火墙、定时任务、服务启停、升级与精简、清除失败状态等） | 说明该操作仅限 Hub 本机；Peer 面板本就不提供入口（§4.3） |
+| `E_PEER_FORBIDDEN` | Peer 目标调用了仅限 Hub `self` 的动词（防火墙、定时任务、服务启停、升级与精简、云厂商组件、清除失败状态等） | 说明该操作仅限 Hub 本机；Peer 面板本就不提供入口（§4.3） |
 
 `fw.apply` 与 `tune.swap` / `tune.journal-vacuum` / `tune.apt-clean` 可能超过 6 秒：走既有 `call_task`（mode=task），UI 轮询任务结果（见 `docs/host-ops-async.md`）。
 

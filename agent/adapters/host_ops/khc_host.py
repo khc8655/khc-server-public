@@ -63,6 +63,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -78,7 +79,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.15.0"
+SCRIPT_VERSION = "1.16.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -209,6 +210,10 @@ PUBLIC_VERBS = (
     "pkg.check",
     "pkg.add-repo",
     "pkg.upgrade",
+    "vendor.list",
+    "vendor.disable",
+    "vendor.enable",
+    "vendor.uninstall",
     "self.upgrade",
 )
 WRITE_VERBS = (
@@ -232,10 +237,13 @@ WRITE_VERBS = (
     "pkg.check",
     "pkg.add-repo",
     "pkg.upgrade",
+    "vendor.disable",
+    "vendor.enable",
+    "vendor.uninstall",
     "self.upgrade",
 )
 # Peer 模式（authorized_keys 强制追加 --peer）仅放行只读动词 + 下列安全写动词，
-# 其余写动词（fw.* / cron.set / cleanup / svc.start / svc.stop / svc.disable / svc.enable / svc.reset-failed / pkg.check / pkg.add-repo / pkg.upgrade）
+# 其余写动词（fw.* / cron.set / cleanup / svc.start / svc.stop / svc.disable / svc.enable / svc.reset-failed / pkg.check / pkg.add-repo / pkg.upgrade / vendor.disable / vendor.enable / vendor.uninstall）
 # 以及内部动词 __fw_rollback 均由 Peer 本地脚本直接拒绝（防 Hub 被攻破后横向接管 Peer）。
 PEER_SAFE_WRITE_VERBS = frozenset(
     {
@@ -343,6 +351,8 @@ APT_AVAILABLE: Optional[bool] = None
 PKG_BIN_DIR = "/usr/bin"
 KEYRING_DIR = "/usr/share/keyrings"
 APT_SOURCES_DIR = "/etc/apt/sources.list.d"
+VENDOR_ROOT = "/"
+VENDOR_OWNER_UID = 0
 TUNE_USE_SYSTEMD_RUN: Optional[bool] = None
 DISK_FREE_OVERRIDE: Optional[int] = None
 UPGRADE_PUBKEY_B64: Optional[str] = None
@@ -4436,6 +4446,336 @@ def pkg_upgrade_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
     return ok(data)
 
 
+# ---------------------------------------------------------------------------
+# vendor.list / disable / enable / uninstall：云厂商预装组件（ADR-0029）
+# ---------------------------------------------------------------------------
+
+# 清单制：单元名、进程目录、卸载途径全部写死，不接受调用方给路径。
+# 不收 cloud-init、qemu-guest-agent、GCP guest agent、walinuxagent：停掉可能无法登录或开机异常。
+VENDOR_COMPONENTS: tuple[Mapping[str, Any], ...] = (
+    {
+        "id": "aliyun-security",
+        "units": ("aegis.service",),
+        "paths": ("/usr/local/aegis/",),
+    },
+    {
+        "id": "aliyun-assist",
+        "units": ("aliyun.service", "assist_daemon.service"),
+        "paths": ("/usr/local/share/aliyun-assist/", "/usr/local/share/assist-daemon/"),
+        "packages": ("aliyun-assist",),
+    },
+    {
+        "id": "tencent-security",
+        "units": (),
+        "paths": ("/usr/local/qcloud/YunJing/",),
+        "scripts": ("/usr/local/qcloud/YunJing/uninst.sh",),
+    },
+    {
+        "id": "tencent-monitor",
+        "units": (),
+        "paths": ("/usr/local/qcloud/monitor/", "/usr/local/qcloud/stargate/"),
+        "scripts": (
+            "/usr/local/qcloud/monitor/barad/admin/uninstall.sh",
+            "/usr/local/qcloud/stargate/admin/uninstall.sh",
+        ),
+    },
+    {
+        "id": "tencent-tat",
+        "units": ("tat_agent.service",),
+        "paths": ("/usr/local/qcloud/tat_agent/",),
+    },
+    {
+        "id": "huawei-security",
+        "units": ("hostguard.service",),
+        "paths": ("/usr/local/hostguard/",),
+        "packages": ("hostguard",),
+    },
+    {
+        "id": "huawei-monitor",
+        "units": ("uniagent.service",),
+        "paths": ("/usr/local/uniagent/", "/usr/local/uniagentd/", "/usr/local/telescope/"),
+    },
+    {
+        "id": "google-osconfig",
+        "units": ("google-osconfig-agent.service",),
+        "paths": ("/usr/bin/google_osconfig_agent",),
+        "packages": ("google-osconfig-agent",),
+    },
+    {
+        "id": "google-ops",
+        "units": ("google-cloud-ops-agent.service",),
+        "paths": ("/opt/google-cloud-ops-agent/",),
+        "packages": ("google-cloud-ops-agent",),
+    },
+    {
+        "id": "aws-ssm",
+        "units": ("snap.amazon-ssm-agent.amazon-ssm-agent.service", "amazon-ssm-agent.service"),
+        "paths": ("/snap/amazon-ssm-agent/", "/usr/bin/amazon-ssm-agent"),
+        "snaps": ("amazon-ssm-agent",),
+        "packages": ("amazon-ssm-agent",),
+    },
+    {
+        "id": "oracle-agent",
+        "units": (
+            "snap.oracle-cloud-agent.oracle-cloud-agent.service",
+            "snap.oracle-cloud-agent.oracle-cloud-agent-updater.service",
+        ),
+        "paths": ("/snap/oracle-cloud-agent/",),
+        "snaps": ("oracle-cloud-agent",),
+    },
+)
+MAX_VENDOR_PROCESSES = 8
+
+
+def _vendor_path(path: str) -> str:
+    return os.path.join(VENDOR_ROOT, path.lstrip("/"))
+
+
+def _vendor_owns(component: Mapping[str, Any], path: str) -> bool:
+    return any(
+        path.startswith(prefix) if prefix.endswith("/") else path == prefix
+        for prefix in component["paths"]
+    )
+
+
+def _process_executables() -> list[tuple[str, str]]:
+    """(进程名, 可执行文件路径)；相对路径启动的进程靠 /proc/<pid>/exe 认出来。"""
+
+    found: list[tuple[str, str]] = []
+    try:
+        entries = os.listdir(PROC_ROOT)
+    except OSError:
+        return found
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            exe = os.readlink(os.path.join(PROC_ROOT, name, "exe"))
+        except OSError:
+            continue
+        stat_info = read_stat(int(name)) or {}
+        found.append((str(stat_info.get("name") or name), exe))
+    return found
+
+
+def _service_unit_facts() -> dict[str, dict[str, str]]:
+    rc, stdout, stderr = _run(
+        ["systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager"],
+        timeout=15,
+    )
+    if rc != 0:
+        raise HostError("E_UNSUPPORTED", f"systemctl 不可用: {(stderr or stdout).strip()[:200]}")
+    names = [
+        line.split()[0]
+        for line in stdout.splitlines()
+        if line.split() and not line.split()[0].endswith("@.service")
+    ]
+    if not names:
+        return {}
+    _, shown, _ = _run(
+        ["systemctl", "show", *names, "--property=Id,ActiveState,UnitFileState,ExecStart", "--no-pager"],
+        timeout=15,
+    )
+    facts: dict[str, dict[str, str]] = {}
+    for block in shown.split("\n\n"):
+        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        if props.get("Id"):
+            facts[props["Id"]] = props
+    return facts
+
+
+def _vendor_units(component: Mapping[str, Any], facts: Mapping[str, Mapping[str, str]]) -> list[str]:
+    """清单里的单元名，加上 ExecStart 指向厂商目录的单元（节点上的实际单元名可能不同）。"""
+
+    units = []
+    for unit, props in facts.items():
+        if unit.startswith(PROTECTED_SERVICE_PREFIXES) or unit in PROTECTED_SERVICES:
+            continue
+        match = _EXEC_PATH_RE.search(props.get("ExecStart", ""))
+        if unit in component["units"] or (match and _vendor_owns(component, match.group(1))):
+            units.append(unit)
+    return sorted(units)
+
+
+def _vendor_script_safe(path: str) -> bool:
+    """脚本及其上级目录都属 root、别人不可写，且不是符号链接。"""
+
+    current = _vendor_path(path)
+    try:
+        if not stat.S_ISREG(os.lstat(current).st_mode):
+            return False
+        while os.path.abspath(current) != os.path.abspath(VENDOR_ROOT):
+            info = os.lstat(current)
+            if stat.S_ISLNK(info.st_mode) or info.st_uid != VENDOR_OWNER_UID or info.st_mode & 0o022:
+                return False
+            current = os.path.dirname(current)
+    except OSError:
+        return False
+    return True
+
+
+def _installed_packages(packages: Iterable[str]) -> list[str]:
+    installed = []
+    for package in packages:
+        rc, stdout, _ = _run(["dpkg-query", "-W", "-f=${db:Status-Status}", package], timeout=8)
+        if rc == 0 and stdout.strip() == "installed":
+            installed.append(package)
+    return installed
+
+
+def _vendor_uninstall_plan(component: Mapping[str, Any]) -> tuple[Optional[str], list[str], Optional[str]]:
+    """(途径, 目标, 不能卸载的原因)。只用节点上已有的途径。"""
+
+    snaps = [name for name in component.get("snaps", ()) if os.path.isdir(_vendor_path(f"/snap/{name}"))]
+    if snaps:
+        return "snap", snaps, None
+    packages = _installed_packages(component.get("packages", ()))
+    if packages:
+        return "apt", packages, None
+    present = [path for path in component.get("scripts", ()) if os.path.lexists(_vendor_path(path))]
+    if present:
+        if all(_vendor_script_safe(path) for path in present):
+            return "script", present, None
+        return None, [], "卸载脚本的属主或权限不安全，已拒绝执行"
+    return None, [], "节点上没有厂商的卸载途径，只能停用"
+
+
+def _vendor_item(
+    component: Mapping[str, Any],
+    facts: Mapping[str, Mapping[str, str]],
+    executables: list[tuple[str, str]],
+) -> Optional[dict[str, Any]]:
+    units = _vendor_units(component, facts)
+    processes = sorted({name for name, exe in executables if _vendor_owns(component, exe)})
+    scripts = [p for p in component.get("scripts", ()) if os.path.lexists(_vendor_path(p))]
+    if not (units or processes or scripts):
+        return None
+    method, targets, blocked = _vendor_uninstall_plan(component)
+    states = [
+        {
+            "unit": unit,
+            "active": facts[unit].get("ActiveState") or "inactive",
+            "enabled": facts[unit].get("UnitFileState") or "",
+        }
+        for unit in units
+    ]
+    active = any(item["active"] in ("active", "activating", "reloading") for item in states)
+    enabled = any(item["enabled"] in ("enabled", "enabled-runtime", "generated") for item in states)
+    item: dict[str, Any] = {
+        "id": component["id"],
+        "running": active or bool(processes),
+        "units": states,
+        "processes": processes[:MAX_VENDOR_PROCESSES],
+        "canDisable": bool(units) and (active or enabled),
+        "canEnable": bool(units) and not active,
+        "uninstallMethod": method,
+        "uninstallTargets": targets,
+    }
+    if blocked:
+        item["uninstallBlockedReason"] = blocked
+    return item
+
+
+def _vendor_components() -> list[dict[str, Any]]:
+    facts = _service_unit_facts()
+    executables = _process_executables()
+    items = (_vendor_item(component, facts, executables) for component in VENDOR_COMPONENTS)
+    return [item for item in items if item is not None]
+
+
+def vendor_list_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    return ok({"components": _vendor_components()})
+
+
+def _vendor_target(params: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    component_id = _as_text(params.get("id"))
+    component = next((c for c in VENDOR_COMPONENTS if c["id"] == component_id), None)
+    if component is None:
+        raise HostError("E_PROTECTED", f"不在云厂商组件清单内: {component_id or '(空)'}")
+    item = _vendor_item(component, _service_unit_facts(), _process_executables())
+    if item is None:
+        raise HostError("E_INVALID", "本机没有检测到这个组件")
+    return component, item
+
+
+def _vendor_result(component: Mapping[str, Any]) -> dict[str, Any]:
+    """停用和卸载后按实际进程与单元回报，不把命令退出码当成功。"""
+
+    item = _vendor_item(component, _service_unit_facts(), _process_executables())
+    return {
+        "id": component["id"],
+        "present": item is not None,
+        "running": bool(item and item["running"]),
+        "processes": item["processes"] if item else [],
+    }
+
+
+def _vendor_toggle(params: Mapping[str, Any], *, enable: bool) -> dict[str, Any]:
+    component, item = _vendor_target(params)
+    units = [state["unit"] for state in item["units"]]
+    if not units:
+        raise HostError("E_INVALID", "这个组件没有对应的系统服务")
+    op = "enable" if enable else "disable"
+    rc, stdout, stderr = _run_privileged(["systemctl", op, "--now", *units], timeout=90.0)
+    if rc != 0:
+        raise HostError("E_INVALID", f"systemctl {op} --now 失败: {(stderr or stdout).strip()[:300]}")
+    return ok(_vendor_result(component))
+
+
+def vendor_disable_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    return _vendor_toggle(params, enable=False)
+
+
+def vendor_enable_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    return _vendor_toggle(params, enable=True)
+
+
+def vendor_uninstall_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    component, item = _vendor_target(params)
+    if _as_text(params.get("confirm")) != component["id"]:
+        raise HostError("E_BAD_REQUEST", "卸载需要 confirm 等于组件 id")
+    method, targets = item["uninstallMethod"], item["uninstallTargets"]
+    if method is None:
+        raise HostError("E_UNSUPPORTED", item.get("uninstallBlockedReason") or "不支持卸载")
+
+    errors: list[str] = []
+
+    def run(argv: list[str], *, timeout: float, env: Optional[Mapping[str, str]] = None) -> None:
+        # stdin 给空串：脚本若要交互确认会读到 EOF 退出，不会挂住。
+        rc, stdout, stderr = _run_privileged(argv, timeout=timeout, env=env, input_text="")
+        if rc != 0:
+            errors.append(f"{argv[0]} 退出码 {rc}: {(stderr or stdout).strip()[-200:]}")
+
+    if method == "snap":
+        for name in targets:
+            run(["snap", "remove", name], timeout=240.0)
+    elif method == "apt":
+        rc, stdout, stderr = _run(["apt-get", "-s", "purge", *targets], timeout=30)
+        if rc != 0:
+            raise HostError("E_INVALID", f"无法预演卸载: {stderr.strip()[:200]}")
+        others = sorted(
+            {
+                line.split()[1]
+                for line in stdout.splitlines()
+                if line.startswith(("Remv ", "Purg ")) and line.split()[1] not in targets
+            }
+        )
+        if others:
+            raise HostError("E_PROTECTED", f"卸载会连带删除其他软件包（{', '.join(others[:5])}），已取消")
+        run(["apt-get", "purge", "-y", *targets], timeout=300.0, env=APT_NONINTERACTIVE_ENV)
+    else:
+        for path in targets:
+            run(["/bin/bash", _vendor_path(path)], timeout=150.0)
+
+    result = _vendor_result(component)
+    result["method"] = method
+    if errors:
+        if result["present"]:
+            raise HostError("E_INVALID", f"卸载失败: {errors[0][:300]}")
+        result["warning"] = errors[0][:300]
+    return ok(result)
+
+
 def svc_reset_failed_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     """``systemctl reset-failed <unit>``：只清失败标记，不启动也不改服务状态。
 
@@ -6544,6 +6884,10 @@ _VERB_HANDLERS = {
     "ssh.set-auth": ssh_set_auth_verb,
     "svc.list": svc_list_verb,
     "svc.slim-list": svc_slim_list_verb,
+    "vendor.list": vendor_list_verb,
+    "vendor.disable": vendor_disable_verb,
+    "vendor.enable": vendor_enable_verb,
+    "vendor.uninstall": vendor_uninstall_verb,
     "pkg.status": pkg_status_verb,
     "pkg.check": pkg_check_verb,
     "pkg.add-repo": pkg_add_repo_verb,

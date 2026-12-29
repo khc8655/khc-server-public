@@ -52,3 +52,4 @@
 | 0026 | [面板经 Cloudflare API 建隧道，与域名管理共用一条凭据](./ADR-0026-cf-tunnel-provisioning.md) | 已接受 |
 | 0027 | [主机运维按服务目录管理（第一期：启停、重启、日志、端口）](./ADR-0027-host-service-catalog.md) | 已接受 |
 | 0028 | [升级节点上的 Caddy 与 cloudflared](./ADR-0028-service-software-upgrade.md) | 已接受 |
+| 0029 | [清理云厂商预装组件](./ADR-0029-cloud-vendor-cleanup.md) | 已接受 |

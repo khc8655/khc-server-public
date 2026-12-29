@@ -2,6 +2,10 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.70.0] - 2026-12-29
+### Added
+- Hub 本机可查看并清理云厂商预装代理：停用可恢复，卸载需输入组件标识确认（Agent 0.27.0）。
+
 ## [0.69.0] - 2026-12-29
 ### Added
 - Hub 本机的服务详情可检查并升级 Caddy 与 cloudflared，启动失败时换回原程序（Agent 0.26.0）。
@@ -385,15 +389,3 @@
 - Agent `0.12.2`：`tune.swap` 的 `dd` 超时按磁盘速度下限估算（4G 约 341s），子进程回退上限放宽到 900s，避免在 `swapon` 后、写 fstab 前被杀。
 - Agent `0.12.2`：journald 限额配置未变时不再重启 `systemd-journald`。
 - Agent `0.12.2`：「可精简系统服务」列表在 snapd 未运行时改读 `/var/lib/snapd/snaps`，不再调用 `snap list` 经 socket 唤醒 snapd。
-
-## [0.48.1] - 2026-11-27
-### Fixed
-- Agent `0.12.1`：一键 Swap 严格读取 `/etc/fstab`，读失败、非 UTF-8 或为空即中止，不再覆盖成只剩 swap 一行；预演在分配与 `swapoff` 前完成。
-- Agent `0.12.1`：改写 fstab 前备份 `fstab.khc-bak`，写后 `findmnt --verify` 校验失败即恢复原文并回滚本次 `swapon`。
-- Agent `0.12.1`：关闭受管 Swap 前检查「可用内存 − Swap 已用 ≥ 256 MB」，不足时返回 `E_CONFLICT`，避免 `swapoff` 触发 OOM 杀掉 Caddy/Agent。
-
-## [0.48.0] - 2026-11-26
-### Added
-- Agent `0.12.0`：主机运维新增保守白名单 `svc.slim-list`、`svc.disable` 与 `svc.enable`，成组停用/启用非核心系统单元并在 `snap list` 非空时锁定 `snapd`。
-- 主机运维进程与服务表内置常见 Ubuntu/Debian 中文短标与用途建议；进程详情抽屉支持一键跳往「可精简系统服务」停用所属服务。
-

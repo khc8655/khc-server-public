@@ -984,6 +984,36 @@ function mockApi() {
             data: { unit: String(body.params.params.unit), lines: ['2026-11-02T00:00:00+00:00 host caddy[881]: serving'], count: 1 },
           });
         }
+        if (verb === 'vendor.list' && catalogMock) {
+          return json({
+            ok: true,
+            data: {
+              components: [
+                {
+                  id: 'aliyun-security',
+                  running: true,
+                  units: [{ unit: 'aegis.service', active: 'active', enabled: 'enabled' }],
+                  processes: ['AliYunDun'],
+                  canDisable: true,
+                  canEnable: false,
+                  uninstallMethod: null,
+                  uninstallTargets: [],
+                  uninstallBlockedReason: '节点上没有厂商的卸载途径，只能停用',
+                },
+                {
+                  id: 'aws-ssm',
+                  running: true,
+                  units: [{ unit: 'snap.amazon-ssm-agent.amazon-ssm-agent.service', active: 'active', enabled: 'enabled' }],
+                  processes: [],
+                  canDisable: true,
+                  canEnable: false,
+                  uninstallMethod: 'snap',
+                  uninstallTargets: ['amazon-ssm-agent'],
+                },
+              ],
+            },
+          });
+        }
         if (verb === 'pkg.status') {
           return json({
             ok: true,
@@ -2815,6 +2845,33 @@ describe('主机服务目录（ADR-0027）', () => {
       target: 'self',
       verb: 'pkg.upgrade',
       params: { unit: 'caddy.service', version: '2.11.9', controlPort: 8880 },
+    });
+  });
+
+  it('云厂商组件：没有卸载途径的只能停用；卸载需输入组件标识', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '云厂商组件' }));
+
+    await openMenu('阿里云云安全中心');
+    const blocked = screen.getByRole('menuitem', { name: /卸载/ });
+    expect(blocked.getAttribute('aria-disabled') === 'true' || blocked.hasAttribute('disabled')).toBe(true);
+    await userEvent.keyboard('{Escape}');
+
+    await openMenu('AWS Systems Manager 代理');
+    await userEvent.click(screen.getByRole('menuitem', { name: '卸载' }));
+    const confirm = await screen.findByRole('dialog');
+    expect(confirm.textContent).toContain('snap remove amazon-ssm-agent');
+    const submit = within(confirm).getByRole('button', { name: '卸载' });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(within(confirm).getByRole('textbox'), 'aws-ssm');
+    await userEvent.click(submit);
+    await waitFor(() => expect(requests.some((req) => req.url.endsWith('/call_task'))).toBe(true));
+    const task = requests.find((req) => req.url.endsWith('/call_task'));
+    expect(JSON.parse(String(task!.init!.body)).params).toEqual({
+      target: 'self',
+      verb: 'vendor.uninstall',
+      params: { id: 'aws-ssm', confirm: 'aws-ssm' },
     });
   });
 
