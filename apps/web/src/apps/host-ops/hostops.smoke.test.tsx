@@ -1103,7 +1103,8 @@ async function saveDraftWithPort(port: string, user: { click: (element: Element)
 describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯一抽屉）', () => {
   it('服务段实时列出 running/failed 单元，日志进抽屉、重启 L2 确认、受保护单元禁用', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    expect(await screen.findAllByText('caddy.service')).toBeTruthy();
+    // 本文件首个用例带冷启动，回落路径又是两次顺序请求（catalog → list），CI 上会超过默认 1s。
+    expect(await screen.findAllByText('caddy.service', undefined, { timeout: 5000 })).toBeTruthy();
     expect(screen.getByText('Agent 连接')).toBeTruthy();
     expect(screen.getByText(/^CPU/)).toBeTruthy();
 
