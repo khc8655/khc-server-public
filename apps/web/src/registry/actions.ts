@@ -535,6 +535,24 @@ export const actions = {
     level: 'L2',
     icon: 'check',
   },
+  'hostOps.svcStart': {
+    kind: 'run',
+    label: 'hostOps.svcStart',
+    level: 'L1',
+    icon: 'play',
+  },
+  // 停止用 delete 色调：会中断服务（控制通道单元由 Agent 拒绝，ADR-0027 §5）。
+  'hostOps.svcStop': {
+    kind: 'delete',
+    label: 'hostOps.svcStop',
+    level: 'L2',
+    icon: 'pause',
+  },
+  'hostOps.svcManage': {
+    kind: 'read',
+    label: 'hostOps.svcManage',
+    icon: 'server',
+  },
   'hostOps.svcDisable': {
     kind: 'delete',
     label: 'hostOps.svcDisable',

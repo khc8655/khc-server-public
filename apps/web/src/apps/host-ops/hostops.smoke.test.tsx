@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import { createAppRouter } from '../../app/router';
+import { zh } from '../../i18n/zh';
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -105,6 +106,8 @@ let sshZeroLoginKeys = false;
 /** 模拟发行版自带单元失败（真机 aws-hui-us 上的 fwupd / apt-daily-upgrade 就是这个形态）。 */
 let systemUnitFailed = false;
 let userAppServiceIncluded = false;
+/** 非 null 时 `svc.catalog` 返回它；null 模拟旧 Agent（回落 svc.list）。 */
+let catalogMock: Array<Record<string, unknown>> | null = null;
 let requests: { url: string; init?: RequestInit }[] = [];
 type LogsErrorsMode = 'data' | 'empty' | 'error' | 'loading';
 let logsErrorsMode: LogsErrorsMode = 'data';
@@ -948,6 +951,13 @@ function mockApi() {
         if (verb === 'keys.add') {
           return json({ ok: true, data: {} });
         }
+        // 本文件的既有用例覆盖旧 Agent 的回落列表；服务目录见 serviceCatalog.test.tsx。
+        if (verb === 'svc.catalog') {
+          if (catalogMock) {
+            return json({ ok: true, data: { services: catalogMock, count: catalogMock.length } });
+          }
+          return json({ ok: false, error: { code: 'E_BAD_REQUEST', message: '不支持的动词: svc.catalog' } });
+        }
         if (verb === 'svc.list') {
           const baseServices = [
             { unit: 'caddy.service', load: 'loaded', active: 'active', sub: 'running', description: 'Caddy' },
@@ -972,6 +982,21 @@ function mockApi() {
           return json({
             ok: true,
             data: { unit: String(body.params.params.unit), lines: ['2026-11-02T00:00:00+00:00 host caddy[881]: serving'], count: 1 },
+          });
+        }
+        if (verb === 'svc.start' && String(body.params.params.unit) === 'mariadb.service') {
+          return json({ ok: false, error: { code: 'E_INVALID', message: '启动失败: Job for mariadb.service failed' } });
+        }
+        if (verb === 'svc.start') {
+          return json({ ok: true, data: { unit: String(body.params.params.unit), started: true, active: true } });
+        }
+        if (verb === 'svc.stop') {
+          return json({ ok: true, data: { unit: String(body.params.params.unit), stopped: true, active: false } });
+        }
+        if (verb === 'svc.restart' && catalogMock && body.params.params.unit === 'khc-agent.service') {
+          return json({
+            ok: true,
+            data: { unit: 'khc-agent.service', restarted: true, active: true, delayed: true, note: 'Agent 将在 2 秒后重启' },
           });
         }
         if (verb === 'svc.restart') {
@@ -1026,6 +1051,7 @@ beforeEach(() => {
   removedManagedKey = false;
   systemUnitFailed = false;
   userAppServiceIncluded = false;
+  catalogMock = null;
   versionNft = true;
   versionNftInstallable = false;
   versionNftReason = null;
@@ -2676,5 +2702,169 @@ describe('离线四态（审计 apps-ops #08 / render #3）', () => {
     // 解除接入后立即回到「接入主机运维」初始态，且 hostOpsConfig.peers 不再包含 peer-1
     expect(await within(drawer).findByText('接入主机运维')).toBeTruthy();
     expect((hostOpsConfig.peers as Record<string, unknown>)['peer-1']).toBeUndefined();
+  });
+});
+
+describe('主机服务目录（ADR-0027）', () => {
+  function catalogItem(unit: string, overrides: Record<string, unknown> = {}) {
+    return {
+      unit,
+      group: 'ours',
+      description: unit,
+      active: 'active',
+      sub: 'running',
+      enabled: 'enabled',
+      memoryBytes: 12 * 1024 * 1024,
+      ports: [],
+      pids: [],
+      canStart: false,
+      canStop: true,
+      canRestart: true,
+      canLogs: true,
+      ...overrides,
+    };
+  }
+
+  const AGENT_REASON = 'Agent 是面板的连接通道，不能停止';
+
+  function defaultCatalog() {
+    return [
+      catalogItem('khc-agent.service', { canStop: false, stopBlockedReason: AGENT_REASON }),
+      catalogItem('caddy.service', {
+        ports: [
+          { proto: 'tcp', port: 443, scope: 'all' },
+          { proto: 'tcp', port: 2019, scope: 'loopback' },
+        ],
+        pids: [3522],
+      }),
+      catalogItem('wg-quick@wg0.service', { sub: 'exited' }),
+      catalogItem('khc-swap.service', { active: 'inactive', sub: 'dead', canStart: true, canStop: false }),
+      catalogItem('nginx.service', { group: 'common', pids: [42], ports: [{ proto: 'tcp', port: 80, scope: 'all' }] }),
+    ];
+  }
+
+  function calls(verb: string): Record<string, unknown>[] {
+    return requests
+      .filter((req) => req.url.endsWith('/apps/host-ops/call') && req.init?.body)
+      .map((req) => JSON.parse(String(req.init!.body)) as { params: { verb: string; params: Record<string, unknown> } })
+      .filter((body) => body.params.verb === verb)
+      .map((body) => body.params.params);
+  }
+
+  async function row(unit: string): Promise<HTMLTableRowElement> {
+    const found = (await screen.findAllByText(unit))
+      .map((element) => element.closest('tr'))
+      .find((element): element is HTMLTableRowElement => element !== null);
+    if (!found) throw new Error(`missing row ${unit}`);
+    return found;
+  }
+
+  async function openMenu(unit: string) {
+    await userEvent.click(within(await row(unit)).getByRole('button', { name: '更多操作' }));
+  }
+
+  it('按分组列出目录，停掉的服务仍在并可直接启动', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+
+    const stopped = await row('khc-swap.service');
+    expect(within(stopped).getByText('已停止')).toBeTruthy();
+    expect(within(await row('caddy.service')).getByText('443, 2019')).toBeTruthy();
+    expect(screen.queryByText('nginx.service')).toBeNull();
+    expect(calls('svc.list')).toHaveLength(0);
+
+    await openMenu('khc-swap.service');
+    expect(screen.queryByRole('menuitem', { name: '停止' })).toBeNull();
+    await userEvent.click(screen.getByRole('menuitem', { name: '启动' }));
+    await waitFor(() => expect(screen.getAllByText('已启动 khc-swap.service').length).toBeGreaterThan(0));
+    expect(calls('svc.start')).toEqual([{ unit: 'khc-swap.service' }]);
+
+    await userEvent.click(screen.getByRole('button', { name: '常见服务' }));
+    expect(await row('nginx.service')).toBeTruthy();
+    expect(screen.queryByText('caddy.service')).toBeNull();
+  });
+
+  it('启动失败时直接显示节点给的原因', async () => {
+    catalogMock = [
+      catalogItem('mariadb.service', { active: 'inactive', sub: 'dead', canStart: true, canStop: false }),
+    ];
+    await renderRoute('/hubs/tyo-1/ops');
+    await openMenu('mariadb.service');
+    await userEvent.click(screen.getByRole('menuitem', { name: '启动' }));
+    expect(await screen.findByText('启动失败: Job for mariadb.service failed')).toBeTruthy();
+  });
+
+  it('控制通道单元的停止按 Agent 给的原因置灰；停止其他服务需确认并带上接入端口', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+
+    await openMenu('khc-agent.service');
+    const blocked = screen.getByRole('menuitem', { name: /停止/ });
+    expect(blocked.getAttribute('aria-disabled') === 'true' || blocked.hasAttribute('disabled')).toBe(true);
+    await userEvent.keyboard('{Escape}');
+
+    await openMenu('wg-quick@wg0.service');
+    await userEvent.click(screen.getByRole('menuitem', { name: '停止' }));
+    const confirm = await screen.findByRole('dialog');
+    expect(within(confirm).getByText(/Peer 会断开/)).toBeTruthy();
+    expect(calls('svc.stop')).toHaveLength(0);
+    await userEvent.click(within(confirm).getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(calls('svc.stop')).toEqual([{ unit: 'wg-quick@wg0.service', controlPort: 8880 }]));
+  });
+
+  it('控制通道单元延迟重启时提示 Agent 返回的说明', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+    await openMenu('khc-agent.service');
+    await userEvent.click(screen.getByRole('menuitem', { name: '重启' }));
+    const confirm = await screen.findByRole('dialog');
+    await userEvent.click(within(confirm).getByRole('button', { name: '重启' }));
+    await waitFor(() => expect(screen.getAllByText('Agent 将在 2 秒后重启').length).toBeGreaterThan(0));
+  });
+
+  it('行点击在抽屉里看端口与日志；抽屉里停止会先关抽屉再页面级确认', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+
+    await userEvent.click(await row('caddy.service'));
+    const drawer = await screen.findByRole('dialog');
+    expect(drawer.textContent).toContain(
+      `443 ${zh.hostOps.listening.scopeAll}、2019 ${zh.hostOps.listening.scopeLoopback}`,
+    );
+    expect(within(drawer).getByText('已开启')).toBeTruthy();
+    expect(await within(drawer).findByText(/serving/)).toBeTruthy();
+    expect(calls('svc.logs')[0]).toMatchObject({ unit: 'caddy.service', lines: 50 });
+
+    await userEvent.click(within(drawer).getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('停止服务 caddy.service？'));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(calls('svc.stop')).toHaveLength(1));
+  });
+
+  it('从进程详情跳到所属服务', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: /^CPU/ }));
+    await userEvent.click(await row('nginx'));
+    await userEvent.click(await screen.findByRole('button', { name: '管理所属服务' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('nginx.service'));
+    expect(await row('nginx.service')).toBeTruthy();
+  });
+
+  it('从监听端口行跳到所属服务', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops?seg=ports');
+    const sshdRow = await row('sshd: /usr/sbin/sshd -D');
+    await userEvent.click(await within(sshdRow).findByRole('button', { name: '更多操作' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: '管理所属服务' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('caddy.service'));
+  });
+
+  it('旧 Agent 不认识 svc.catalog 时回落到原服务列表并提示升级', async () => {
+    await renderRoute('/hubs/tyo-1/ops');
+    expect(await row('caddy.service')).toBeTruthy();
+    expect(screen.getByText(/节点 Agent 版本较旧/)).toBeTruthy();
+    expect(calls('svc.list')).toHaveLength(1);
   });
 });

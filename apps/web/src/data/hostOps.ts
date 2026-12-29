@@ -35,6 +35,9 @@ export type HostOpsVerb =
   | 'keys.remove'
   | 'ssh.set-auth'
   | 'svc.list'
+  | 'svc.catalog'
+  | 'svc.start'
+  | 'svc.stop'
   | 'svc.slim-list'
   | 'svc.logs'
   | 'svc.restart'
@@ -1247,6 +1250,82 @@ export function normalizeServices(data: unknown): HostOpsService[] {
       },
     ];
   });
+}
+
+/** `svc.catalog` 的分组：面板安装的、常见服务、目录外的失败单元（ADR-0027）。 */
+export type HostOpsServiceGroup = 'ours' | 'common' | 'other';
+
+export interface HostOpsServicePort {
+  proto: 'tcp' | 'udp';
+  port: number;
+  scope: HostOpsListeningScope;
+}
+
+export interface HostOpsCatalogService {
+  unit: string;
+  group: HostOpsServiceGroup;
+  description: string;
+  active: string;
+  sub: string;
+  enabled: string;
+  memoryBytes: number | null;
+  ports: HostOpsServicePort[];
+  pids: number[];
+  canStart: boolean;
+  canStop: boolean;
+  canRestart: boolean;
+  canLogs: boolean;
+  stopBlockedReason: string | null;
+  scope?: 'user';
+  user?: string;
+}
+
+export function normalizeCatalog(data: unknown): HostOpsCatalogService[] {
+  const record = asRecord(data);
+  const rawList = Array.isArray(record.services) ? record.services : [];
+  return rawList.flatMap((value): HostOpsCatalogService[] => {
+    const item = asRecord(value);
+    const unit = asString(item.unit);
+    if (!unit) return [];
+    const group = item.group === 'ours' || item.group === 'common' ? item.group : 'other';
+    const ports = (Array.isArray(item.ports) ? item.ports : []).flatMap((raw): HostOpsServicePort[] => {
+      const entry = asRecord(raw);
+      const port = asNumber(entry.port);
+      if (port === null) return [];
+      const scope = entry.scope === 'all' || entry.scope === 'specific' ? entry.scope : 'loopback';
+      return [{ proto: entry.proto === 'udp' ? 'udp' : 'tcp', port, scope }];
+    });
+    const user = asString(item.user);
+    return [
+      {
+        unit,
+        group,
+        description: asString(item.description),
+        active: asString(item.active) || 'inactive',
+        sub: asString(item.sub),
+        enabled: asString(item.enabled),
+        memoryBytes: asNumber(item.memoryBytes),
+        ports,
+        pids: (Array.isArray(item.pids) ? item.pids : []).flatMap((pid) => asNumber(pid) ?? []),
+        canStart: asBoolean(item.canStart) === true,
+        canStop: asBoolean(item.canStop) === true,
+        canRestart: asBoolean(item.canRestart) === true,
+        canLogs: asBoolean(item.canLogs) === true,
+        stopBlockedReason: asString(item.stopBlockedReason) || null,
+        ...(user ? { user, scope: 'user' as const } : {}),
+      },
+    ];
+  });
+}
+
+/**
+ * 旧 Agent / 旧运维脚本不认识 `svc.catalog`：界面回落到 `svc.list`。
+ * 适配器对未知动词回 E_BAD_REQUEST「不支持的动词」，Peer 脚本过旧回 E_SCRIPT_OLD。
+ */
+export function isCatalogUnsupported(error: HostOpsError | null): boolean {
+  if (!error) return false;
+  if (error.code === 'E_UNKNOWN_VERB' || error.code === 'E_SCRIPT_OLD') return true;
+  return error.code === 'E_BAD_REQUEST' && error.message.includes('不支持的动词');
 }
 
 export function normalizeSlimServices(data: unknown): HostOpsSlimService[] {

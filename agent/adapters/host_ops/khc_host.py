@@ -77,7 +77,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.13.0"
+SCRIPT_VERSION = "1.14.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -186,6 +186,9 @@ PUBLIC_VERBS = (
     "ssh.set-auth",
     "svc.list",
     "svc.slim-list",
+    "svc.catalog",
+    "svc.start",
+    "svc.stop",
     "svc.logs",
     "svc.restart",
     "svc.reset-failed",
@@ -210,6 +213,8 @@ WRITE_VERBS = (
     "keys.remove",
     "ssh.set-auth",
     "svc.restart",
+    "svc.start",
+    "svc.stop",
     "svc.reset-failed",
     "svc.disable",
     "svc.enable",
@@ -222,7 +227,7 @@ WRITE_VERBS = (
     "self.upgrade",
 )
 # Peer 模式（authorized_keys 强制追加 --peer）仅放行只读动词 + 下列安全写动词，
-# 其余写动词（fw.* / cron.set / cleanup / svc.disable / svc.enable / svc.reset-failed）
+# 其余写动词（fw.* / cron.set / cleanup / svc.start / svc.stop / svc.disable / svc.enable / svc.reset-failed）
 # 以及内部动词 __fw_rollback 均由 Peer 本地脚本直接拒绝（防 Hub 被攻破后横向接管 Peer）。
 PEER_SAFE_WRITE_VERBS = frozenset(
     {
@@ -3687,6 +3692,19 @@ def svc_restart_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
         uid = _lookup_app_uid(user)
         restart_cmd = _user_systemctl_cmd(user, uid, "restart", unit)
         active_cmd = _user_systemctl_cmd(user, uid, "is-active", unit)
+    if user is None and _restart_must_be_delayed(unit, _control_port_param(params)):
+        # 重启控制通道本身：先回包再重启，否则响应随通道一起中断（ADR-0027）。
+        rc, _, stderr = _run(
+            ["systemd-run", "--on-active=2", "--collect", "systemctl", "restart", unit], timeout=10
+        )
+        if rc != 0:
+            raise HostError("E_INVALID", f"重启失败: {stderr.strip()[:300]}")
+        note = (
+            "khc-agent 正在重启，当前连接会短暂中断，稍后自动恢复"
+            if unit == "khc-agent.service"
+            else f"{unit} 将在 2 秒后重启，面板连接会短暂中断，稍后自动恢复"
+        )
+        return ok({"unit": unit, "restarted": True, "active": True, "delayed": True, "note": note})
     rc, _, stderr = _run(restart_cmd, timeout=30)
     if rc != 0:
         raise HostError("E_INVALID", f"重启失败: {stderr.strip()[:300]}")
@@ -3694,8 +3712,415 @@ def svc_restart_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
     data: dict[str, Any] = {"unit": unit, "restarted": True, "active": active_rc == 0}
     if user is not None:
         data["user"] = user
-    if user is None and unit == "khc-agent.service":
-        data["note"] = "khc-agent 正在重启，当前连接会短暂中断，稍后自动恢复"
+    return ok(data)
+
+
+# ---------------------------------------------------------------------------
+# svc.catalog / svc.start / svc.stop：可管理服务目录（ADR-0027）
+# 目录决定展示什么、能做什么；前端只提供中文名称，不参与判定。
+# ---------------------------------------------------------------------------
+
+_CATALOG_INSTANCE = r"(@[A-Za-z0-9_.\\-]+)?"
+SERVICE_CATALOG_OURS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"khc-[A-Za-z0-9_.@:\\-]+\.service",
+        r"caddy\.service",
+        r"cloudflared" + _CATALOG_INSTANCE + r"\.service",
+        r"wg-quick@[A-Za-z0-9_.\\-]+\.service",
+    )
+)
+SERVICE_CATALOG_COMMON = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"docker\.service",
+        r"containerd\.service",
+        r"nginx\.service",
+        r"apache2\.service",
+        r"httpd\.service",
+        r"mysql\.service",
+        r"mysqld\.service",
+        r"mariadb\.service",
+        r"postgresql" + _CATALOG_INSTANCE + r"\.service",
+        r"redis(-server)?" + _CATALOG_INSTANCE + r"\.service",
+        r"fail2ban\.service",
+        r"php[0-9.]*-fpm\.service",
+    )
+)
+# 内部单元不进目录：防火墙持久化由「防火墙」分段管理，回滚单元是一次性护栏。
+SERVICE_CATALOG_EXCLUDED_PREFIXES = ("khc-fw",)
+# 停止时需要连同同名 socket 一起停，否则下一次访问会把服务拉回来。
+SOCKET_ACTIVATED_SERVICES = frozenset({"docker.service"})
+MAX_CATALOG_SERVICES = 100
+MAX_CATALOG_PIDS = 64
+
+
+def _catalog_pattern_group(unit: str) -> Optional[str]:
+    if unit.startswith(SERVICE_CATALOG_EXCLUDED_PREFIXES):
+        return None
+    if unit.startswith(PROTECTED_SERVICE_PREFIXES) or unit in PROTECTED_SERVICES:
+        return None
+    if any(pattern.fullmatch(unit) for pattern in SERVICE_CATALOG_OURS):
+        return "ours"
+    if any(pattern.fullmatch(unit) for pattern in SERVICE_CATALOG_COMMON):
+        return "common"
+    return None
+
+
+def _recorded_app_units() -> tuple[set[str], dict[str, set[str]]]:
+    """托管应用安装记录声明的单元：(系统单元, {应用用户: 用户单元})。"""
+
+    system_units: set[str] = set()
+    user_units: dict[str, set[str]] = {}
+    directory = os.path.join(_data_dir(), "app-manifests")
+    for record_path in sorted(glob.glob(os.path.join(directory, "*.json"))):
+        record = _load_json_file(record_path, default=None)
+        if not isinstance(record, Mapping) or not isinstance(record.get("units"), list):
+            continue
+        for item in record["units"]:
+            if not isinstance(item, Mapping):
+                continue
+            name = _as_text(item.get("name"))
+            if not SERVICE_UNIT_RE.match(name):
+                continue
+            if item.get("scope") == "user":
+                user = _as_text(record.get("user"))
+                if user.startswith(APP_USER_PREFIX):
+                    user_units.setdefault(user, set()).add(name)
+            else:
+                system_units.add(name)
+    return system_units, user_units
+
+
+def _catalog_group(unit: str, user: Optional[str] = None) -> Optional[str]:
+    system_units, user_units = _recorded_app_units()
+    if user is not None:
+        return "ours" if unit in user_units.get(user, set()) else None
+    if unit.startswith(PROTECTED_SERVICE_PREFIXES) or unit in PROTECTED_SERVICES:
+        return None
+    if unit in system_units:
+        return "ours"
+    return _catalog_pattern_group(unit)
+
+
+def _unit_from_cgroup(text: str) -> tuple[Optional[str], Optional[int]]:
+    """/proc/<pid>/cgroup -> (单元名, 用户 uid)；系统单元 uid 为 None。"""
+
+    for line in text.splitlines():
+        parts = line.strip().split(":", 2)
+        if len(parts) != 3:
+            continue
+        segments = [segment for segment in parts[2].split("/") if segment]
+        uid: Optional[int] = None
+        for segment in segments:
+            if segment.startswith("user@") and segment.endswith(".service"):
+                raw = segment[len("user@") : -len(".service")]
+                uid = int(raw) if raw.isdigit() else None
+        for segment in reversed(segments):
+            if segment.endswith(".service") and not segment.startswith("user@"):
+                return segment.replace("\\x2d", "-"), uid
+    return None, None
+
+
+def _pids_by_unit() -> dict[tuple[str, Optional[int]], list[int]]:
+    result: dict[tuple[str, Optional[int]], list[int]] = {}
+    try:
+        names = os.listdir(PROC_ROOT)
+    except OSError:
+        return result
+    for name in names:
+        if not name.isdigit():
+            continue
+        unit, uid = _unit_from_cgroup(_read_text(os.path.join(PROC_ROOT, name, "cgroup"), 4096))
+        if unit:
+            result.setdefault((unit, uid), []).append(int(name))
+    for pids in result.values():
+        pids.sort()
+    return result
+
+
+def _agent_loopback_only(sockets: list[Mapping[str, Any]]) -> bool:
+    """Agent 的监听是否全部在回环（Tunnel 或本机反代接入）。"""
+
+    scopes = {
+        str(item.get("scope"))
+        for item in sockets
+        if item.get("proto") == "tcp" and "khc_agent" in str(item.get("cmdline") or "")
+    }
+    return bool(scopes) and scopes == {"loopback"}
+
+
+def _is_front_proxy(unit: str) -> bool:
+    return unit in ("caddy.service", "cloudflared.service") or unit.startswith("cloudflared@")
+
+
+def _control_port_param(params: Mapping[str, Any]) -> Optional[int]:
+    value = params.get("controlPort")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise HostError("E_BAD_REQUEST", "controlPort 必须是 1..65535 的整数")
+    return value
+
+
+def _control_channel_reason(
+    unit: str,
+    *,
+    loopback_only: bool,
+    control_port: Optional[int],
+    tcp_ports: Iterable[int],
+) -> Optional[str]:
+    """停止该单元是否会切断面板连接；返回原因，None 表示可以停。"""
+
+    if unit == "khc-agent.service":
+        return "Agent 是面板的连接通道，不能停止"
+    if loopback_only and _is_front_proxy(unit):
+        return "Agent 只监听回环地址，面板经它连接，不能停止"
+    if control_port is not None and control_port in set(tcp_ports):
+        return f"节点接入端口 {control_port} 由它监听，停止会断开面板"
+    return None
+
+
+def _control_facts(unit: str) -> tuple[bool, list[int]]:
+    sockets = collect_listening_sockets().get("items") or []
+    pids = set(_pids_by_unit().get((unit, None), []))
+    ports = [int(item["port"]) for item in sockets if item.get("proto") == "tcp" and item.get("pid") in pids]
+    return _agent_loopback_only(sockets), ports
+
+
+def _restart_must_be_delayed(unit: str, control_port: Optional[int]) -> bool:
+    if unit == "khc-agent.service":
+        return True
+    if not (_is_front_proxy(unit) or control_port is not None):
+        return False
+    loopback_only, ports = _control_facts(unit)
+    return (
+        _control_channel_reason(
+            unit, loopback_only=loopback_only, control_port=control_port, tcp_ports=ports
+        )
+        is not None
+    )
+
+
+def _list_service_names(command_prefix: list[str], *, timeout: float) -> tuple[list[str], set[str]]:
+    """已安装 / 已加载的 .service 名（去模板）与其中 failed 的集合。"""
+
+    names: dict[str, None] = {}
+    failed: set[str] = set()
+    for arguments in (
+        ["list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain"],
+        ["list-unit-files", "--type=service", "--no-legend", "--no-pager", "--plain"],
+    ):
+        rc, stdout, stderr = _run([*command_prefix, *arguments], timeout=timeout)
+        if rc != 0:
+            raise HostError("E_UNSUPPORTED", f"systemctl 不可用: {(stderr or stdout).strip()[:200]}")
+        for line in stdout.splitlines():
+            tokens = line.split()
+            if not tokens or not tokens[0].endswith(".service") or tokens[0].endswith("@.service"):
+                continue
+            names.setdefault(tokens[0], None)
+            if arguments[0] == "list-units" and len(tokens) > 2 and tokens[2] == "failed":
+                failed.add(tokens[0])
+    return list(names), failed
+
+
+def _show_services(command_prefix: list[str], units: list[str], *, timeout: float) -> list[dict[str, str]]:
+    if not units:
+        return []
+    rc, stdout, stderr = _run(
+        [
+            *command_prefix,
+            "show",
+            *units,
+            "--property=Id,LoadState,ActiveState,SubState,UnitFileState,MemoryCurrent,Description",
+        ],
+        timeout=timeout,
+    )
+    if rc != 0:
+        raise HostError("E_UNSUPPORTED", f"systemctl show 不可用: {(stderr or stdout).strip()[:200]}")
+    found: list[dict[str, str]] = []
+    for block in re.split(r"\n\s*\n", stdout.strip()):
+        props: dict[str, str] = {}
+        for line in block.splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                props[key.strip()] = value.strip()
+        if props.get("Id"):
+            found.append(props)
+    return found
+
+
+def _catalog_item(
+    props: Mapping[str, str],
+    group: str,
+    *,
+    pids: list[int],
+    sockets: list[Mapping[str, Any]],
+    loopback_only: bool,
+    control_port: Optional[int],
+    user: Optional[str] = None,
+) -> dict[str, Any]:
+    unit = props["Id"]
+    active = props.get("ActiveState") or "inactive"
+    pid_set = set(pids)
+    ports = sorted(
+        {
+            (str(item.get("proto")), int(item["port"]), str(item.get("scope")))
+            for item in sockets
+            if item.get("pid") in pid_set
+        },
+        key=lambda entry: (entry[1], entry[0]),
+    )
+    protected = unit.startswith(PROTECTED_SERVICE_PREFIXES) or unit in PROTECTED_SERVICES
+    managed = group in ("ours", "common")
+    masked = props.get("LoadState") == "masked"
+    running = active in ("active", "activating", "reloading")
+    stop_reason = (
+        _control_channel_reason(
+            unit,
+            loopback_only=loopback_only,
+            control_port=control_port,
+            tcp_ports=[port for proto, port, _scope in ports if proto == "tcp"],
+        )
+        if managed and running and user is None
+        else None
+    )
+    item: dict[str, Any] = {
+        "unit": unit,
+        "group": group,
+        "description": props.get("Description", ""),
+        "active": active,
+        "sub": props.get("SubState") or "",
+        "enabled": props.get("UnitFileState") or "",
+        "memoryBytes": _parse_memory_current(props.get("MemoryCurrent", "")),
+        "ports": [{"proto": proto, "port": port, "scope": scope} for proto, port, scope in ports],
+        "pids": pids[:MAX_CATALOG_PIDS],
+        "canStart": managed and not running and not masked,
+        "canStop": managed and running and stop_reason is None,
+        "canRestart": not protected and not masked,
+        "canLogs": not protected,
+    }
+    if stop_reason:
+        item["stopBlockedReason"] = stop_reason
+    if user is not None:
+        item["user"] = user
+        item["scope"] = "user"
+    return item
+
+
+def svc_catalog_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    control_port = _control_port_param(params)
+    sockets = collect_listening_sockets().get("items") or []
+    loopback_only = _agent_loopback_only(sockets)
+    pids_by_unit = _pids_by_unit()
+    system_units, user_units = _recorded_app_units()
+
+    names, failed = _list_service_names(["systemctl"], timeout=10)
+    wanted = [
+        name
+        for name in names
+        if name in failed or name in system_units or _catalog_pattern_group(name) is not None
+    ]
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for props in _show_services(["systemctl"], wanted, timeout=10):
+        unit = props["Id"]
+        if unit in seen or props.get("LoadState") == "not-found":
+            continue
+        seen.add(unit)
+        # systemd-run 的一次性单元（任务、看门狗、装包）不是常驻服务；失败了才需要看见。
+        if props.get("UnitFileState") == "transient" and props.get("ActiveState") != "failed":
+            continue
+        group = "ours" if unit in system_units else _catalog_pattern_group(unit)
+        if group is None:
+            if props.get("ActiveState") != "failed":
+                continue
+            group = "other"
+        items.append(
+            _catalog_item(
+                props,
+                group,
+                pids=pids_by_unit.get((unit, None), []),
+                sockets=sockets,
+                loopback_only=loopback_only,
+                control_port=control_port,
+            )
+        )
+
+    for app_user, uid in _list_app_users():
+        recorded = user_units.get(app_user)
+        if not recorded:
+            continue
+        try:
+            shown = _show_services(_user_systemctl_cmd(app_user, uid), sorted(recorded), timeout=5)
+        except HostError:
+            continue
+        for props in shown:
+            if props.get("LoadState") == "not-found":
+                continue
+            items.append(
+                _catalog_item(
+                    props,
+                    "ours",
+                    pids=pids_by_unit.get((props["Id"], uid), []),
+                    sockets=sockets,
+                    loopback_only=loopback_only,
+                    control_port=control_port,
+                    user=app_user,
+                )
+            )
+
+    order = {"ours": 0, "common": 1, "other": 2}
+    items.sort(key=lambda item: (order[item["group"]], item["unit"], item.get("user", "")))
+    return ok({"services": items[:MAX_CATALOG_SERVICES], "count": len(items)})
+
+
+def _catalog_action_target(params: Mapping[str, Any]) -> tuple[str, Optional[str], list[str], list[str]]:
+    """启停目标必须在目录内；返回 (unit, user, systemctl 前缀, 需要一起操作的单元)。"""
+
+    unit = _service_unit_param(params)
+    user = _service_user_param(params)
+    if _catalog_group(unit, user) is None:
+        raise HostError("E_PROTECTED", f"服务不在可管理目录内，拒绝操作: {unit}")
+    prefix = ["systemctl"] if user is None else _user_systemctl_cmd(user, _lookup_app_uid(user))
+    units = [unit]
+    if user is None and unit in SOCKET_ACTIVATED_SERVICES:
+        socket_unit = unit[: -len(".service")] + ".socket"
+        rc, stdout, _ = _run([*prefix, "show", socket_unit, "--property=LoadState"], timeout=8)
+        if rc == 0 and stdout.strip() == "LoadState=loaded":
+            units.append(socket_unit)
+    return unit, user, prefix, units
+
+
+def svc_start_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, user, prefix, units = _catalog_action_target(params)
+    rc, _, stderr = _run([*prefix, "start", *units], timeout=30)
+    if rc != 0:
+        raise HostError("E_INVALID", f"启动失败: {stderr.strip()[:300]}")
+    active_rc, _, _ = _run([*prefix, "is-active", unit], timeout=8)
+    data: dict[str, Any] = {"unit": unit, "started": True, "active": active_rc == 0}
+    if user is not None:
+        data["user"] = user
+    return ok(data)
+
+
+def svc_stop_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, user, prefix, units = _catalog_action_target(params)
+    control_port = _control_port_param(params)
+    if user is None:
+        loopback_only, ports = _control_facts(unit)
+        reason = _control_channel_reason(
+            unit, loopback_only=loopback_only, control_port=control_port, tcp_ports=ports
+        )
+        if reason:
+            raise HostError("E_PROTECTED", reason)
+    rc, _, stderr = _run([*prefix, "stop", *units], timeout=30)
+    if rc != 0:
+        raise HostError("E_INVALID", f"停止失败: {stderr.strip()[:300]}")
+    active_rc, _, _ = _run([*prefix, "is-active", unit], timeout=8)
+    data: dict[str, Any] = {"unit": unit, "stopped": True, "active": active_rc == 0}
+    if user is not None:
+        data["user"] = user
     return ok(data)
 
 
@@ -5807,6 +6232,9 @@ _VERB_HANDLERS = {
     "ssh.set-auth": ssh_set_auth_verb,
     "svc.list": svc_list_verb,
     "svc.slim-list": svc_slim_list_verb,
+    "svc.catalog": svc_catalog_verb,
+    "svc.start": svc_start_verb,
+    "svc.stop": svc_stop_verb,
     "svc.logs": svc_logs_verb,
     "svc.restart": svc_restart_verb,
     "svc.reset-failed": svc_reset_failed_verb,

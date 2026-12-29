@@ -1,6 +1,6 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-12-16 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2026-12-29 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
@@ -17,7 +17,7 @@
   - `cron.set` 可写任意 crontab 行 → 带外升级为任意命令执行；
   - `fw.apply` 可改动 Peer 防火墙（`E_LOCKOUT` 护栏与 60s 回滚只防误锁死，拦不住故意放行）。
 - **本设计的真实价值**：无守护进程、无交互式 shell、动作全审计、脚本与公钥不可被 Hub 远程覆盖——攻击成本与留痕显著高于 B1（免安装 SSH = 完整 shell）；**不是**把"Hub 失陷"降为无害。
-- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`、`ssh.set-auth`），直接拒绝 `cron.set`、`fw.*`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
+- **Peer 本地强制边界**：Peer 的 `authorized_keys` 与 sudoers 锁死为 `sudo -n /usr/local/sbin/khc-host --peer`，`khc-host` 脚本收到 `--peer` 后在 Peer 本地强制只放行只读动词与 `PEER_SAFE_WRITE_VERBS`（`svc.restart`、`tune.*`、`keys.add`、`keys.remove`、`ssh.set-auth`），直接拒绝 `cron.set`、`fw.*`、`svc.start/stop`、`svc.disable/enable`、`svc.reset-failed`、`cleanup` 与内部动词 `__fw_rollback`（返回 `E_PEER_FORBIDDEN`）。Hub `self` 统一通过子进程执行本地脚本（不共享进程内可变全局）。
 - **Peer 放行 `keys.add` / `keys.remove` 是主人 2026-11-30 接受的风险**：`keys.add` 等价于可注入公钥拿到该 Peer 的 shell。取舍是体验优先，不按「Hub 被攻破」设计；配套做法是有面板后 Hub 自身的公网 SSH 关闭或按需开启，缩小 Hub 失陷面。
 - 原「`keys.add` / `cron.set` 收窄为仅 `target=self`，或 Peer 侧本地 opt-in 开关文件」待办**撤销**（2026-11-30），不再实施。
 
@@ -95,9 +95,11 @@ Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可�
 | `status` | 读 | — | 与 `/state.ops` 同构（`agentOpsSchema`），前端直接复用 #007 卡片 |
 | `processes` | 读 | `{ sort: "cpu"\|"mem", limit≤200 }` | pid、ppid、user、startTime、cpu、mem、cmdline（截断 512 字符）；CPU% 为同请求内两次采样（间隔 0.5 秒）求差，先对全部进程采样、排序后再截 Top N；面板默认只取 Top 20 |
 | `svc.list` | 读 | — | 只返回系统级 failed + 面板受管单元（`caddy` / `khc-*` / `wg-quick@*`），以及 `khc-app-*` 应用用户的 `systemd --user` 受管/失败单元（附 `scope="user"` 与 `user`） |
+| `svc.catalog` | 读 | `{ controlPort? }` | 服务目录（ADR-0027）：本机存在的我方单元与常见服务（含已停止的），加上目录外的 failed 单元；每项含分组、运行/自启状态、内存、按单元归属的监听端口与 PID、可执行动作与不能停止的原因。目录定义以 `khc_host.py` 为准 |
+| `svc.start` / `svc.stop` | 写 | `{ unit, user?, controlPort? }` | 仅限目录内单元，且仅 Hub `self` + `root`；`stop` 不改开机自启。控制通道单元拒绝停止（`E_PROTECTED`）：`khc-agent`；Agent 只监听回环时的 `cloudflared*` / `caddy`；监听节点接入端口 `controlPort` 的单元 |
 | `svc.slim-list` | 读 | — | 只返回 12 项保守白名单（`docs/plans/host-ops-toolbox-2026-11-26.md` §4.1）中本机存在的单元组、内存（`MemoryCurrent`）与运行状态；存在 snap 应用或无法核实时对 `snapd` 标 `blocked=true` |
 | `svc.logs` | 读 | `{ unit, user?, lines≤200 }` | `journalctl` 尾读（带 `user` 时按 `_UID` + `_SYSTEMD_USER_UNIT` 读应用用户日志），默认 100、上限 200 行 |
-| `svc.restart` | 写 | `{ unit, user? }` | 受保护单元拒绝；带 `user`（仅限 `khc-app-*`）时通过 `runuser` 调 `systemctl --user restart`；重启后回读 `is-active` |
+| `svc.restart` | 写 | `{ unit, user? }` | 受保护单元拒绝；带 `user`（仅限 `khc-app-*`）时通过 `runuser` 调 `systemctl --user restart`；重启后回读 `is-active`。控制通道单元经 `systemd-run` 延迟 2 秒执行，先返回 `delayed: true` |
 | `svc.reset-failed` | 写 | `{ unit, user? }` | `systemctl [--user] reset-failed`：只清失败标记，不启动也不改配置；受保护单元与 `user` 白名单规则同 `svc.restart`；回读 `stillFailed`。**仅 Hub 自身可用**，不在 `PEER_SAFE_WRITE_VERBS` |
 | `svc.disable` / `svc.enable` | 写 | `{ unit }` | 仅限 12 项保守白名单且仅 Hub `self` + `root`（白名单外返回 `E_PROTECTED`）；`snapd` 停用前再检 `snap list`；成组执行 `systemctl disable/enable --now`（service + socket/timer）并回读状态，只停用不卸载 |
 | `logs.errors` | 读 | — | 最近 24 小时 `journalctl -p 0..3` ≤ 50 条（每条 ≤ 300 字、统一脱敏）+ 内核 OOM 记录；一次 OOM 只算一条（附 ≤ 5 行上下文），返回时间、级别、脱敏后文本与条数；Peer 可读 |
@@ -153,7 +155,7 @@ Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化
 |---|---|---|---|
 | 状态（CPU/内存/磁盘/服务/运行时长） | 只读 | `snapshot` | 状态带；内存 → 进程段，磁盘 → 清理与优化，服务 → 服务段 |
 | 进程 | 只读 | `snapshot{processes,sort:"mem",limit:10}` | 只看内存占用前 10；点行看详情（名称、PID、用户、CPU、内存、启动时间、完整命令）；不提供结束进程 |
-| 服务 | 看日志 + 重启 | `svc.list` / `svc.logs` / `logs.errors` / `svc.restart` | 无精简、停用/启用、清除失败状态 |
+| 服务 | 看日志 + 重启 | `svc.catalog`（旧脚本回落 `svc.list`） / `svc.logs` / `logs.errors` / `svc.restart` | 无启动/停止、精简、停用/启用、清除失败状态 |
 | 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |
 | 优化 | 写 | `tune.swap` / `tune.bbr` | Swap 开启/关闭走 L2 确认（关闭前 Peer 脚本侧校验可用内存余量，不足 `E_CONFLICT`）；`call_task` 经 SSH 时沿用长任务超时（`tune.swap` 900s，其余 180s） |
 | SSH 访问与公钥 | 读 + 写 | `keys.list` / `keys.add` / `keys.remove` / `ssh.set-auth` | 扫描本机可登录用户、管理 `authorized_keys`、受限公钥标注与安全开关密码登录；Hub 运维公钥受保护 |
@@ -277,7 +279,7 @@ ssh -i <data>/host-ops/id_ed25519 -p <port>
 | `E_CONFLICT` | 防火墙已被他处修改 | 刷新后重试 |
 | `E_UNSUPPORTED` | 无 nft | 防火墙功能不可用 |
 | `E_COMMAND_TOO_LONG` | 接入命令超过单参数上限 | 升级 Hub 的 Agent 后重新生成 |
-| `E_PEER_FORBIDDEN` | Peer 目标调用了仅限 Hub `self` 的动词（防火墙、定时任务、服务精简、清除失败状态等） | 说明该操作仅限 Hub 本机；Peer 面板本就不提供入口（§4.3） |
+| `E_PEER_FORBIDDEN` | Peer 目标调用了仅限 Hub `self` 的动词（防火墙、定时任务、服务启停与精简、清除失败状态等） | 说明该操作仅限 Hub 本机；Peer 面板本就不提供入口（§4.3） |
 
 `fw.apply` 与 `tune.swap` / `tune.journal-vacuum` / `tune.apt-clean` 可能超过 6 秒：走既有 `call_task`（mode=task），UI 轮询任务结果（见 `docs/host-ops-async.md`）。
 
