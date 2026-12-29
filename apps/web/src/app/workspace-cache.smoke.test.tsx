@@ -84,9 +84,9 @@ interface MockControls {
   overviewError: string | null;
   overviewHostname: string;
   overviewWithAppConfigs?: boolean;
-  svcListFail: boolean;
-  holdNextSvcList: boolean;
-  resolveHeldSvcList: (() => void) | null;
+  catalogFail: boolean;
+  holdNextCatalog: boolean;
+  resolveHeldCatalog: (() => void) | null;
   snapshotSeq: number;
   requests: RecordedRequest[];
 }
@@ -96,9 +96,9 @@ function defaultControls(): MockControls {
     overviewReachable: true,
     overviewError: null,
     overviewHostname: 'hub-tyo',
-    svcListFail: false,
-    holdNextSvcList: false,
-    resolveHeldSvcList: null,
+    catalogFail: false,
+    holdNextCatalog: false,
+    resolveHeldCatalog: null,
     snapshotSeq: 0,
     requests: [],
   };
@@ -260,24 +260,24 @@ function createFetchMock(ctrl: MockControls) {
     }
 
     if (url === '/api/v1/nodes/tyo-1/apps/host-ops/call') {
-      if (verb === 'svc.list') {
+      if (verb === 'svc.catalog') {
         const makePayload = () =>
-          ctrl.svcListFail
+          ctrl.catalogFail
             ? json({ ok: false, error: { code: 'E_SVC', message: 'systemctl 失败' } })
             : json({
                 ok: true,
                 data: {
                   services: [
-                    { unit: 'caddy.service', load: 'loaded', active: 'active', sub: 'running', description: 'Caddy' },
-                    { unit: 'ssh.service', load: 'loaded', active: 'active', sub: 'running', description: 'OpenSSH' },
+                    { unit: 'caddy.service', group: 'ours', active: 'active', sub: 'running', description: 'Caddy', canRestart: true, canLogs: true },
+                    { unit: 'ssh.service', group: 'ours', active: 'active', sub: 'running', description: 'OpenSSH', canRestart: true, canLogs: true },
                   ],
                   count: 2,
                 },
               });
-        if (ctrl.holdNextSvcList) {
-          ctrl.holdNextSvcList = false;
+        if (ctrl.holdNextCatalog) {
+          ctrl.holdNextCatalog = false;
           return new Promise<Response>((resolve) => {
-            ctrl.resolveHeldSvcList = () => resolve(makePayload());
+            ctrl.resolveHeldCatalog = () => resolve(makePayload());
           });
         }
         return makePayload();
@@ -462,7 +462,7 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await userEvent.click(await screen.findByRole('button', { name: '服务' }));
     await screen.findAllByText('caddy.service');
 
-    expect(countVerb(ctrl.requests, 'svc.list')).toBe(1);
+    expect(countVerb(ctrl.requests, 'svc.catalog')).toBe(1);
     expect(countVerb(ctrl.requests, 'cron.list')).toBe(1);
     expect(countVerb(ctrl.requests, 'snapshot')).toBe(1);
     expect(countVerb(ctrl.requests, 'version')).toBe(1);
@@ -473,30 +473,30 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await userEvent.click(await screen.findByRole('button', { name: '定时任务' }));
     expect(countVerb(ctrl.requests, 'cron.list')).toBe(1);
 
-    // 超过 30s 后切回服务应重新请求 svc.list
+    // 超过 30s 后切回服务应重新请求 svc.catalog
     fakeNow += 20_000;
     await userEvent.click(await screen.findByRole('button', { name: '服务' }));
-    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.list')).toBe(2));
+    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.catalog')).toBe(2));
   });
 
   it('6. host-ops 读失败不缓存：展示错误，切走再切回重新请求', async () => {
-    ctrl.svcListFail = true;
+    ctrl.catalogFail = true;
     await renderApp('/hubs/tyo-1/ops');
     await screen.findByText(zh.hostOps.errors.E_UNKNOWN);
     await userEvent.click(screen.getByRole('button', { name: zh.hostOps.detailsShow }));
     await screen.findByText(/systemctl 失败/);
-    expect(countVerb(ctrl.requests, 'svc.list')).toBe(1);
+    expect(countVerb(ctrl.requests, 'svc.catalog')).toBe(1);
 
     await userEvent.click(await screen.findByRole('button', { name: '进程' }));
     await screen.findAllByText('caddy run');
 
-    ctrl.svcListFail = false;
+    ctrl.catalogFail = false;
     await userEvent.click(await screen.findByRole('button', { name: '服务' }));
-    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.list')).toBe(2));
+    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.catalog')).toBe(2));
     await screen.findAllByText('caddy.service');
   });
 
-  it('7. 服务重启后置请求只含 svc.list + 2.1s 后单次 /snapshot，无 /state 或 /overview', async () => {
+  it('7. 服务重启后置请求只含 svc.catalog + 2.1s 后单次 /snapshot，无 /state 或 /overview', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('BroadcastChannel', undefined);
 
@@ -524,7 +524,7 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
 
     const immediateTail = ctrl.requests.slice(mark);
     expect(countVerb(immediateTail, 'svc.restart')).toBe(1);
-    expect(countVerb(immediateTail, 'svc.list')).toBe(1);
+    expect(countVerb(immediateTail, 'svc.catalog')).toBe(1);
     // live.lastAt 距今不足 2.1s 时，/snapshot 延迟等待，不立即发出
     expect(countUrl(immediateTail, '/api/v1/nodes/tyo-1/snapshot')).toBe(0);
     expect(countUrl(immediateTail, '/api/v1/nodes/tyo-1/state')).toBe(0);
@@ -533,7 +533,7 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await vi.advanceTimersByTimeAsync(2_100);
     const fullTail = ctrl.requests.slice(mark);
     expect(countVerb(fullTail, 'svc.restart')).toBe(1);
-    expect(countVerb(fullTail, 'svc.list')).toBe(1);
+    expect(countVerb(fullTail, 'svc.catalog')).toBe(1);
     expect(countUrl(fullTail, '/api/v1/nodes/tyo-1/snapshot')).toBe(1);
     expect(countUrl(fullTail, '/api/v1/nodes/tyo-1/state')).toBe(0);
     expect(countUrl(fullTail, '/api/v1/nodes/tyo-1/overview')).toBe(0);
@@ -543,15 +543,15 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await renderApp('/hubs/tyo-1/ops');
     await screen.findAllByText('caddy.service');
 
-    ctrl.holdNextSvcList = true;
+    ctrl.holdNextCatalog = true;
     await userEvent.click(screen.getByRole('button', { name: '刷新' }));
 
-    await waitFor(() => expect(ctrl.resolveHeldSvcList).not.toBeNull());
+    await waitFor(() => expect(ctrl.resolveHeldCatalog).not.toBeNull());
     expect(screen.getAllByText('caddy.service').length).toBeGreaterThan(0);
     expect(document.querySelectorAll('.ui-skeleton').length).toBe(0);
 
-    ctrl.resolveHeldSvcList?.();
-    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.list')).toBe(2));
+    ctrl.resolveHeldCatalog?.();
+    await waitFor(() => expect(countVerb(ctrl.requests, 'svc.catalog')).toBe(2));
   });
 
   it('9. 源码静态扫描：非 HubChannelsProvider 不读 stateQuery 且全仓无 hubs/*/state invalidateQueries', () => {

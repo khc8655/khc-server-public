@@ -64,7 +64,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -125,7 +125,7 @@ UNINSTALL_SNIPPETS = (
 # 从脚本模块的 PUBLIC_VERBS/WRITE_VERBS 派生，动词清单新增时不会意外放行新的写动词。
 # 2026-11-30 主人定（体验优先，不按「Hub 被攻破」设计）：放行清理/优化四个 tune 动词与公钥增删；
 # keys.add 等价于给 Peer 注入 shell 权限，这是主人接受的风险（docs/host-ops.md §0.1）。
-# 仍拒绝：fw.*（误写会切断 Hub 的 WG/SSH/Agent 通道）、cron.set、cleanup、svc.disable/enable、svc.reset-failed。
+# 仍拒绝：fw.*（误写会切断 Hub 的 WG/SSH/Agent 通道）、cron.set、cleanup、svc.start/stop、svc.disable/enable、svc.reset-failed。
 PEER_SAFE_WRITE_VERBS = frozenset(
     {
         "svc.restart",

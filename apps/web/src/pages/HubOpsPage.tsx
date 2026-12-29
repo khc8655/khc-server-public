@@ -16,9 +16,11 @@ import {
   HOST_OPS_TARGET_SELF,
   hostOpsQueryKey,
   hostOpsQueryOptions,
+  normalizeCatalog,
   normalizeFirewallShow,
   normalizeKeysList,
   normalizeSlimServices,
+  type HostOpsCatalogService,
   type HostOpsCronEntry,
   type HostOpsProcess,
 } from '../data/hostOps';
@@ -39,6 +41,14 @@ import {
   SvcLogsPanel,
   processStartTime,
 } from '../apps/host-ops/OpsSegments';
+import {
+  findServiceByPid,
+  serviceKey,
+  viewForGroup,
+  type CatalogCommand,
+  type ServiceView,
+} from '../apps/host-ops/ServiceCatalog';
+import { ServiceDrawer } from '../apps/host-ops/ServiceDrawer';
 import { useFirewallState, FirewallSegment } from '../apps/host-ops/FirewallSegment';
 import { PortsEditDrawer, PortsSegment } from '../apps/host-ops/PortsSegment';
 import { FirewallRulesEditor } from '../apps/host-ops/FirewallRulesEditor';
@@ -75,6 +85,7 @@ type OpsDrawer =
   | { kind: 'fw-edit' }
   | { kind: 'key-add' }
   | { kind: 'svc-logs'; unit: string; user?: string | null }
+  | { kind: 'service'; unit: string; user?: string | null }
   | { kind: 'cron-edit'; entry: HostOpsCronEntry | null }
   | { kind: 'tune-swap' }
   | { kind: 'diag' }
@@ -101,7 +112,9 @@ export default function HubOpsPage() {
   const snapshotMissing = live.status === 'fallback' && channels.control.reachable !== false;
 
   const [segment, setSegment] = useState<Segment>('services');
-  const [serviceView, setServiceView] = useState<'managed' | 'slim'>('managed');
+  const [serviceView, setServiceView] = useState<ServiceView>('managed');
+  // 服务详情抽屉里点下的操作，交给「服务」分段在页面级确认。
+  const [serviceCommand, setServiceCommand] = useState<CatalogCommand | null>(null);
   const [processSort, setProcessSort] = useState<'cpu' | 'mem'>('cpu');
   const [keysUser, setKeysUser] = useState<string>('');
   const [drawer, setDrawer] = useState<OpsDrawer | null>(null);
@@ -179,6 +192,31 @@ export default function HubOpsPage() {
       return [];
     }
   }, [hubQuery.data?.endpoint]);
+
+  // 节点接入端口：监听它的单元由 Agent 拒绝停止。Tunnel 接入走回环规则，不传。
+  const controlPort =
+    hubQuery.data && hubQuery.data.accessMode !== 'tunnel' && !hubQuery.data.tunnelId
+      ? agentPorts[0]
+      : undefined;
+  // 进程详情与监听端口行要知道「属于哪个服务」，用到时才读目录；旧 Agent 读不到就不显示入口。
+  const catalogLookupQuery = useQuery({
+    ...hostOpsQueryOptions(
+      hubId,
+      HOST_OPS_TARGET_SELF,
+      'svc.catalog',
+      controlPort ? { controlPort } : {},
+    ),
+    enabled: !opsDisabled && (drawer?.kind === 'process' || segment === 'ports'),
+  });
+  const catalogServices = useMemo(
+    () => (catalogLookupQuery.data ? normalizeCatalog(catalogLookupQuery.data.data) : []),
+    [catalogLookupQuery.data],
+  );
+  const openService = (service: HostOpsCatalogService) => {
+    setSegment('services');
+    setServiceView(viewForGroup(service.group));
+    setDrawer({ kind: 'service', unit: service.unit, user: service.user });
+  };
 
   const activeProcessGuide = drawer?.kind === 'process' ? lookupProcessGuide(drawer.process) : null;
   const slimForProcessQuery = useQuery({
@@ -327,6 +365,7 @@ export default function HubOpsPage() {
         const canGoSlim = Boolean(
           matchedSlimService && matchedSlimService.running && !matchedSlimService.blocked,
         );
+        const owningService = findServiceByPid(catalogServices, proc.pid);
         return (
           <Drawer
             open
@@ -339,6 +378,13 @@ export default function HubOpsPage() {
             footer={
               <Row gap={2} wrap>
                 <Button label={zh.common.close} onClick={() => setDrawer(null)} />
+                {owningService ? (
+                  <Button
+                    label={actionLabel(action('hostOps.svcManage'))}
+                    variant="primary"
+                    onClick={() => openService(owningService)}
+                  />
+                ) : null}
                 {canGoSlim ? (
                   <Button
                     label={zh.hostOps.process.goSlimService}
@@ -471,6 +517,20 @@ export default function HubOpsPage() {
           >
             <SvcLogsPanel hubId={hubId} unit={drawer.unit} user={drawer.user} />
           </Drawer>
+        );
+      case 'service':
+        return (
+          <ServiceDrawer
+            key={serviceKey(drawer)}
+            hubId={hubId}
+            unit={drawer.unit}
+            user={drawer.user}
+            context={drawerContext}
+            controlPort={controlPort}
+            writeBlock={opsDisabled ? zh.channels.controlFailed : undefined}
+            onClose={() => setDrawer(null)}
+            onCommand={setServiceCommand}
+          />
         );
       case 'cron-edit':
         return (
@@ -643,6 +703,11 @@ export default function HubOpsPage() {
           view={serviceView}
           onViewChange={setServiceView}
           onOpenLogs={(unit, user) => setDrawer({ kind: 'svc-logs', unit, user })}
+          controlPort={controlPort}
+          command={serviceCommand}
+          onCommandHandled={() => setServiceCommand(null)}
+          onOpenService={openService}
+          openServiceKey={drawer?.kind === 'service' ? serviceKey(drawer) : undefined}
         />
       ) : null}
       {segment === 'processes' ? (
@@ -660,6 +725,8 @@ export default function HubOpsPage() {
           listening={mergedListening}
           disabled={opsDisabled}
           onOpenEdit={() => setDrawer({ kind: 'ports-edit' })}
+          owningService={(pid) => findServiceByPid(catalogServices, pid)}
+          onManageService={openService}
         />
       ) : null}
       {segment === 'firewall' ? (

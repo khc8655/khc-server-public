@@ -16,13 +16,16 @@ import {
   normalizeKeysList,
   normalizeLogErrors,
   normalizeProcesses,
+  normalizeCatalog,
   normalizeServices,
+  isCatalogUnsupported,
   normalizeSlimServices,
   normalizeSvcLogs,
   normalizeStatus,
   normalizeVersion,
   validateCronName,
   validateServiceUnit,
+  type HostOpsCatalogService,
   type HostOpsCronEntry,
   type HostOpsError,
   type HostOpsKey,
@@ -66,6 +69,12 @@ import {
 import { refreshAfterServiceWrite } from './refreshAfterWrite';
 import { isManagedUnit } from '../../data/managedUnits';
 import { serviceRowTone } from './serviceStatus';
+import {
+  ServiceCatalogTable,
+  serviceKey,
+  type CatalogCommand,
+  type ServiceView,
+} from './ServiceCatalog';
 
 function queryHostOpsError(err: unknown): HostOpsError | null {
   if (!err) return null;
@@ -103,13 +112,20 @@ function writeBlockReason(disabled: boolean, writeDisabledReason?: string): stri
 
 /* ------------------------------------------------------------------ 服务段 */
 
-function serviceVerbParams(service: HostOpsService): { unit: string; user?: string } {
+/** 行内写操作只需要这几项，`svc.list` 与 `svc.catalog` 两种行都满足。 */
+type ServiceRef = { unit: string; active: string; user?: string | null };
+
+/** 控制通道单元延迟重启后，等它回来再刷新（Agent 侧延迟 2 秒执行）。 */
+const DELAYED_RESTART_REFRESH_MS = 5_000;
+
+function serviceVerbParams(service: ServiceRef): { unit: string; user?: string } {
   return service.user ? { unit: service.unit, user: service.user } : { unit: service.unit };
 }
 
 /**
- * 服务段（#E1）：进入分段时经 svc.list（30s React Query 缓存）读取 running/failed 单元；
- * 行内「重启」L2 确认（危险操作级别不降低）、「日志」进页面级抽屉（svc.logs 尾读）。
+ * 服务段（#E1 / ADR-0027）：进入分段时经 svc.catalog（30s React Query 缓存）读取服务目录，
+ * 旧 Agent 不认识该动词时回落到 svc.list（仅 running/failed）。
+ * 「停止」「重启」L2 确认（危险操作级别不降低）、「日志」进页面级抽屉（svc.logs 尾读）。
  */
 export function ServicesSegment({
   hubId,
@@ -122,33 +138,53 @@ export function ServicesSegment({
   writeDisabledReason,
   confirmInline = false,
   onAfterWrite,
+  controlPort,
+  command,
+  onCommandHandled,
+  onOpenService,
+  openServiceKey,
 }: {
   hubId: string;
   target?: string;
   disabled: boolean;
-  view?: 'managed' | 'slim';
-  onViewChange?: (view: 'managed' | 'slim') => void;
+  view?: ServiceView;
+  onViewChange?: (view: ServiceView) => void;
   onOpenLogs: (unit: string, user?: string | null) => void;
+  /** 节点接入端口：监听它的单元由 Agent 拒绝停止（Tunnel 节点不传）。 */
+  controlPort?: number;
+  /** 服务详情抽屉里点下的操作：抽屉先关闭，确认框在页面级弹出（ui-guidelines §8.3）。 */
+  command?: CatalogCommand | null;
+  onCommandHandled?: () => void;
+  onOpenService?: (service: HostOpsCatalogService) => void;
+  openServiceKey?: string;
 } & OpsSegmentHostProps) {
   const isSelf = target === HOST_OPS_TARGET_SELF;
   const writeBlock = writeBlockReason(disabled, writeDisabledReason);
-  const [internalView, setInternalView] = useState<'managed' | 'slim'>('managed');
-  const activeView = view ?? internalView;
+  const [internalView, setInternalView] = useState<ServiceView>('managed');
+  const requestedView = view ?? internalView;
   const setActiveView = onViewChange ?? setInternalView;
 
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
-  const [restartTarget, setRestartTarget] = useState<HostOpsService | null>(null);
+  const [restartTarget, setRestartTarget] = useState<ServiceRef | null>(null);
   // 清除失败状态的目标（U2）。与重启分开：两个确认框文案和后果完全不同。
-  const [resetTarget, setResetTarget] = useState<HostOpsService | null>(null);
+  const [resetTarget, setResetTarget] = useState<ServiceRef | null>(null);
+  const [stopTarget, setStopTarget] = useState<ServiceRef | null>(null);
+  const [busyServiceKey, setBusyServiceKey] = useState<string | null>(null);
   const [disableTarget, setDisableTarget] = useState<HostOpsSlimService | null>(null);
   const [busySlimUnit, setBusySlimUnit] = useState<string | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
   const { live } = useHubChannelsContext();
 
+  const portParams = controlPort ? { controlPort } : {};
+  const catalogQuery = useQuery({
+    ...hostOpsQueryOptions(hubId, target, 'svc.catalog', portParams),
+    enabled: !disabled,
+  });
+  const legacy = isCatalogUnsupported(queryHostOpsError(catalogQuery.error));
   const svcQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'svc.list', {}),
-    enabled: !disabled,
+    enabled: !disabled && legacy,
   });
   const slimQuery = useQuery({
     ...hostOpsQueryOptions(hubId, target, 'svc.slim-list', {}),
@@ -163,20 +199,35 @@ export function ServicesSegment({
     () => (slimQuery.data ? normalizeSlimServices(slimQuery.data.data) : undefined),
     [slimQuery.data],
   );
+  const catalog = useMemo(
+    () => (catalogQuery.data ? normalizeCatalog(catalogQuery.data.data) : undefined),
+    [catalogQuery.data],
+  );
+  const hasCommon = !legacy && (catalog?.some((service) => service.group === 'common') ?? false);
+  // 旧 Agent 没有分组；目录里没有常见服务时不停在空分段上。
+  const activeView: ServiceView =
+    requestedView === 'common' && (legacy || (catalog !== undefined && !hasCommon))
+      ? 'managed'
+      : requestedView;
   const hasSlimServices = isSelf && ((slimServices?.length ?? 0) > 0 || activeView === 'slim');
-  const error =
-    actionError ??
-    queryHostOpsError(activeView === 'slim' ? slimQuery.error : svcQuery.error);
-  const loading = activeView === 'slim' ? slimQuery.isFetching : svcQuery.isFetching;
-  const showSkeleton =
-    activeView === 'slim'
-      ? slimQuery.isPending && slimQuery.isFetching && slimServices === undefined
-      : svcQuery.isPending && svcQuery.isFetching && services === undefined;
+  const listQuery = legacy ? svcQuery : catalogQuery;
+  const activeQuery = activeView === 'slim' ? slimQuery : listQuery;
+  const error = actionError ?? queryHostOpsError(activeQuery.error);
+  const loading = activeQuery.isFetching;
+  const catalogRows = useMemo(
+    () =>
+      catalog?.filter((service) =>
+        activeView === 'common' ? service.group === 'common' : service.group !== 'common',
+      ),
+    [catalog, activeView],
+  );
 
   const reload = async () => {
     if (disabled) return;
     setActionError(null);
-    await (activeView === 'slim' ? slimQuery.refetch() : svcQuery.refetch());
+    // 回落状态下也重读目录：节点 Agent 升级后点一次刷新就能换到新表。
+    if (activeView !== 'slim' && legacy) await catalogQuery.refetch();
+    await activeQuery.refetch();
   };
 
   // 写后刷新按 target 精确失效；只有 Hub 本机才需要刷新 Hub 的轻量快照（live.refresh）。
@@ -184,6 +235,7 @@ export function ServicesSegment({
     if (isSelf) {
       await refreshAfterServiceWrite(queryClient, hubId, live);
     } else {
+      await queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'host-ops', target, 'svc.catalog'] });
       await queryClient.invalidateQueries({
         queryKey: hostOpsQueryKey(hubId, target, 'svc.list', {}),
       });
@@ -220,20 +272,86 @@ export function ServicesSegment({
     }
   };
 
-  const restart = async (service: HostOpsService) => {
-    const result = await callHostOps(hubId, target, 'svc.restart', serviceVerbParams(service));
+  const restart = async (service: ServiceRef) => {
+    const result = await callHostOps(hubId, target, 'svc.restart', {
+      ...serviceVerbParams(service),
+      ...(legacy ? {} : portParams),
+    });
     if (!result.ok) {
       if (result.error) setActionError(result.error);
       throw new Error(hostOpsErrorTitle(result.error));
     }
     setActionError(null);
     setRestartTarget(null);
+    const data = result.data as { delayed?: boolean; note?: string } | undefined;
+    if (data?.delayed) {
+      // 控制通道单元：此刻还没重启，先说明，等它回来再刷新。
+      toast.show({ message: data.note || fmt(zh.hostOps.svc.restarted, { unit: service.unit }) });
+      setTimeout(() => void afterServiceWrite(), DELAYED_RESTART_REFRESH_MS);
+      return;
+    }
     toast.show({ message: fmt(zh.hostOps.svc.restarted, { unit: service.unit }) });
     // 写成功后只刷新服务清单与轻量快照失败计数（避开 Worker 2s 去重），不重拉整份 /state。
     await afterServiceWrite();
   };
 
-  const resetFailed = async (service: HostOpsService) => {
+  const start = async (service: ServiceRef) => {
+    setBusyServiceKey(serviceKey(service));
+    try {
+      const result = await callHostOps(hubId, target, 'svc.start', serviceVerbParams(service));
+      if (!result.ok) {
+        if (result.error) setActionError(result.error);
+        return;
+      }
+      setActionError(null);
+      const started = (result.data as { active?: boolean } | undefined)?.active !== false;
+      toast.show({
+        message: fmt(started ? zh.hostOps.svc.started : zh.hostOps.svc.startedNotActive, {
+          unit: service.unit,
+        }),
+      });
+      await afterServiceWrite();
+    } finally {
+      setBusyServiceKey(null);
+    }
+  };
+
+  const stop = async (service: ServiceRef) => {
+    const result = await callHostOps(hubId, target, 'svc.stop', {
+      ...serviceVerbParams(service),
+      ...portParams,
+    });
+    if (!result.ok) {
+      if (result.error) setActionError(result.error);
+      throw new Error(result.error?.message || hostOpsErrorTitle(result.error));
+    }
+    setActionError(null);
+    setStopTarget(null);
+    const stillActive = (result.data as { active?: boolean } | undefined)?.active === true;
+    toast.show({
+      message: fmt(stillActive ? zh.hostOps.svc.stillActive : zh.hostOps.svc.stopped, {
+        unit: service.unit,
+      }),
+    });
+    await afterServiceWrite();
+  };
+
+  const runCommand = ({ verb, service }: CatalogCommand) => {
+    if (verb === 'start') void start(service);
+    else if (verb === 'stop') setStopTarget(service);
+    else if (verb === 'restart') setRestartTarget(service);
+    else setResetTarget(service);
+  };
+
+  useEffect(() => {
+    if (!command) return;
+    onCommandHandled?.();
+    runCommand(command);
+    // 只在收到新指令时执行一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [command]);
+
+  const resetFailed = async (service: ServiceRef) => {
     const result = await callHostOps(hubId, target, 'svc.reset-failed', serviceVerbParams(service));
     if (!result.ok) {
       if (result.error) setActionError(result.error);
@@ -252,7 +370,7 @@ export function ServicesSegment({
   };
 
   // 失败单元里有多少是发行版自带的（面板不管启动逻辑，只提示不改色）。
-  const systemFailedCount = (services ?? []).filter(
+  const systemFailedCount = (legacy ? (services ?? []) : (catalogRows ?? [])).filter(
     (service) => service.active === 'failed' && !isManagedUnit(service.unit),
   ).length;
 
@@ -375,18 +493,19 @@ export function ServicesSegment({
 
   return (
     <Stack gap={3}>
-      {hasSlimServices || !hideRefresh ? (
+      {hasSlimServices || hasCommon || !hideRefresh ? (
       <Row justify="between" align="center" gap={2} wrap>
-        {hasSlimServices ? (
+        {hasSlimServices || hasCommon ? (
           <Segmented
             value={activeView}
             ariaLabel={zh.hostOps.services}
             options={[
-              { value: 'managed', label: zh.hostOps.svc.tabManaged },
-              { value: 'slim', label: zh.hostOps.svc.tabSlim },
+              { value: 'managed', label: legacy ? zh.hostOps.svc.tabManaged : zh.hostOps.svc.tabOurs },
+              ...(hasCommon ? [{ value: 'common', label: zh.hostOps.svc.tabCommon }] : []),
+              ...(hasSlimServices ? [{ value: 'slim', label: zh.hostOps.svc.tabSlim }] : []),
             ]}
             onChange={(next) => {
-              if (next === 'managed' || next === 'slim') {
+              if (next === 'managed' || next === 'common' || next === 'slim') {
                 setActionError(null);
                 setActiveView(next);
               }
@@ -408,10 +527,19 @@ export function ServicesSegment({
         )}
       </Row>
       ) : null}
-      {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
+      {error ? (
+        <HostOpsErrorBanner
+          error={error}
+          onRetry={() => void reload()}
+          // 这两个错误码的通用文案是防火墙语境；服务操作直接显示节点给的原因。
+          title={
+            error.code === 'E_INVALID' || error.code === 'E_PROTECTED' ? error.message : undefined
+          }
+        />
+      ) : null}
       <OfflineCacheNote
         disabled={disabled}
-        updatedAt={activeView === 'slim' ? slimQuery.dataUpdatedAt : svcQuery.dataUpdatedAt}
+        updatedAt={activeQuery.dataUpdatedAt}
       />
       {activeView === 'slim' ? (
         <Table
@@ -451,6 +579,30 @@ export function ServicesSegment({
           {systemFailedCount > 0 ? (
             <p className="ui-field-help">{fmt(zh.hostOps.svc.systemUnitsHint, { count: String(systemFailedCount) })}</p>
           ) : null}
+          {legacy ? (
+            <Banner
+              tone="info"
+              title={isSelf ? zh.hostOps.svc.legacyAgent : zh.hostOps.svc.legacyScript}
+            />
+          ) : null}
+          {!legacy ? (
+            <ServiceCatalogTable
+              rows={offlineRows(disabled, catalogRows)}
+              isSelf={isSelf}
+              disabled={disabled}
+              writeBlock={writeBlock}
+              busyKey={busyServiceKey}
+              openRowKey={openServiceKey}
+              onOpen={onOpenService}
+              onLogs={(service) => onOpenLogs(service.unit, service.user)}
+              onCommand={runCommand}
+              empty={
+                disabled && catalog === undefined
+                  ? hostOpsOfflineEmpty(zh.hostOps.services)
+                  : { icon: 'shield', title: zh.hostOps.svc.catalogEmpty }
+              }
+            />
+          ) : (
           <Table
             rows={offlineRows(disabled, services)}
             columns={columns}
@@ -486,6 +638,7 @@ export function ServicesSegment({
                   }
             }
           />
+          )}
         </>
       )}
       {activeView === 'managed' ? (
@@ -505,6 +658,19 @@ export function ServicesSegment({
           targetName={restartTarget.unit}
           onCancel={() => setRestartTarget(null)}
           onConfirm={() => restart(restartTarget)}
+        />
+      ) : null}
+
+      {stopTarget ? (
+        <OpsConfirm
+          inline={confirmInline}
+          action={action('hostOps.svcStop')}
+          title={fmt(zh.hostOps.svc.stopTitle, { unit: stopTarget.unit })}
+          body={stopConfirmBody(stopTarget.unit)}
+          confirmLabel={zh.hostOps.svc.stop}
+          targetName={stopTarget.unit}
+          onCancel={() => setStopTarget(null)}
+          onConfirm={() => stop(stopTarget)}
         />
       ) : null}
 
@@ -535,6 +701,16 @@ export function ServicesSegment({
       ) : null}
     </Stack>
   );
+}
+
+/** 停止确认文案：断开 Peer、容器一起停这类连带后果要写明。 */
+function stopConfirmBody(unit: string): string {
+  const consequence = unit.startsWith('wg-quick@')
+    ? zh.hostOps.svc.stopBodyWireguard
+    : unit === 'docker.service'
+      ? zh.hostOps.svc.stopBodyDocker
+      : '';
+  return `${fmt(zh.hostOps.svc.stopBody, { unit })}${consequence}`;
 }
 
 /* ------------------------------------------------------------------ cron 段 */
@@ -884,18 +1060,20 @@ export function SvcLogsPanel({
   target = HOST_OPS_TARGET_SELF,
   unit,
   user,
+  lines = 200,
 }: {
   hubId: string;
   target?: string;
   unit: string;
   user?: string | null;
+  lines?: number;
 }) {
   const logsQuery = useQuery(
     hostOpsQueryOptions(
       hubId,
       target,
       'svc.logs',
-      user ? { unit, user, lines: 200 } : { unit, lines: 200 },
+      user ? { unit, user, lines } : { unit, lines },
     ),
   );
   const logs = useMemo(

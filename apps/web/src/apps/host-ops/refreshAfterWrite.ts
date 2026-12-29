@@ -16,7 +16,7 @@ export const SNAPSHOT_DEDUPE_DELAY_MS = 2_100;
 
 /**
  * 服务类写操作（`svc.restart` / `svc.reset-failed`）成功后调用：
- * 1. 失效 `svc.list` 缓存 key，触发当前分段重新读取最新服务表；
+ * 1. 失效 `svc.catalog`（任意参数）与 `svc.list` 缓存，触发当前分段重新读取最新服务表；
  * 2. 若距上次 `/snapshot` 请求不足 2.1s，延迟到满 2.1s 再调用 `live.refresh()` 刷新失败计数；
  * 3. 不请求整份 `/state` 或 `/overview`。
  */
@@ -26,6 +26,9 @@ export async function refreshAfterServiceWrite(
   live: Pick<SnapshotObservation, 'lastAt' | 'refresh'>,
   now: () => number = Date.now,
 ): Promise<void> {
+  await queryClient.invalidateQueries({
+    queryKey: ['hubs', hubId, 'host-ops', HOST_OPS_TARGET_SELF, 'svc.catalog'],
+  });
   await queryClient.invalidateQueries({
     queryKey: hostOpsQueryKey(hubId, HOST_OPS_TARGET_SELF, 'svc.list', {}),
   });

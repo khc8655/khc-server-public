@@ -50,3 +50,4 @@
 | 0024 | [SSH 密钥对托管与主机 SSH 访问策略](./ADR-0024-ssh-keypair-and-access-policy.md) | 已接受 |
 | 0025 | [短期一行引导命令票据与无明文令牌安装流程](./ADR-0025-bootstrap-script-tickets.md) | 已接受 |
 | 0026 | [面板经 Cloudflare API 建隧道，与域名管理共用一条凭据](./ADR-0026-cf-tunnel-provisioning.md) | 已接受 |
+| 0027 | [主机运维按服务目录管理（第一期：启停、重启、日志、端口）](./ADR-0027-host-service-catalog.md) | 已接受 |

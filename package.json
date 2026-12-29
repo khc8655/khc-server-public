@@ -1,8 +1,8 @@
 {
   "name": "khc-server",
   "private": true,
-  "version": "0.67.0",
-  "khcRelease": "2026-12-27",
+  "version": "0.68.0",
+  "khcRelease": "2026-12-29",
   "description": "KHC multi-node control plane: Cloudflare Workers + React + Python Node Agent + signed app modules",
   "type": "module",
   "packageManager": "pnpm@9.15.0",

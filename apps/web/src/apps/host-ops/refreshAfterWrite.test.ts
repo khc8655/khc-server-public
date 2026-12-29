@@ -1,6 +1,6 @@
 /**
  * 主机运维服务写操作精确刷新单测（2026-11-16 §5 / B2 收敛）：
- * - 失效 `svc.list` 的 React Query 缓存；
+ * - 失效 `svc.catalog` 与 `svc.list` 的 React Query 缓存；
  * - 刷新轻量 `/snapshot` 失败计数（`live.refresh()`），不再重拉整份 `/state` 或 `/overview`；
  * - 距上次快照不足 2.1s 时延迟到满 2.1s 再调用，避开 Worker 2s 同节点去重返回旧帧。
  */
@@ -17,7 +17,7 @@ describe('refreshAfterServiceWrite', () => {
     vi.useRealTimers();
   });
 
-  it('精确失效 svc.list 并在距上次快照已满 2.1s 时立即调 live.refresh()', async () => {
+  it('精确失效服务目录与服务列表，并在距上次快照已满 2.1s 时立即调 live.refresh()', async () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined);
     const refresh = vi.fn();
 
@@ -28,7 +28,10 @@ describe('refreshAfterServiceWrite', () => {
       () => 10_000,
     );
 
-    expect(invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['hubs', 'hub-1', 'host-ops', HOST_OPS_TARGET_SELF, 'svc.catalog'],
+    });
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: hostOpsQueryKey('hub-1', HOST_OPS_TARGET_SELF, 'svc.list', {}),
     });
@@ -47,7 +50,7 @@ describe('refreshAfterServiceWrite', () => {
       () => 10_000,
     );
 
-    expect(invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).toHaveBeenCalledTimes(2);
     expect(refresh).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1_599);

@@ -7,11 +7,13 @@ import {
   hostOpsQueryKey,
   hostOpsQueryOptions,
   normalizeListening,
+  type HostOpsCatalogService,
   type HostOpsError,
   type HostOpsListeningItem,
   type HostOpsListeningScope,
 } from '../../data/hostOps';
 import type { OpenPortListeningItem } from '../../data/openPorts';
+import { action } from '../../registry/actions';
 import {
   Badge,
   Banner,
@@ -101,6 +103,8 @@ export function ListeningSegment({
   hideRefresh = false,
   peerHost,
   fallbackListening,
+  owningService,
+  onManageService,
 }: {
   hubId: string;
   target?: string;
@@ -108,6 +112,9 @@ export function ListeningSegment({
   hideRefresh?: boolean;
   peerHost?: string;
   fallbackListening?: readonly OpenPortListeningItem[];
+  /** 监听进程所属的目录服务（ADR-0027）；查不到就不给「管理所属服务」。 */
+  owningService?: (pid: number | null) => HostOpsCatalogService | null;
+  onManageService?: (service: HostOpsCatalogService) => void;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -260,6 +267,7 @@ export function ListeningSegment({
           },
         ]
       : []),
+    ...(onManageService ? [{ key: 'manage', type: 'actions' as const, header: '' }] : []),
   ];
 
   const refresh = () => {
@@ -313,6 +321,15 @@ export function ListeningSegment({
             columns={columns}
             rowKey={(row) => `${row.proto}:${row.port}:${row.pid ?? row.process}:${row.address}`}
             objectLabel={zh.hostOps.listening.title}
+            rowActions={
+              onManageService
+                ? (row) => (owningService?.(row.pid) ? [action('hostOps.svcManage')] : [])
+                : undefined
+            }
+            onRowAction={(_ref, row) => {
+              const service = owningService?.(row.pid);
+              if (service) onManageService?.(service);
+            }}
             search={
               (allItems && allItems.length > 5) || search.length > 0
                 ? {

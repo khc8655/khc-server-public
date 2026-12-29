@@ -1,6 +1,6 @@
 # 全站页面规范（page-specs）
 
-> 状态：现行 ｜ 最后核验：2026-12-14 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
+> 状态：现行 ｜ 最后核验：2026-12-29 ｜ 关联：[ui-guidelines.md](ui-guidelines.md)、AGENTS.md §3、ADR-0018
 > 本文只规定**路由映射、页面类型归类、请求预算与交互红线**；卡片内部具体字段、列定义与文案细节以代码为准，局部调整无需改本文。
 > 页面类型代号见 [ui-guidelines.md](ui-guidelines.md)：A 分诊概览 / B 列表对象 / C 单对象详情 / D 配置表单 / E 运维动作 / L 登录。
 
@@ -79,6 +79,7 @@
 
 ### 2.5 `/hubs/:id/ops` 主机运维（类型 E）
 - **结构**：顶部 `StatusBar` 状态带（异常才变色，诊断收口于右侧入口）→ 7 段 Segmented（服务 / 进程 / 端口 / 防火墙 / SSH 公钥 / 定时任务 / 优化）→ 全页唯一右抽屉（支持 `?unit=&user=` 打开单元日志抽屉或 `?seg=ports` 直达）；不周期拉取 `/state`。
+- **服务分段**（ADR-0027）：二级分段「我们装的 / 常见服务 / 可精简系统服务」；服务目录表（服务、状态、端口、内存、`⋯`），行点击开服务详情抽屉；进程详情与监听端口行的「管理所属服务」跳到同一抽屉。旧 Agent 回落到运行中/失败列表并提示升级。
 
 ### 2.6 `/hubs/:id/settings` 设置（类型 D）
 - **结构**：3 段 Segmented（Agent 与接入 / 组件 / 备份与恢复），支持 `?tab=`、`?action=install` 直达；复用 `AccessCard`、`NodeInstallPanel`、`ModeCard` 与组件表。

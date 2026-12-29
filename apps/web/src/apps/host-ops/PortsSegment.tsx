@@ -12,7 +12,7 @@ import {
   type OpenPortListeningItem,
   type OpenPortPoolRow,
 } from '../../data/openPorts';
-import { HOST_OPS_TARGET_SELF } from '../../data/hostOps';
+import { HOST_OPS_TARGET_SELF, type HostOpsCatalogService } from '../../data/hostOps';
 import { hubQueryOptions, writeBackHub } from '../../data/queries';
 import { toErrorText } from '../../i18n/errors';
 import { fmt, zh } from '../../i18n/zh';
@@ -71,11 +71,15 @@ export function PortsSegment({
   listening,
   disabled = false,
   onOpenEdit,
+  owningService,
+  onManageService,
 }: {
   hubId: string;
   listening: readonly OpenPortListeningItem[];
   disabled?: boolean;
   onOpenEdit: () => void;
+  owningService?: (pid: number | null) => HostOpsCatalogService | null;
+  onManageService?: (service: HostOpsCatalogService) => void;
 }) {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -180,6 +184,8 @@ export function PortsSegment({
         target={HOST_OPS_TARGET_SELF}
         disabled={disabled}
         fallbackListening={listening}
+        owningService={owningService}
+        onManageService={onManageService}
       />
 
       <Card

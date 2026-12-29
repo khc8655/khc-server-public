@@ -2046,7 +2046,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.7.0")
+        self.assertEqual(self.adapter.version, "1.8.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -3953,6 +3953,188 @@ class LogsErrorsVerbTests(ScriptTestBase):
 # ===========================================================================
 # 脚本：svc.* / cron.*（#E1/E2）
 # ===========================================================================
+
+
+class SvcCatalogTests(ScriptTestBase):
+    """ADR-0027：可管理服务目录、启停与防自锁。"""
+
+    UNITS = {
+        "caddy.service": ("active", "running", "enabled"),
+        "docker.service": ("inactive", "dead", "enabled"),
+        "docker.socket": ("active", "listening", "enabled"),
+        "khc-agent.service": ("active", "running", "enabled"),
+        "cloudflared.service": ("active", "running", "enabled"),
+        "khc-fw.service": ("active", "exited", "enabled"),
+        "khc-task-1.service": ("active", "running", "transient"),
+        "cron.service": ("active", "running", "enabled"),
+        "apt-daily.service": ("failed", "failed", "static"),
+        "ssh.service": ("active", "running", "enabled"),
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.units = dict(self.UNITS)
+        self.runner.on("systemctl", self._systemctl)
+        self.runner.on("systemd-run", lambda argv, input_text: (0, "", ""))
+
+    # -- fixtures -----------------------------------------------------------
+    def _systemctl(self, argv, input_text):
+        verb = argv[1]
+        if verb == "list-units":
+            return 0, "".join(f"{u} loaded {a} {sub} d\n" for u, (a, sub, _) in self.units.items()), ""
+        if verb == "list-unit-files":
+            lines = [f"{u} {e} enabled\n" for u, (_, _, e) in self.units.items()]
+            lines.append("wg-quick@.service disabled enabled\n")
+            return 0, "".join(lines), ""
+        if verb == "show":
+            blocks = []
+            for unit in (a for a in argv[2:] if not a.startswith("--")):
+                if unit not in self.units:
+                    blocks.append(f"Id={unit}\nLoadState=not-found")
+                    continue
+                active, sub, enabled = self.units[unit]
+                if "--property=LoadState" in argv:
+                    blocks.append("LoadState=loaded")
+                    continue
+                blocks.append(
+                    f"Id={unit}\nLoadState=loaded\nActiveState={active}\nSubState={sub}\n"
+                    f"UnitFileState={enabled}\nMemoryCurrent=1048576\nDescription={unit} desc"
+                )
+            return 0, "\n\n".join(blocks), ""
+        if verb == "is-active":
+            return (0 if self.units.get(argv[2], ("",))[0] == "active" else 3), "", ""
+        return 0, "", ""
+
+    def add_process(self, pid: int, unit: str, *, cmdline: str, listen: list[tuple[str, int]]) -> None:
+        """写 /proc/<pid> 与监听套接字；listen 为 (地址, 端口) 列表。"""
+
+        write_proc(self.proc_root, pid, comm=unit.split(".")[0], cmdline=cmdline)
+        _write(os.path.join(self.proc_root, str(pid), "cgroup"), f"0::/system.slice/{unit}\n")
+        fd_dir = os.path.join(self.proc_root, str(pid), "fd")
+        os.makedirs(fd_dir, exist_ok=True)
+        table = os.path.join(self.proc_root, "net", "tcp")
+        os.makedirs(os.path.dirname(table), exist_ok=True)
+        if not os.path.exists(table):
+            _write(table, "header\n")
+        for index, (address, port) in enumerate(listen):
+            inode = str(pid * 100 + index)
+            os.symlink(f"socket:[{inode}]", os.path.join(fd_dir, str(index + 3)))
+            packed = "".join(f"{int(part):02X}" for part in reversed(address.split(".")))
+            with open(table, "a", encoding="utf-8") as handle:
+                handle.write(f"0: {packed}:{port:04X} 00000000:0000 0A 0:0 0:0 0 0 0 {inode} 1\n")
+
+    def add_agent(self, address: str = "0.0.0.0") -> None:
+        self.add_process(
+            10, "khc-agent.service", cmdline="python3 /opt/khc-agent/khc_agent.py run", listen=[(address, 8880)]
+        )
+
+    def catalog(self, params: dict | None = None) -> dict:
+        result = self.run_verb("svc.catalog", params)
+        self.assertTrue(result["ok"], result)
+        return {item["unit"]: item for item in result["data"]["services"]}
+
+    def systemctl_writes(self) -> list[list[str]]:
+        return [c for c in self.runner.commands("systemctl") if c[1] in ("start", "stop", "restart")]
+
+    # -- svc.catalog --------------------------------------------------------
+    def test_catalog_lists_only_manageable_services_and_keeps_stopped_ones(self) -> None:
+        self.add_agent()
+        self.add_process(20, "caddy.service", cmdline="caddy run", listen=[("0.0.0.0", 443)])
+        items = self.catalog()
+        self.assertEqual(items["caddy.service"]["group"], "ours")
+        self.assertEqual(items["docker.service"]["group"], "common")
+        self.assertTrue(items["docker.service"]["canStart"], "停掉的服务仍要列出且可启动")
+        self.assertEqual(items["apt-daily.service"]["group"], "other")
+        self.assertFalse(items["apt-daily.service"]["canStart"])
+        for hidden in ("cron.service", "ssh.service", "khc-fw.service", "khc-task-1.service"):
+            self.assertNotIn(hidden, items)
+        caddy = items["caddy.service"]
+        self.assertEqual(caddy["ports"], [{"proto": "tcp", "port": 443, "scope": "all"}])
+        self.assertEqual(caddy["pids"], [20])
+        self.assertEqual(caddy["memoryBytes"], 1048576)
+        self.assertTrue(caddy["canStop"])
+        self.assertFalse(items["khc-agent.service"]["canStop"])
+        self.assertIn("连接通道", items["khc-agent.service"]["stopBlockedReason"])
+
+    def test_catalog_includes_recorded_app_units(self) -> None:
+        self.units["sing-box-main.service"] = ("active", "running", "enabled")
+        _write(
+            os.path.join(self.data_dir, "app-manifests", "sing-box--main.json"),
+            json.dumps({"mode": "root", "units": [{"name": "sing-box-main.service", "scope": "system"}]}),
+        )
+        self.assertEqual(self.catalog()["sing-box-main.service"]["group"], "ours")
+
+    def test_loopback_agent_blocks_stopping_front_proxies(self) -> None:
+        self.add_agent("127.0.0.1")
+        items = self.catalog()
+        for unit in ("caddy.service", "cloudflared.service"):
+            self.assertFalse(items[unit]["canStop"], unit)
+            result = self.run_verb("svc.stop", {"unit": unit})
+            self.assertEqual(result["error"]["code"], "E_PROTECTED")
+        self.assertEqual(self.systemctl_writes(), [])
+
+    def test_control_port_blocks_stopping_its_owner(self) -> None:
+        self.add_agent()
+        self.add_process(20, "caddy.service", cmdline="caddy run", listen=[("0.0.0.0", 8443)])
+        self.assertFalse(self.catalog({"controlPort": 8443})["caddy.service"]["canStop"])
+        result = self.run_verb("svc.stop", {"unit": "caddy.service", "controlPort": 8443})
+        self.assertEqual(result["error"]["code"], "E_PROTECTED")
+        self.assertTrue(self.run_verb("svc.stop", {"unit": "caddy.service", "controlPort": 8880})["ok"])
+        bad = self.run_verb("svc.stop", {"unit": "caddy.service", "controlPort": "8443"})
+        self.assertEqual(bad["error"]["code"], "E_BAD_REQUEST")
+
+    # -- svc.start / svc.stop ----------------------------------------------
+    def test_start_and_stop_only_catalog_units(self) -> None:
+        self.add_agent()
+        for verb in ("svc.start", "svc.stop"):
+            for unit in ("cron.service", "ssh.service", "systemd-resolved.service", "khc-fw.service"):
+                result = self.run_verb(verb, {"unit": unit})
+                self.assertEqual(result["error"]["code"], "E_PROTECTED", f"{verb} {unit}")
+        self.assertEqual(self.systemctl_writes(), [])
+        self.assertTrue(self.run_verb("svc.start", {"unit": "docker.service"})["ok"])
+        self.assertTrue(self.run_verb("svc.stop", {"unit": "docker.service"})["ok"])
+        self.assertEqual(
+            self.systemctl_writes(),
+            [
+                ["systemctl", "start", "docker.service", "docker.socket"],
+                ["systemctl", "stop", "docker.service", "docker.socket"],
+            ],
+        )
+
+    def test_agent_can_never_be_stopped(self) -> None:
+        result = self.run_verb("svc.stop", {"unit": "khc-agent.service"})
+        self.assertEqual(result["error"]["code"], "E_PROTECTED")
+        self.assertEqual(self.systemctl_writes(), [])
+
+    def test_start_stop_require_root_and_are_hub_only(self) -> None:
+        for verb in ("svc.start", "svc.stop"):
+            self.assertIn(verb, HOST_SCRIPT.WRITE_VERBS)
+            self.assertNotIn(verb, PEER_SAFE_WRITE_VERBS)
+            self.assertNotIn(verb, HOST_SCRIPT.PEER_ALLOWED_VERBS)
+            peer = HOST_SCRIPT.main(["--peer", verb], json.dumps({"unit": "caddy.service"}))
+            self.assertEqual(peer["error"]["code"], "E_PEER_FORBIDDEN")
+        self.assertIn("svc.catalog", HOST_SCRIPT.PEER_ALLOWED_VERBS)
+        HOST_SCRIPT.ROOT_OVERRIDE = False
+        result = self.run_verb("svc.stop", {"unit": "caddy.service"})
+        self.assertEqual(result["error"]["code"], "E_NO_PRIV")
+
+    # -- 延迟重启 -------------------------------------------------------------
+    def test_restarting_control_channel_is_delayed(self) -> None:
+        self.add_agent("127.0.0.1")
+        result = self.run_verb("svc.restart", {"unit": "cloudflared.service"})
+        self.assertTrue(result["data"]["delayed"])
+        self.assertIn("2 秒后重启", result["data"]["note"])
+        self.assertEqual(
+            self.runner.commands("systemd-run"),
+            [["systemd-run", "--on-active=2", "--collect", "systemctl", "restart", "cloudflared.service"]],
+        )
+        self.assertEqual(self.systemctl_writes(), [])
+
+    def test_restarting_ordinary_service_is_immediate(self) -> None:
+        self.add_agent()
+        result = self.run_verb("svc.restart", {"unit": "caddy.service"})
+        self.assertNotIn("delayed", result["data"])
+        self.assertEqual(self.systemctl_writes(), [["systemctl", "restart", "caddy.service"]])
 
 
 class SvcCronVerbTests(ScriptTestBase):
