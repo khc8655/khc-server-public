@@ -77,7 +77,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.14.0"
+SCRIPT_VERSION = "1.14.1"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -3695,7 +3695,17 @@ def svc_restart_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, An
     if user is None and _restart_must_be_delayed(unit, _control_port_param(params)):
         # 重启控制通道本身：先回包再重启，否则响应随通道一起中断（ADR-0027）。
         rc, _, stderr = _run(
-            ["systemd-run", "--on-active=2", "--collect", "systemctl", "restart", unit], timeout=10
+            [
+                "systemd-run",
+                "--on-active=2",
+                # 默认 AccuracySec=1min 会让 2s 定时器在 2–60s 之间随机触发。
+                "--timer-property=AccuracySec=100ms",
+                "--collect",
+                "systemctl",
+                "restart",
+                unit,
+            ],
+            timeout=10,
         )
         if rc != 0:
             raise HostError("E_INVALID", f"重启失败: {stderr.strip()[:300]}")
@@ -3967,7 +3977,9 @@ def _catalog_item(
         {
             (str(item.get("proto")), int(item["port"]), str(item.get("scope")))
             for item in sockets
+            # 临时出站 UDP 口（如 cloudflared 的随机源端口）不算服务端口，口径同 net.listen。
             if item.get("pid") in pid_set
+            and not (item.get("proto") == "udp" and item.get("systemNoise"))
         },
         key=lambda entry: (entry[1], entry[0]),
     )

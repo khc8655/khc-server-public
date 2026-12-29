@@ -116,7 +116,10 @@ function writeBlockReason(disabled: boolean, writeDisabledReason?: string): stri
 type ServiceRef = { unit: string; active: string; user?: string | null };
 
 /** 控制通道单元延迟重启后，等它回来再刷新（Agent 侧延迟 2 秒执行）。 */
-const DELAYED_RESTART_REFRESH_MS = 5_000;
+const DELAYED_RESTART_REFRESH_MS = 8_000;
+
+/** 服务分段里直接显示节点原因的错误码。 */
+const SERVICE_REASON_CODES = new Set(['E_INVALID', 'E_PROTECTED', 'E_UNSUPPORTED']);
 
 function serviceVerbParams(service: ServiceRef): { unit: string; user?: string } {
   return service.user ? { unit: service.unit, user: service.user } : { unit: service.unit };
@@ -531,10 +534,8 @@ export function ServicesSegment({
         <HostOpsErrorBanner
           error={error}
           onRetry={() => void reload()}
-          // 这两个错误码的通用文案是防火墙语境；服务操作直接显示节点给的原因。
-          title={
-            error.code === 'E_INVALID' || error.code === 'E_PROTECTED' ? error.message : undefined
-          }
+          // 这些错误码的通用文案是防火墙语境；服务操作直接显示节点给的原因。
+          title={SERVICE_REASON_CODES.has(error.code) ? error.message : undefined}
         />
       ) : null}
       <OfflineCacheNote

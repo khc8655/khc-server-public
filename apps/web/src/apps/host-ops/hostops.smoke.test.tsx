@@ -2795,6 +2795,20 @@ describe('主机服务目录（ADR-0027）', () => {
     expect(await screen.findByText('启动失败: Job for mariadb.service failed')).toBeTruthy();
   });
 
+  it('读服务目录失败时显示节点原因，不套用防火墙文案', async () => {
+    catalogMock = defaultCatalog();
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(init?.body ?? '').includes('"svc.catalog"')) {
+        return json({ ok: false, error: { code: 'E_UNSUPPORTED', message: 'systemctl 不可用: 连接中断' } });
+      }
+      return real(input, init);
+    });
+    await renderRoute('/hubs/tyo-1/ops');
+    expect(await screen.findByText('systemctl 不可用: 连接中断')).toBeTruthy();
+    expect(screen.queryByText(zh.hostOps.errors.E_UNSUPPORTED)).toBeNull();
+  });
+
   it('控制通道单元的停止按 Agent 给的原因置灰；停止其他服务需确认并带上接入端口', async () => {
     catalogMock = defaultCatalog();
     await renderRoute('/hubs/tyo-1/ops');

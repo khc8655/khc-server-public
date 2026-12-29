@@ -4056,6 +4056,19 @@ class SvcCatalogTests(ScriptTestBase):
         self.assertFalse(items["khc-agent.service"]["canStop"])
         self.assertIn("连接通道", items["khc-agent.service"]["stopBlockedReason"])
 
+    def test_catalog_hides_ephemeral_udp_ports(self) -> None:
+        self.add_process(30, "cloudflared.service", cmdline="cloudflared tunnel run", listen=[("127.0.0.1", 20241)])
+        fd_dir = os.path.join(self.proc_root, "30", "fd")
+        table = os.path.join(self.proc_root, "net", "udp")
+        rows = ["header\n"]
+        for index, port in enumerate((51394, 443)):
+            inode = str(9000 + index)
+            os.symlink(f"socket:[{inode}]", os.path.join(fd_dir, str(20 + index)))
+            rows.append(f"0: 00000000:{port:04X} 00000000:0000 07 0:0 0:0 0 0 0 {inode} 1\n")
+        _write(table, "".join(rows))
+        item = next(s for s in self.run_verb("svc.catalog")["data"]["services"] if s["unit"] == "cloudflared.service")
+        self.assertEqual([(p["proto"], p["port"]) for p in item["ports"]], [("udp", 443), ("tcp", 20241)])
+
     def test_catalog_includes_recorded_app_units(self) -> None:
         self.units["sing-box-main.service"] = ("active", "running", "enabled")
         _write(
@@ -4126,7 +4139,17 @@ class SvcCatalogTests(ScriptTestBase):
         self.assertIn("2 秒后重启", result["data"]["note"])
         self.assertEqual(
             self.runner.commands("systemd-run"),
-            [["systemd-run", "--on-active=2", "--collect", "systemctl", "restart", "cloudflared.service"]],
+            [
+                [
+                    "systemd-run",
+                    "--on-active=2",
+                    "--timer-property=AccuracySec=100ms",
+                    "--collect",
+                    "systemctl",
+                    "restart",
+                    "cloudflared.service",
+                ]
+            ],
         )
         self.assertEqual(self.systemctl_writes(), [])
 
