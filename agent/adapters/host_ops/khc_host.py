@@ -79,7 +79,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.16.0"
+SCRIPT_VERSION = "1.16.1"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -4769,6 +4769,10 @@ def vendor_uninstall_verb(params: Mapping[str, Any], args: list[str]) -> dict[st
 
     result = _vendor_result(component)
     result["method"] = method
+    if not result["present"]:
+        # 卸载前就处于 failed 的单元会留下 not-found 记录，面板一直算作失败。
+        for state in item["units"]:
+            _run(["systemctl", "reset-failed", state["unit"]], timeout=8)
     if errors:
         if result["present"]:
             raise HostError("E_INVALID", f"卸载失败: {errors[0][:300]}")
