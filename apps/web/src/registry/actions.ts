@@ -560,6 +560,25 @@ export const actions = {
     level: 'L2',
     icon: 'plus',
   },
+  'hostOps.vendorDisable': {
+    kind: 'delete',
+    label: 'hostOps.vendorDisable',
+    level: 'L2',
+    icon: 'pause',
+  },
+  'hostOps.vendorEnable': {
+    kind: 'update',
+    label: 'hostOps.vendorEnable',
+    level: 'L1',
+    icon: 'play',
+  },
+  // 卸载云厂商组件不能在面板上恢复，要求输入组件标识确认。
+  'hostOps.vendorUninstall': {
+    kind: 'delete',
+    label: 'hostOps.vendorUninstall',
+    level: 'L3',
+    icon: 'x',
+  },
   'hostOps.svcManage': {
     kind: 'read',
     label: 'hostOps.svcManage',

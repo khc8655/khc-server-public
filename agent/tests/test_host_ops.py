@@ -74,6 +74,8 @@ SCRIPT_GLOBAL_NAMES = (
     "SCRIPT_PATH",
     "DATA_DIR",
     "PKG_BIN_DIR",
+    "VENDOR_ROOT",
+    "VENDOR_OWNER_UID",
     "KEYRING_DIR",
     "APT_SOURCES_DIR",
     "FETCH_BYTES",
@@ -2050,7 +2052,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.9.0")
+        self.assertEqual(self.adapter.version, "1.10.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -4311,6 +4313,122 @@ class PkgUpgradeTests(ScriptTestBase):
             self.assertIn(verb, HOST_SCRIPT.WRITE_VERBS)
             self.assertNotIn(verb, HOST_SCRIPT.PEER_ALLOWED_VERBS)
         self.assertIn("pkg.status", HOST_SCRIPT.PEER_ALLOWED_VERBS)
+
+
+class VendorCleanupTests(ScriptTestBase):
+    """ADR-0029：云厂商组件的检测、停用与卸载。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = os.path.join(self.tmp, "root")
+        os.makedirs(self.root)
+        HOST_SCRIPT.VENDOR_ROOT = self.root
+        HOST_SCRIPT.VENDOR_OWNER_UID = os.getuid()
+        self.units: dict[str, list[str]] = {}
+        self.packages: set[str] = set()
+        self.simulate = ""
+        self.runner.on("systemctl", self._systemctl)
+        self.runner.on("dpkg-query", lambda argv, i: (0, "installed", "") if argv[-1] in self.packages else (1, "", ""))
+        self.runner.on("apt-get", lambda argv, i: (0, self.simulate if "-s" in argv else "", ""))
+
+    def _systemctl(self, argv, input_text):
+        if argv[1] == "list-unit-files":
+            return 0, "".join(f"{u} enabled enabled\n" for u in self.units), ""
+        if argv[1] == "show":
+            return 0, "\n\n".join(
+                f"Id={u}\nActiveState={s[0]}\nUnitFileState={s[1]}\nExecStart={{ path={s[2]} ; argv[]=x }}"
+                for u, s in self.units.items()
+            ), ""
+        if argv[1] == "disable":
+            for unit in argv[3:]:
+                self.units[unit][0:2] = ["inactive", "disabled"]
+        return 0, "", ""
+
+    def add_exe(self, pid: int, name: str, exe: str) -> None:
+        write_proc(self.proc_root, pid, comm=name, cmdline=f"./{name}")
+        os.symlink(exe, os.path.join(self.proc_root, str(pid), "exe"))
+
+    def add_script(self, path: str, mode: int = 0o755) -> str:
+        full = os.path.join(self.root, path.lstrip("/"))
+        _write(full, "#!/bin/bash\n")
+        current = full
+        while current != self.root:
+            os.chmod(current, 0o755)
+            current = os.path.dirname(current)
+        os.chmod(full, mode)
+        return full
+
+    def components(self) -> dict:
+        result = self.run_verb("vendor.list")
+        self.assertTrue(result["ok"], result)
+        return {item["id"]: item for item in result["data"]["components"]}
+
+    def test_detects_by_unit_name_exec_path_and_relative_process(self) -> None:
+        self.units["aegis.service"] = ["active", "enabled", "/etc/init.d/aegis"]
+        self.units["cloudassist-custom.service"] = ["active", "enabled", "/usr/local/share/aliyun-assist/1.0/aliyun-service"]
+        self.units["ssh.service"] = ["active", "enabled", "/usr/local/aegis/fake"]
+        self.units["cron.service"] = ["active", "enabled", "/usr/sbin/cron"]
+        self.add_exe(20, "telescope", "/usr/local/telescope/bin/telescope")
+        found = self.components()
+        self.assertEqual(sorted(found), ["aliyun-assist", "aliyun-security", "huawei-monitor"])
+        self.assertEqual([u["unit"] for u in found["aliyun-security"]["units"]], ["aegis.service"])
+        self.assertEqual([u["unit"] for u in found["aliyun-assist"]["units"]], ["cloudassist-custom.service"])
+        self.assertEqual(found["huawei-monitor"]["processes"], ["telescope"])
+        self.assertFalse(found["huawei-monitor"]["canDisable"])
+        self.assertIsNone(found["aliyun-security"]["uninstallMethod"])
+
+    def test_disable_reports_processes_that_survive(self) -> None:
+        self.units["aegis.service"] = ["active", "enabled", "/etc/init.d/aegis"]
+        self.add_exe(21, "AliYunDun", "/usr/local/aegis/aegis_client/AliYunDun")
+        result = self.run_verb("vendor.disable", {"id": "aliyun-security"})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["data"]["running"])
+        self.assertEqual(result["data"]["processes"], ["AliYunDun"])
+        self.assertIn(["systemctl", "disable", "--now", "aegis.service"], self.runner.commands("systemctl"))
+
+    def test_uninstall_requires_confirm_and_runs_only_safe_local_script(self) -> None:
+        script = self.add_script("/usr/local/qcloud/YunJing/uninst.sh")
+        missing = self.run_verb("vendor.uninstall", {"id": "tencent-security"})
+        self.assertEqual(missing["error"]["code"], "E_BAD_REQUEST")
+        self.assertEqual(self.runner.commands("bash"), [])
+        result = self.run_verb("vendor.uninstall", {"id": "tencent-security", "confirm": "tencent-security"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.runner.commands("bash"), [["/bin/bash", script]])
+
+    def test_world_writable_script_is_refused(self) -> None:
+        self.add_script("/usr/local/qcloud/YunJing/uninst.sh", mode=0o777)
+        item = self.components()["tencent-security"]
+        self.assertIsNone(item["uninstallMethod"])
+        self.assertIn("不安全", item["uninstallBlockedReason"])
+
+    def test_apt_purge_refuses_collateral_removal(self) -> None:
+        self.units["google-osconfig-agent.service"] = ["active", "enabled", "/usr/bin/google_osconfig_agent"]
+        self.packages.add("google-osconfig-agent")
+        self.simulate = "Purg google-osconfig-agent [1]\nRemv gce-compute-image-packages [1]\n"
+        result = self.run_verb("vendor.uninstall", {"id": "google-osconfig", "confirm": "google-osconfig"})
+        self.assertEqual(result["error"]["code"], "E_PROTECTED")
+        self.assertIn("gce-compute-image-packages", result["error"]["message"])
+        self.simulate = "Purg google-osconfig-agent [1]\n"
+        self.run_verb("vendor.uninstall", {"id": "google-osconfig", "confirm": "google-osconfig"})
+        self.assertIn(["apt-get", "purge", "-y", "google-osconfig-agent"], self.runner.commands("apt-get"))
+
+    def test_snap_component_uses_snap_remove(self) -> None:
+        os.makedirs(os.path.join(self.root, "snap", "amazon-ssm-agent"))
+        self.units["snap.amazon-ssm-agent.amazon-ssm-agent.service"] = ["active", "enabled", "/usr/bin/snap"]
+        self.assertEqual(self.components()["aws-ssm"]["uninstallMethod"], "snap")
+        self.run_verb("vendor.uninstall", {"id": "aws-ssm", "confirm": "aws-ssm"})
+        self.assertEqual(self.runner.commands("snap"), [["snap", "remove", "amazon-ssm-agent"]])
+
+    def test_login_critical_agents_are_never_listed_and_writes_are_hub_only(self) -> None:
+        for unit in ("cloud-init.service", "qemu-guest-agent.service", "google-guest-agent.service", "walinuxagent.service"):
+            self.units[unit] = ["active", "enabled", f"/usr/bin/{unit.split('.')[0]}"]
+        self.assertEqual(self.components(), {})
+        self.assertEqual(
+            self.run_verb("vendor.disable", {"id": "cloud-init"})["error"]["code"], "E_PROTECTED"
+        )
+        for verb in ("vendor.disable", "vendor.enable", "vendor.uninstall"):
+            self.assertIn(verb, HOST_SCRIPT.WRITE_VERBS)
+            self.assertNotIn(verb, HOST_SCRIPT.PEER_ALLOWED_VERBS)
 
 
 class SvcCronVerbTests(ScriptTestBase):

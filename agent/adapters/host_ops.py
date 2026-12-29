@@ -64,7 +64,7 @@ from khc.util import (
 )
 
 APP_NAME = "host-ops"
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 DATA_DIRNAME = "host-ops"
 KEY_FILENAME = "id_ed25519"
 SCRIPT_FILENAME = "khc-host"
@@ -85,6 +85,9 @@ _LONG_TASK_VERBS = frozenset(
         "pkg.check",
         "pkg.add-repo",
         "pkg.upgrade",
+        "vendor.disable",
+        "vendor.enable",
+        "vendor.uninstall",
         "self.upgrade",
     }
 )
@@ -95,6 +98,7 @@ _VERB_TASK_TIMEOUTS = {
     "pkg.check": 240.0,
     "pkg.add-repo": 240.0,
     "pkg.upgrade": 660.0,
+    "vendor.uninstall": 420.0,
     "self.upgrade": 30.0,
 }
 PROBE_TIMEOUT = 8.0
@@ -1639,7 +1643,7 @@ class HostOps(Adapter):
             params = action_params(body)
             verb = _text(params.get("verb"))
             # 升级会重启 caddy / cloudflared，也要和核心的 apt 安装互斥。
-            if verb.startswith(("fw.", "pkg.")) or verb == "__fw_sync_apps":
+            if verb.startswith(("fw.", "pkg.")) or verb in ("__fw_sync_apps", "vendor.uninstall"):
                 return "net"
             if verb.startswith("svc."):
                 verb_params = params.get("params")

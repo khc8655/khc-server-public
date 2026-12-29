@@ -19,6 +19,7 @@ import {
   normalizeProcesses,
   normalizeCatalog,
   normalizePackageStatus,
+  normalizeVendorComponents,
   normalizeServices,
   isCatalogUnsupported,
   normalizeSlimServices,
@@ -78,6 +79,7 @@ import {
   type CatalogCommand,
   type ServiceView,
 } from './ServiceCatalog';
+import { VendorComponentsTable } from './VendorComponents';
 
 function queryHostOpsError(err: unknown): HostOpsError | null {
   if (!err) return null;
@@ -171,6 +173,7 @@ export function ServicesSegment({
   const writeBlock = writeBlockReason(disabled, writeDisabledReason);
   const [internalView, setInternalView] = useState<ServiceView>('managed');
   const requestedView = view ?? internalView;
+  const requestedViewIsVendor = requestedView === 'vendor';
   const setActiveView = onViewChange ?? setInternalView;
 
   const [actionError, setActionError] = useState<HostOpsError | null>(null);
@@ -205,6 +208,15 @@ export function ServicesSegment({
     enabled: !disabled && isSelf,
   });
 
+  const vendorQuery = useQuery({
+    ...hostOpsQueryOptions(hubId, target, 'vendor.list', {}),
+    enabled: !disabled && isSelf,
+  });
+  const vendorComponents = useMemo(
+    () => (vendorQuery.data ? normalizeVendorComponents(vendorQuery.data.data) : undefined),
+    [vendorQuery.data],
+  );
+  const hasVendor = isSelf && ((vendorComponents?.length ?? 0) > 0 || requestedViewIsVendor);
   const services = useMemo(
     () => (svcQuery.data ? normalizeServices(svcQuery.data.data) : undefined),
     [svcQuery.data],
@@ -225,7 +237,8 @@ export function ServicesSegment({
       : requestedView;
   const hasSlimServices = isSelf && ((slimServices?.length ?? 0) > 0 || activeView === 'slim');
   const listQuery = legacy ? svcQuery : catalogQuery;
-  const activeQuery = activeView === 'slim' ? slimQuery : listQuery;
+  const activeQuery =
+    activeView === 'slim' ? slimQuery : activeView === 'vendor' ? vendorQuery : listQuery;
   const error = actionError ?? queryHostOpsError(activeQuery.error);
   const loading = activeQuery.isFetching;
   const catalogRows = useMemo(
@@ -240,7 +253,7 @@ export function ServicesSegment({
     if (disabled) return;
     setActionError(null);
     // 回落状态下也重读目录：节点 Agent 升级后点一次刷新就能换到新表。
-    if (activeView !== 'slim' && legacy) await catalogQuery.refetch();
+    if ((activeView === 'managed' || activeView === 'common') && legacy) await catalogQuery.refetch();
     await activeQuery.refetch();
   };
 
@@ -554,19 +567,20 @@ export function ServicesSegment({
 
   return (
     <Stack gap={3}>
-      {hasSlimServices || hasCommon || !hideRefresh ? (
+      {hasSlimServices || hasCommon || hasVendor || !hideRefresh ? (
       <Row justify="between" align="center" gap={2} wrap>
-        {hasSlimServices || hasCommon ? (
+        {hasSlimServices || hasCommon || hasVendor ? (
           <Segmented
             value={activeView}
             ariaLabel={zh.hostOps.services}
             options={[
               { value: 'managed', label: legacy ? zh.hostOps.svc.tabManaged : zh.hostOps.svc.tabOurs },
               ...(hasCommon ? [{ value: 'common', label: zh.hostOps.svc.tabCommon }] : []),
+              ...(hasVendor ? [{ value: 'vendor', label: zh.hostOps.vendor.tab }] : []),
               ...(hasSlimServices ? [{ value: 'slim', label: zh.hostOps.svc.tabSlim }] : []),
             ]}
             onChange={(next) => {
-              if (next === 'managed' || next === 'common' || next === 'slim') {
+              if (next === 'managed' || next === 'common' || next === 'vendor' || next === 'slim') {
                 setActionError(null);
                 setActiveView(next);
               }
@@ -600,7 +614,21 @@ export function ServicesSegment({
         disabled={disabled}
         updatedAt={activeQuery.dataUpdatedAt}
       />
-      {activeView === 'slim' ? (
+      {activeView === 'vendor' ? (
+        <VendorComponentsTable
+          hubId={hubId}
+          rows={offlineRows(disabled, vendorComponents)}
+          disabled={disabled}
+          writeBlock={writeBlock}
+          onError={setActionError}
+          onChanged={afterServiceWrite}
+          empty={
+            disabled && vendorComponents === undefined
+              ? hostOpsOfflineEmpty(zh.hostOps.vendor.tab)
+              : { icon: 'shield', title: zh.ops.noData }
+          }
+        />
+      ) : activeView === 'slim' ? (
         <Table
           rows={offlineRows(disabled, slimServices)}
           columns={slimColumns}

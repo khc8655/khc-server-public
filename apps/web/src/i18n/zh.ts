@@ -225,6 +225,9 @@ export const zh = {
     'hostOps.svcStart': '启动',
     'hostOps.svcStop': '停止',
     'hostOps.svcManage': '管理所属服务',
+    'hostOps.vendorDisable': '停用',
+    'hostOps.vendorEnable': '启用',
+    'hostOps.vendorUninstall': '卸载',
     'hostOps.pkgUpgrade': '升级',
     'hostOps.pkgAddRepo': '添加软件源',
     'hostOps.svcDisable': '停用',
@@ -855,6 +858,75 @@ export const zh = {
       noLogs: '（无日志输出）',
       systemUnitsHint:
         '另有 {count} 个系统自带单元处于失败状态（如 fwupd、apt-daily）：面板不管理它们的启动逻辑，只作提示，不算待处理。',
+    },
+    vendor: {
+      tab: '云厂商组件',
+      summary: '云厂商预装的代理。停用可以随时启用；卸载不能在面板上恢复。',
+      colName: '组件',
+      colUnits: '服务或进程',
+      colEffect: '去掉后的影响',
+      notRunning: '未运行',
+      uninstall: '卸载',
+      uninstalled: '已卸载 {name}',
+      stillRunning: '{name} 的服务已停用，但进程仍在运行：{processes}',
+      stillPresent: '{name} 卸载命令已执行，组件仍然存在（进程：{processes}）',
+      disableTitle: '停用 {name}？',
+      uninstallTitle: '卸载 {name}？',
+      reversible: '将对它的服务执行 systemctl disable --now，之后可以启用。',
+      viaSnap: '将执行 snap remove {targets}。',
+      viaApt: '将执行 apt-get purge {targets}。',
+      viaScript: '将执行节点上的厂商脚本 {targets}；脚本要求交互确认时会失败。',
+      irreversible: '卸载后只能按厂商文档重新安装。',
+      unverified: '这个组件的停用与卸载还没有在真实节点上验证过。',
+      components: {
+        'aliyun-security': {
+          name: '阿里云云安全中心',
+          effect:
+            '控制台失去这台机器的入侵检测与漏洞扫描。它带自保护，需先在云安全中心控制台关闭，否则本机操作可能无效。',
+        },
+        'aliyun-assist': {
+          name: '阿里云云助手',
+          effect: '控制台不能再向这台机器下发命令，会话管理也连不上。',
+        },
+        'tencent-security': {
+          name: '腾讯云主机安全',
+          effect: '控制台失去这台机器的入侵检测与漏洞扫描。',
+        },
+        'tencent-monitor': {
+          name: '腾讯云监控',
+          effect: '控制台不再显示内存、磁盘等机内指标，相关告警失效。',
+        },
+        'tencent-tat': {
+          name: '腾讯云自动化助手',
+          effect: '控制台不能再向这台机器下发命令，依赖它的免密登录失效。',
+        },
+        'huawei-security': {
+          name: '华为云主机安全',
+          effect: '控制台失去这台机器的入侵检测。开启了自保护时需先在控制台关闭。',
+        },
+        'huawei-monitor': {
+          name: '华为云 UniAgent 与监控',
+          effect: '控制台不再显示机内指标，插件管理失效。',
+        },
+        'google-osconfig': {
+          name: 'Google OS Config 代理',
+          effect: '控制台的补丁管理与软件清单不再更新。',
+          verified: true,
+        },
+        'google-ops': {
+          name: 'Google Ops Agent',
+          effect: '控制台不再收到机内指标和日志。',
+        },
+        'aws-ssm': {
+          name: 'AWS Systems Manager 代理',
+          effect: '不能再用 Session Manager 连接这台机器，Run Command 与补丁管理失效。',
+          verified: true,
+        },
+        'oracle-agent': {
+          name: 'Oracle Cloud Agent',
+          effect: '控制台的监控指标、插件与远程命令失效。',
+        },
+      },
     },
     pkg: {
       installed: '已装版本',

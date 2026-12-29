@@ -42,6 +42,10 @@ export type HostOpsVerb =
   | 'pkg.check'
   | 'pkg.add-repo'
   | 'pkg.upgrade'
+  | 'vendor.list'
+  | 'vendor.disable'
+  | 'vendor.enable'
+  | 'vendor.uninstall'
   | 'svc.slim-list'
   | 'svc.logs'
   | 'svc.restart'
@@ -1388,6 +1392,51 @@ export function normalizePackageStatus(data: unknown): HostOpsPackageStatus {
           }
         : null,
   };
+}
+
+/** `vendor.list`：本机检测到的云厂商组件（ADR-0029）。 */
+export interface HostOpsVendorComponent {
+  id: string;
+  running: boolean;
+  units: { unit: string; active: string; enabled: string }[];
+  processes: string[];
+  canDisable: boolean;
+  canEnable: boolean;
+  uninstallMethod: 'snap' | 'apt' | 'script' | null;
+  uninstallTargets: string[];
+  uninstallBlockedReason: string | null;
+}
+
+export function normalizeVendorComponents(data: unknown): HostOpsVendorComponent[] {
+  const record = asRecord(data);
+  const rawList = Array.isArray(record.components) ? record.components : [];
+  const strings = (value: unknown) =>
+    (Array.isArray(value) ? value : []).map((item) => asString(item)).filter(Boolean);
+  return rawList.flatMap((value): HostOpsVendorComponent[] => {
+    const item = asRecord(value);
+    const id = asString(item.id);
+    if (!id) return [];
+    const method = item.uninstallMethod;
+    return [
+      {
+        id,
+        running: asBoolean(item.running) === true,
+        units: (Array.isArray(item.units) ? item.units : []).flatMap((raw) => {
+          const entry = asRecord(raw);
+          const unit = asString(entry.unit);
+          return unit
+            ? [{ unit, active: asString(entry.active), enabled: asString(entry.enabled) }]
+            : [];
+        }),
+        processes: strings(item.processes),
+        canDisable: asBoolean(item.canDisable) === true,
+        canEnable: asBoolean(item.canEnable) === true,
+        uninstallMethod: method === 'snap' || method === 'apt' || method === 'script' ? method : null,
+        uninstallTargets: strings(item.uninstallTargets),
+        uninstallBlockedReason: asString(item.uninstallBlockedReason) || null,
+      },
+    ];
+  });
 }
 
 export function normalizeSlimServices(data: unknown): HostOpsSlimService[] {
