@@ -105,6 +105,8 @@ export interface CaddySiteHealth {
   upstreams: string[];
   /** 探测完成时间（Agent 墙钟 Unix 秒）；SWR 旧缓存据此判断新旧，旧 Agent 或探测中为 null。 */
   checkedAt?: number | null;
+  /** Caddy 指标里判定不健康的上游（只有配了健康检查才会出现）。 */
+  unhealthyUpstreams?: string[];
 }
 
 export interface CaddyStatus {
@@ -439,7 +441,9 @@ function parseSiteHealth(value: unknown): CaddySiteHealth | null {
   const domain = asString(health.domain);
   const name = asString(health.name) || domain;
   if (!name && !domain) return null;
+  const unhealthyUpstreams = asStringList(health.unhealthyUpstreams);
   return {
+    ...(unhealthyUpstreams.length > 0 ? { unhealthyUpstreams } : {}),
     name,
     domain,
     state: parseHealthState(health.state),
