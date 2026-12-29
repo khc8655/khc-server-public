@@ -2,6 +2,11 @@
 
 格式基于 Keep a Changelog，版本遵循 SemVer；条目写法见 `CONTRIBUTING.md`。
 
+## [0.69.0] - 2026-12-29
+### Added
+- Hub 本机的服务详情可检查并升级 Caddy 与 cloudflared，启动失败时换回原程序（Agent 0.26.0）。
+- 手动安装、没有软件源的 cloudflared 可一键添加 Cloudflare 官方源。
+
 ## [0.68.1] - 2026-12-29
 ### Fixed
 - 控制通道服务的延迟重启按时执行，不再可能拖到一分钟后（Agent 0.25.1）。

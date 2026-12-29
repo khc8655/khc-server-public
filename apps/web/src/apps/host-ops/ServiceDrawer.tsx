@@ -8,6 +8,7 @@ import {
   HOST_OPS_TARGET_SELF,
   HostOpsQueryError,
   hostOpsQueryOptions,
+  isUpgradableUnit,
   normalizeCatalog,
   type HostOpsListeningScope,
 } from '../../data/hostOps';
@@ -15,6 +16,7 @@ import { formatBytes } from '../../i18n/format';
 import { zh } from '../../i18n/zh';
 import { Button, Drawer, KeyValue, Row, Skeleton, Stack } from '../../ui';
 import { HostOpsErrorBanner } from './Common';
+import { PackageSection } from './PackageSection';
 import { SvcLogsPanel } from './OpsSegments';
 import {
   autostartLabel,
@@ -162,6 +164,21 @@ export function ServiceDrawer({
                   : []),
               ]}
             />
+            {isUpgradableUnit(unit) && !user ? (
+              <PackageSection
+                hubId={hubId}
+                unit={unit}
+                writeBlock={writeBlock}
+                onUpgrade={(pkg) => {
+                  onClose();
+                  onCommand({ verb: 'upgrade', service, pkg });
+                }}
+                onAddRepo={() => {
+                  onClose();
+                  onCommand({ verb: 'add-repo', service });
+                }}
+              />
+            ) : null}
             {service.canLogs ? (
               <SvcLogsPanel hubId={hubId} unit={unit} user={user} lines={DRAWER_LOG_LINES} />
             ) : null}

@@ -9,6 +9,7 @@ import { zh } from '../../i18n/zh';
 import {
   validateServiceUnit,
   type HostOpsCatalogService,
+  type HostOpsPackageStatus,
   type HostOpsServiceGroup,
   type HostOpsServicePort,
 } from '../../data/hostOps';
@@ -21,10 +22,10 @@ export type ServiceView = 'managed' | 'common' | 'slim';
 
 export type CatalogCommandVerb = 'start' | 'stop' | 'restart' | 'reset-failed';
 
-export interface CatalogCommand {
-  verb: CatalogCommandVerb;
-  service: HostOpsCatalogService;
-}
+export type CatalogCommand =
+  | { verb: CatalogCommandVerb; service: HostOpsCatalogService }
+  | { verb: 'upgrade'; service: HostOpsCatalogService; pkg: HostOpsPackageStatus }
+  | { verb: 'add-repo'; service: HostOpsCatalogService };
 
 /** 表格「端口」列最多直接列出的个数，其余在详情里看。 */
 const PORTS_SHOWN = 4;

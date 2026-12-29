@@ -984,6 +984,21 @@ function mockApi() {
             data: { unit: String(body.params.params.unit), lines: ['2026-11-02T00:00:00+00:00 host caddy[881]: serving'], count: 1 },
           });
         }
+        if (verb === 'pkg.status') {
+          return json({
+            ok: true,
+            data: {
+              unit: String(body.params.params.unit),
+              package: 'caddy',
+              supported: true,
+              installed: '2.11.4',
+              candidate: '2.11.9',
+              upgradable: true,
+              hasRepo: true,
+              canAddRepo: false,
+            },
+          });
+        }
         if (verb === 'svc.start' && String(body.params.params.unit) === 'mariadb.service') {
           return json({ ok: false, error: { code: 'E_INVALID', message: '启动失败: Job for mariadb.service failed' } });
         }
@@ -2783,6 +2798,24 @@ describe('主机服务目录（ADR-0027）', () => {
     await userEvent.click(screen.getByRole('button', { name: '常见服务' }));
     expect(await row('nginx.service')).toBeTruthy();
     expect(screen.queryByText('caddy.service')).toBeNull();
+  });
+
+  it('详情里显示 Caddy 版本，确认后按候选版本升级', async () => {
+    catalogMock = defaultCatalog();
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await row('caddy.service'));
+    const drawer = await screen.findByRole('dialog');
+    await userEvent.click(await within(drawer).findByRole('button', { name: '升级到 2.11.9' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('升级 caddy 到 2.11.9？'));
+    expect(requests.some((req) => req.url.endsWith('/call_task'))).toBe(false);
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '升级' }));
+    await waitFor(() => expect(requests.some((req) => req.url.endsWith('/call_task'))).toBe(true));
+    const task = requests.find((req) => req.url.endsWith('/call_task'));
+    expect(JSON.parse(String(task!.init!.body)).params).toEqual({
+      target: 'self',
+      verb: 'pkg.upgrade',
+      params: { unit: 'caddy.service', version: '2.11.9', controlPort: 8880 },
+    });
   });
 
   it('启动失败时直接显示节点给的原因', async () => {

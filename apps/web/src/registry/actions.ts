@@ -548,6 +548,18 @@ export const actions = {
     level: 'L2',
     icon: 'pause',
   },
+  'hostOps.pkgUpgrade': {
+    kind: 'run',
+    label: 'hostOps.pkgUpgrade',
+    level: 'L2',
+    icon: 'download',
+  },
+  'hostOps.pkgAddRepo': {
+    kind: 'update',
+    label: 'hostOps.pkgAddRepo',
+    level: 'L2',
+    icon: 'plus',
+  },
   'hostOps.svcManage': {
     kind: 'read',
     label: 'hostOps.svcManage',
