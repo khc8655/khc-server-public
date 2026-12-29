@@ -68,6 +68,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import zlib
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional
@@ -77,7 +78,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-SCRIPT_VERSION = "1.14.1"
+SCRIPT_VERSION = "1.15.0"
 MIN_SELF_UPGRADE_VERSION = "1.10.0"
 PROTOCOL_VERSION = 1
 
@@ -204,6 +205,10 @@ PUBLIC_VERBS = (
     "tune.bbr",
     "tune.journal-vacuum",
     "tune.apt-clean",
+    "pkg.status",
+    "pkg.check",
+    "pkg.add-repo",
+    "pkg.upgrade",
     "self.upgrade",
 )
 WRITE_VERBS = (
@@ -224,10 +229,13 @@ WRITE_VERBS = (
     "tune.bbr",
     "tune.journal-vacuum",
     "tune.apt-clean",
+    "pkg.check",
+    "pkg.add-repo",
+    "pkg.upgrade",
     "self.upgrade",
 )
 # Peer 模式（authorized_keys 强制追加 --peer）仅放行只读动词 + 下列安全写动词，
-# 其余写动词（fw.* / cron.set / cleanup / svc.start / svc.stop / svc.disable / svc.enable / svc.reset-failed）
+# 其余写动词（fw.* / cron.set / cleanup / svc.start / svc.stop / svc.disable / svc.enable / svc.reset-failed / pkg.check / pkg.add-repo / pkg.upgrade）
 # 以及内部动词 __fw_rollback 均由 Peer 本地脚本直接拒绝（防 Hub 被攻破后横向接管 Peer）。
 PEER_SAFE_WRITE_VERBS = frozenset(
     {
@@ -332,6 +340,9 @@ SYSCTL_D_DIR: Optional[str] = None
 JOURNALD_CONF_D_DIR: Optional[str] = None
 APT_CACHE_DIR = "/var/cache/apt/archives"
 APT_AVAILABLE: Optional[bool] = None
+PKG_BIN_DIR = "/usr/bin"
+KEYRING_DIR = "/usr/share/keyrings"
+APT_SOURCES_DIR = "/etc/apt/sources.list.d"
 TUNE_USE_SYSTEMD_RUN: Optional[bool] = None
 DISK_FREE_OVERRIDE: Optional[int] = None
 UPGRADE_PUBKEY_B64: Optional[str] = None
@@ -4136,6 +4147,295 @@ def svc_stop_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     return ok(data)
 
 
+# ---------------------------------------------------------------------------
+# pkg.status / pkg.check / pkg.add-repo / pkg.upgrade：Caddy 与 cloudflared 升级（ADR-0028）
+# ---------------------------------------------------------------------------
+
+UPGRADE_PACKAGES = (
+    ("caddy", re.compile(r"^caddy\.service$")),
+    ("cloudflared", re.compile(r"^cloudflared(@[A-Za-z0-9_.-]+)?\.service$")),
+)
+PKG_VERSION_RE = re.compile(r"^[A-Za-z0-9.+:~-]{1,64}$")
+CLOUDFLARE_KEY_URL = "https://pkg.cloudflare.com/cloudflare-main.gpg"
+CLOUDFLARE_REPO_URL = "https://pkg.cloudflare.com/cloudflared"
+MAX_REPO_KEY_BYTES = 64 * 1024
+APT_NONINTERACTIVE_ENV = {"DEBIAN_FRONTEND": "noninteractive"}
+_APT_REPO_LINE_RE = re.compile(r"^\s+-?\d+\s+(?:https?|mirror\+[a-z]+|file):", re.MULTILINE)
+_EXEC_PATH_RE = re.compile(r"path=([^ ;]+)")
+
+#: 重启并核对服务；没恢复运行就写回旧二进制。单独成脚本，才能在 Agent 沙箱外、
+#: 甚至 Agent 连接中断期间跑完。argv: result binary backup from to unit...
+_PKG_VERIFY_PY = """
+import json, os, shutil, subprocess, sys, tempfile, time
+result, binary, backup, old, new = sys.argv[1:6]
+units = sys.argv[6:]
+def run(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=60).returncode
+def bring_up():
+    for unit in units:
+        run("systemctl", "restart", unit)
+    time.sleep(5)
+    return all(run("systemctl", "is-active", "--quiet", unit) == 0 for unit in units)
+state = "ok"
+if units and not bring_up():
+    shutil.copy2(backup, binary + ".khc-restore")
+    os.replace(binary + ".khc-restore", binary)
+    state = "restored" if bring_up() else "failed"
+record = {"at": int(time.time()), "from": old, "to": new, "state": state}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(result))
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    json.dump(record, handle)
+os.replace(tmp, result)
+"""
+
+_WRITE_BINARY_PY = (
+    "import base64,os,sys;"
+    "p=sys.argv[1];assert not os.path.islink(p),'symlink';"
+    "os.makedirs(os.path.dirname(p),mode=0o755,exist_ok=True);"
+    "data=base64.b64decode(sys.stdin.read());t=p+'.khc-tmp';"
+    "f=open(t,'wb');f.write(data);f.close();os.chmod(t,0o644);os.replace(t,p)"
+)
+
+
+def _pkg_target(params: Mapping[str, Any]) -> tuple[str, str]:
+    unit = _service_unit_param(params)
+    for package, pattern in UPGRADE_PACKAGES:
+        if pattern.match(unit):
+            return unit, package
+    raise HostError("E_PROTECTED", f"该服务不支持在面板上升级: {unit}")
+
+
+def _pkg_binary(package: str) -> str:
+    return os.path.join(PKG_BIN_DIR, package)
+
+
+def _pkg_keyring_path() -> str:
+    return os.path.join(KEYRING_DIR, "cloudflare-main.gpg")
+
+
+def _pkg_source_path() -> str:
+    return os.path.join(APT_SOURCES_DIR, "cloudflared.list")
+
+
+def _pkg_state_path(package: str, name: str) -> str:
+    directory = os.path.join(DATA_DIR, "host-ops", "pkg")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    return os.path.join(directory, f"{package}{name}")
+
+
+def _last_upgrade(package: str) -> Optional[dict[str, Any]]:
+    path = os.path.join(DATA_DIR, "host-ops", "pkg", f"{package}.json")
+    try:
+        record = json.loads(_read_text(path, 4096))
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _pkg_unsupported_reason(unit: str, package: str) -> tuple[Optional[str], str]:
+    """返回 (不支持升级的原因, 已装版本)。"""
+
+    if not _apt_available():
+        return "节点没有 apt，暂不支持在面板上升级", ""
+    rc, stdout, _ = _run(["dpkg-query", "-W", "-f=${db:Status-Status}\t${Version}", package], timeout=8)
+    status, _, version = stdout.strip().partition("\t")
+    if rc != 0 or status != "installed":
+        return f"{package} 不是用系统软件包安装的", ""
+    binary = _pkg_binary(package)
+    _, exec_start, _ = _run(["systemctl", "show", unit, "--property=ExecStart", "--value"], timeout=8)
+    match = _EXEC_PATH_RE.search(exec_start)
+    if match is None or os.path.realpath(match.group(1)) != os.path.realpath(binary):
+        return "服务运行的不是软件包里的程序", version
+    _, verify, _ = _run(["dpkg", "--verify", package], timeout=20)
+    for line in verify.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[-1] == binary and "5" in fields[0]:
+            return "程序文件与软件包不一致（例如带插件的自编译版本），升级会覆盖它", version
+    _, held, _ = _run(["apt-mark", "showhold"], timeout=8)
+    if package in held.split():
+        return f"{package} 已被 apt-mark hold 锁定版本", version
+    return None, version
+
+
+def _pkg_status(unit: str, package: str) -> dict[str, Any]:
+    reason, installed = _pkg_unsupported_reason(unit, package)
+    data: dict[str, Any] = {
+        "unit": unit,
+        "package": package,
+        "supported": reason is None,
+        "installed": installed,
+        "candidate": "",
+        "upgradable": False,
+        "hasRepo": False,
+        "canAddRepo": False,
+    }
+    last = _last_upgrade(package)
+    if last is not None:
+        data["lastUpgrade"] = last
+    if reason is not None:
+        data["reason"] = reason
+        return data
+    _, policy, _ = _run(["env", "LC_ALL=C", "apt-cache", "policy", package], timeout=20)
+    match = re.search(r"^\s*Candidate:\s*(\S+)", policy, re.MULTILINE)
+    candidate = match.group(1) if match and match.group(1) != "(none)" else ""
+    data["candidate"] = candidate
+    data["hasRepo"] = bool(_APT_REPO_LINE_RE.search(policy))
+    data["canAddRepo"] = (
+        package == "cloudflared" and not data["hasRepo"] and not os.path.exists(_pkg_source_path())
+    )
+    if candidate and candidate != installed:
+        rc, _, _ = _run(["dpkg", "--compare-versions", candidate, "gt", installed], timeout=8)
+        data["upgradable"] = rc == 0
+    return data
+
+
+def pkg_status_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, package = _pkg_target(params)
+    return ok(_pkg_status(unit, package))
+
+
+def _apt_update() -> str:
+    """刷新软件列表；返回失败摘要（空串表示成功）。个别源失败不挡住其他源。"""
+
+    rc, _, stderr = _run_privileged(["apt-get", "update"], timeout=180.0, env=APT_NONINTERACTIVE_ENV)
+    return "" if rc == 0 else (stderr.strip()[-300:] or f"apt-get update 退出码 {rc}")
+
+
+def pkg_check_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, package = _pkg_target(params)
+    if not _apt_available():
+        raise HostError("E_UNSUPPORTED", "节点没有 apt，暂不支持在面板上升级")
+    warning = _apt_update()
+    data = _pkg_status(unit, package)
+    if warning:
+        data["checkWarning"] = warning
+    return ok(data)
+
+
+def pkg_add_repo_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, package = _pkg_target(params)
+    if not _pkg_status(unit, package)["canAddRepo"]:
+        raise HostError("E_CONFLICT", "当前不需要添加软件源")
+    try:
+        key = FETCH_BYTES(CLOUDFLARE_KEY_URL, MAX_REPO_KEY_BYTES)
+    except (OSError, ValueError) as exc:
+        raise HostError("E_IO", f"下载 Cloudflare 软件源密钥失败: {exc}") from exc
+    if not key or len(key) > MAX_REPO_KEY_BYTES or key.lstrip().startswith(b"<"):
+        raise HostError("E_IO", "Cloudflare 软件源密钥内容异常，未做任何修改")
+    keyring = _pkg_keyring_path()
+    had_keyring = os.path.exists(keyring)
+    if not had_keyring:
+        rc, _, stderr = _run_privileged(
+            [sys.executable, "-c", _WRITE_BINARY_PY, keyring],
+            timeout=20.0,
+            input_text=base64.b64encode(key).decode("ascii"),
+        )
+        if rc != 0:
+            raise HostError("E_IO", f"写入软件源密钥失败: {stderr.strip()[:200]}")
+    source = _pkg_source_path()
+    _write_system_file(source, f"deb [signed-by={keyring}] {CLOUDFLARE_REPO_URL} any main\n")
+    warning = _apt_update()
+    data = _pkg_status(unit, package)
+    if not data["hasRepo"]:
+        # 加了源却读不到包：撤掉，不给节点留一个坏源。
+        _remove_system_file(source)
+        if not had_keyring:
+            _remove_system_file(keyring)
+        raise HostError("E_IO", f"添加软件源后仍读不到 {package}，已撤销: {warning}")
+    return ok(data)
+
+
+def _pkg_fetch_bytes(url: str, limit: int) -> bytes:
+    # pkg.cloudflare.com 对 urllib 的默认 User-Agent 回 403。
+    request = urllib.request.Request(url, headers={"User-Agent": f"khc-host/{SCRIPT_VERSION}"})
+    with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310 - 固定的 HTTPS 地址
+        return response.read(limit + 1)
+
+
+FETCH_BYTES = _pkg_fetch_bytes
+
+
+def _pkg_active_units(package: str) -> list[str]:
+    pattern = dict(UPGRADE_PACKAGES)[package]
+    _, stdout, _ = _run(
+        ["systemctl", "list-units", "--type=service", "--state=active", "--no-legend", "--plain"],
+        timeout=10,
+    )
+    names = [line.split()[0] for line in stdout.splitlines() if line.split()]
+    return [name for name in names if pattern.match(name)]
+
+
+def pkg_upgrade_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
+    unit, package = _pkg_target(params)
+    control_port = _control_port_param(params)
+    version = _as_text(params.get("version"))
+    if not PKG_VERSION_RE.match(version):
+        raise HostError("E_BAD_REQUEST", "参数 version 非法")
+    status = _pkg_status(unit, package)
+    if not status["supported"]:
+        raise HostError("E_UNSUPPORTED", status["reason"])
+    if not status["upgradable"] or status["candidate"] != version:
+        raise HostError("E_CONFLICT", "可升级的版本已经变化，请重新检查更新")
+
+    installed = status["installed"]
+    binary = _pkg_binary(package)
+    backup = _pkg_state_path(package, ".bak")
+    result_path = _pkg_state_path(package, ".json")
+    shutil.copy2(binary, backup)
+    units = _pkg_active_units(package)
+    # 安装前判断：装包脚本可能已经重启服务，之后的监听信息不可靠。
+    delayed = any(_restart_must_be_delayed(name, control_port) for name in units)
+    rc, _, stderr = _run_privileged(
+        [
+            "apt-get",
+            "install",
+            "-y",
+            "--only-upgrade",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            f"{package}={version}",
+        ],
+        timeout=300.0,
+        env=APT_NONINTERACTIVE_ENV,
+    )
+    install_error = "" if rc == 0 else (stderr.strip()[-300:] or f"apt-get 退出码 {rc}")
+
+    # 装包失败时就地核对服务，好把结果写准；控制通道最多抖一下，Agent 本身不重启。
+    delayed = delayed and not install_error
+    helper = [sys.executable, "-c", _PKG_VERIFY_PY, result_path, binary, backup, installed, version, *units]
+    _atomic_write(
+        result_path,
+        json.dumps({"at": int(time.time()), "from": installed, "to": version, "state": "pending"}),
+        mode=0o600,
+    )
+    if delayed:
+        run_rc, _, run_err = _run(
+            [
+                "systemd-run",
+                "--on-active=2",
+                "--timer-property=AccuracySec=100ms",
+                "--collect",
+                *helper,
+            ],
+            timeout=10,
+        )
+    else:
+        run_rc, _, run_err = _run_privileged(helper, timeout=120.0)
+    if run_rc != 0:
+        raise HostError("E_INVALID", f"升级后检查服务失败: {run_err.strip()[:300]}")
+    if install_error:
+        record = _last_upgrade(package)
+        if record is not None and record.get("state") == "ok":
+            record["state"] = "install-failed"
+            _atomic_write(result_path, json.dumps(record), mode=0o600)
+        raise HostError("E_INVALID", f"升级失败: {install_error}")
+    data = _pkg_status(unit, package)
+    data["delayed"] = delayed
+    return ok(data)
+
+
 def svc_reset_failed_verb(params: Mapping[str, Any], args: list[str]) -> dict[str, Any]:
     """``systemctl reset-failed <unit>``：只清失败标记，不启动也不改服务状态。
 
@@ -6244,6 +6544,10 @@ _VERB_HANDLERS = {
     "ssh.set-auth": ssh_set_auth_verb,
     "svc.list": svc_list_verb,
     "svc.slim-list": svc_slim_list_verb,
+    "pkg.status": pkg_status_verb,
+    "pkg.check": pkg_check_verb,
+    "pkg.add-repo": pkg_add_repo_verb,
+    "pkg.upgrade": pkg_upgrade_verb,
     "svc.catalog": svc_catalog_verb,
     "svc.start": svc_start_verb,
     "svc.stop": svc_stop_verb,

@@ -10,6 +10,7 @@ import {
   HOST_OPS_TARGET_SELF,
   HostOpsQueryError,
   callHostOps,
+  callHostOpsTask,
   hostOpsQueryKey,
   hostOpsQueryOptions,
   normalizeCronList,
@@ -17,6 +18,7 @@ import {
   normalizeLogErrors,
   normalizeProcesses,
   normalizeCatalog,
+  normalizePackageStatus,
   normalizeServices,
   isCatalogUnsupported,
   normalizeSlimServices,
@@ -30,6 +32,7 @@ import {
   type HostOpsError,
   type HostOpsKey,
   type HostOpsLogEntry,
+  type HostOpsPackageStatus,
   type HostOpsProcess,
   type HostOpsResult,
   type HostOpsService,
@@ -118,6 +121,9 @@ type ServiceRef = { unit: string; active: string; user?: string | null };
 /** 控制通道单元延迟重启后，等它回来再刷新（Agent 侧延迟 2 秒执行）。 */
 const DELAYED_RESTART_REFRESH_MS = 8_000;
 
+/** 装包加服务核对的上限，略长于适配器给 pkg.upgrade 的 660s。 */
+const PKG_TASK_TIMEOUT_MS = 720_000;
+
 /** 服务分段里直接显示节点原因的错误码。 */
 const SERVICE_REASON_CODES = new Set(['E_INVALID', 'E_PROTECTED', 'E_UNSUPPORTED']);
 
@@ -173,6 +179,11 @@ export function ServicesSegment({
   const [resetTarget, setResetTarget] = useState<ServiceRef | null>(null);
   const [stopTarget, setStopTarget] = useState<ServiceRef | null>(null);
   const [busyServiceKey, setBusyServiceKey] = useState<string | null>(null);
+  const [upgradeTarget, setUpgradeTarget] = useState<{
+    service: ServiceRef;
+    pkg: HostOpsPackageStatus;
+  } | null>(null);
+  const [repoTarget, setRepoTarget] = useState<ServiceRef | null>(null);
   const [disableTarget, setDisableTarget] = useState<HostOpsSlimService | null>(null);
   const [busySlimUnit, setBusySlimUnit] = useState<string | null>(null);
   const toast = useToast();
@@ -339,8 +350,55 @@ export function ServicesSegment({
     await afterServiceWrite();
   };
 
-  const runCommand = ({ verb, service }: CatalogCommand) => {
-    if (verb === 'start') void start(service);
+  // 装包要几分钟：确认框立即关闭，行内显示「操作中」，结束后给结果。
+  const runPackageTask = async (service: ServiceRef, version: string | null) => {
+    setBusyServiceKey(serviceKey(service));
+    setActionError(null);
+    toast.show({ message: zh.hostOps.pkg.started });
+    try {
+      const result = await callHostOpsTask(
+        hubId,
+        target,
+        version ? 'pkg.upgrade' : 'pkg.add-repo',
+        version ? { unit: service.unit, version, ...portParams } : { unit: service.unit },
+        { timeoutMs: PKG_TASK_TIMEOUT_MS },
+      );
+      if (!result.ok) {
+        if (result.error) setActionError(result.error);
+        return;
+      }
+      if (!version) {
+        toast.show({ message: zh.hostOps.pkg.addRepoDone });
+        return;
+      }
+      const pkg = normalizePackageStatus(result.data);
+      const state = pkg.lastUpgrade?.state;
+      if (!pkg.delayed && (state === 'restored' || state === 'failed')) {
+        setActionError({
+          code: 'E_INVALID',
+          message: fmt(state === 'restored' ? zh.hostOps.pkg.restored : zh.hostOps.pkg.failed, {
+            version,
+          }),
+          details: null,
+        });
+        return;
+      }
+      toast.show({
+        message: fmt(pkg.delayed ? zh.hostOps.pkg.restarting : zh.hostOps.pkg.upgraded, { version }),
+      });
+    } finally {
+      setBusyServiceKey(null);
+      // 结果以节点为准：丢掉旧版本信息，下次打开详情重新读，避免先闪出旧版本和升级按钮。
+      queryClient.removeQueries({ queryKey: ['hubs', hubId, 'host-ops', target, 'pkg.status'] });
+      await afterServiceWrite();
+    }
+  };
+
+  const runCommand = (next: CatalogCommand) => {
+    const { verb, service } = next;
+    if (next.verb === 'upgrade') setUpgradeTarget({ service, pkg: next.pkg });
+    else if (verb === 'add-repo') setRepoTarget(service);
+    else if (verb === 'start') void start(service);
     else if (verb === 'stop') setStopTarget(service);
     else if (verb === 'restart') setRestartTarget(service);
     else setResetTarget(service);
@@ -659,6 +717,46 @@ export function ServicesSegment({
           targetName={restartTarget.unit}
           onCancel={() => setRestartTarget(null)}
           onConfirm={() => restart(restartTarget)}
+        />
+      ) : null}
+
+      {upgradeTarget ? (
+        <OpsConfirm
+          inline={confirmInline}
+          action={action('hostOps.pkgUpgrade')}
+          title={fmt(zh.hostOps.pkg.upgradeTitle, {
+            name: upgradeTarget.pkg.package,
+            version: upgradeTarget.pkg.candidate,
+          })}
+          body={fmt(zh.hostOps.pkg.upgradeBody, {
+            from: upgradeTarget.pkg.installed,
+            version: upgradeTarget.pkg.candidate,
+          })}
+          confirmLabel={actionLabel(action('hostOps.pkgUpgrade'))}
+          targetName={upgradeTarget.service.unit}
+          onCancel={() => setUpgradeTarget(null)}
+          onConfirm={async () => {
+            const { service, pkg } = upgradeTarget;
+            setUpgradeTarget(null);
+            void runPackageTask(service, pkg.candidate);
+          }}
+        />
+      ) : null}
+
+      {repoTarget ? (
+        <OpsConfirm
+          inline={confirmInline}
+          action={action('hostOps.pkgAddRepo')}
+          title={zh.hostOps.pkg.addRepoTitle}
+          body={zh.hostOps.pkg.addRepoBody}
+          confirmLabel={zh.hostOps.pkg.addRepo}
+          targetName={repoTarget.unit}
+          onCancel={() => setRepoTarget(null)}
+          onConfirm={async () => {
+            const service = repoTarget;
+            setRepoTarget(null);
+            void runPackageTask(service, null);
+          }}
         />
       ) : null}
 

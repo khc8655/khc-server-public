@@ -38,6 +38,10 @@ export type HostOpsVerb =
   | 'svc.catalog'
   | 'svc.start'
   | 'svc.stop'
+  | 'pkg.status'
+  | 'pkg.check'
+  | 'pkg.add-repo'
+  | 'pkg.upgrade'
   | 'svc.slim-list'
   | 'svc.logs'
   | 'svc.restart'
@@ -1326,6 +1330,64 @@ export function isCatalogUnsupported(error: HostOpsError | null): boolean {
   if (!error) return false;
   if (error.code === 'E_UNKNOWN_VERB' || error.code === 'E_SCRIPT_OLD') return true;
   return error.code === 'E_BAD_REQUEST' && error.message.includes('不支持的动词');
+}
+
+/** `pkg.status`：面板可升级的软件（ADR-0028）。能不能升级、升到哪一版都以节点返回为准。 */
+export interface HostOpsPackageStatus {
+  unit: string;
+  package: string;
+  supported: boolean;
+  reason: string | null;
+  installed: string;
+  candidate: string;
+  upgradable: boolean;
+  hasRepo: boolean;
+  canAddRepo: boolean;
+  delayed: boolean;
+  checkWarning: string | null;
+  lastUpgrade: {
+    at: number;
+    from: string;
+    to: string;
+    state: 'pending' | 'ok' | 'restored' | 'failed' | 'install-failed';
+  } | null;
+}
+
+/** 只决定要不要问节点版本信息；是否支持由 `pkg.status` 回答。 */
+export function isUpgradableUnit(unit: string): boolean {
+  return unit === 'caddy.service' || /^cloudflared(@[A-Za-z0-9_.-]+)?\.service$/.test(unit);
+}
+
+export function normalizePackageStatus(data: unknown): HostOpsPackageStatus {
+  const record = asRecord(data);
+  const last = asRecord(record.lastUpgrade);
+  const state = last.state;
+  return {
+    unit: asString(record.unit),
+    package: asString(record.package),
+    supported: asBoolean(record.supported) === true,
+    reason: asString(record.reason) || null,
+    installed: asString(record.installed),
+    candidate: asString(record.candidate),
+    upgradable: asBoolean(record.upgradable) === true,
+    hasRepo: asBoolean(record.hasRepo) === true,
+    canAddRepo: asBoolean(record.canAddRepo) === true,
+    delayed: asBoolean(record.delayed) === true,
+    checkWarning: asString(record.checkWarning) || null,
+    lastUpgrade:
+      state === 'pending' ||
+      state === 'ok' ||
+      state === 'restored' ||
+      state === 'failed' ||
+      state === 'install-failed'
+        ? {
+            at: asNumber(last.at) ?? 0,
+            from: asString(last.from),
+            to: asString(last.to),
+            state,
+          }
+        : null,
+  };
 }
 
 export function normalizeSlimServices(data: unknown): HostOpsSlimService[] {

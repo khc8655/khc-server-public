@@ -73,6 +73,10 @@ SCRIPT_GLOBAL_NAMES = (
     "CRON_DIR",
     "SCRIPT_PATH",
     "DATA_DIR",
+    "PKG_BIN_DIR",
+    "KEYRING_DIR",
+    "APT_SOURCES_DIR",
+    "FETCH_BYTES",
     "NFT_BIN",
     "NFT_AVAILABLE",
     "SYS_MODULE_NFT",
@@ -2046,7 +2050,7 @@ class AdapterTestBase(unittest.TestCase):
 class AdapterSchemaRenderTests(AdapterTestBase):
     def test_metadata(self) -> None:
         self.assertEqual(self.adapter.name, "host-ops")
-        self.assertEqual(self.adapter.version, "1.8.0")
+        self.assertEqual(self.adapter.version, "1.9.0")
         self.assertEqual(self.adapter.api, 1)
         self.assertTrue(self.adapter.requires_root)
         self.assertEqual(self.adapter.ports, [])
@@ -4158,6 +4162,155 @@ class SvcCatalogTests(ScriptTestBase):
         result = self.run_verb("svc.restart", {"unit": "caddy.service"})
         self.assertNotIn("delayed", result["data"])
         self.assertEqual(self.systemctl_writes(), [["systemctl", "restart", "caddy.service"]])
+
+
+class PkgUpgradeTests(ScriptTestBase):
+    """ADR-0028：Caddy / cloudflared 的版本查询、加源与升级。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.bin_dir = os.path.join(self.tmp, "usr-bin")
+        self.keyrings = os.path.join(self.tmp, "keyrings")
+        self.sources = os.path.join(self.tmp, "sources.list.d")
+        for directory in (self.bin_dir, self.keyrings, self.sources):
+            os.makedirs(directory, exist_ok=True)
+        HOST_SCRIPT.PKG_BIN_DIR = self.bin_dir
+        HOST_SCRIPT.KEYRING_DIR = self.keyrings
+        HOST_SCRIPT.APT_SOURCES_DIR = self.sources
+        HOST_SCRIPT.APT_AVAILABLE = True
+        for name in ("caddy", "cloudflared"):
+            _write(os.path.join(self.bin_dir, name), "old-binary")
+        self.installed = "2.11.4"
+        self.candidate = "2.11.9"
+        self.repo = True
+        self.verify_output = ""
+        self.held = ""
+        self.apt_rc = 0
+        self.runner.on("dpkg-query", lambda argv, i: (0, f"installed\t{self.installed}", ""))
+        self.runner.on("dpkg --verify", lambda argv, i: (0, self.verify_output, ""))
+        self.runner.on("dpkg --compare-versions", lambda argv, i: (0, "", ""))
+        self.runner.on("apt-mark", lambda argv, i: (0, self.held, ""))
+        self.runner.on("env", self._policy)
+        self.runner.on("apt-get", self._apt_get)
+        self.runner.on("systemctl", self._systemctl)
+
+    def _policy(self, argv, input_text):
+        source = "        500 https://example.invalid/deb any-version/main arm64 Packages\n" if self.repo else ""
+        return 0, (
+            f"pkg:\n  Installed: {self.installed}\n  Candidate: {self.candidate}\n  Version table:\n"
+            f"     {self.candidate} 500\n{source} *** {self.installed} 100\n        100 /var/lib/dpkg/status\n"
+        ), ""
+
+    def _apt_get(self, argv, input_text):
+        if argv[1] == "install":
+            if self.apt_rc == 0:
+                self.installed = argv[-1].split("=", 1)[1]
+            return self.apt_rc, "", "" if self.apt_rc == 0 else "E: dpkg was interrupted"
+        return 0, "", ""
+
+    def _systemctl(self, argv, input_text):
+        if argv[1] == "show" and "--property=ExecStart" in argv:
+            name = argv[2].split("@")[0].replace(".service", "")
+            return 0, f"{{ path={os.path.join(self.bin_dir, name)} ; argv[]=x }}", ""
+        if argv[1] == "list-units":
+            return 0, "caddy.service loaded active running d\ncloudflared.service loaded active running d\n", ""
+        return 0, "", ""
+
+    def helper_calls(self) -> list[list[str]]:
+        return [c["argv"] for c in self.runner.calls if HOST_SCRIPT._PKG_VERIFY_PY in c["argv"]]
+
+    def status(self, unit: str = "caddy.service") -> dict:
+        result = self.run_verb("pkg.status", {"unit": unit})
+        self.assertTrue(result["ok"], result)
+        return result["data"]
+
+    def test_status_reports_candidate_from_repo(self) -> None:
+        data = self.status()
+        self.assertEqual(
+            (data["supported"], data["installed"], data["candidate"], data["upgradable"], data["hasRepo"]),
+            (True, "2.11.4", "2.11.9", True, True),
+        )
+        self.assertFalse(data["canAddRepo"])
+
+    def test_status_refuses_other_units(self) -> None:
+        result = self.run_verb("pkg.status", {"unit": "docker.service"})
+        self.assertEqual(result["error"]["code"], "E_PROTECTED")
+
+    def test_replaced_or_held_binary_is_unsupported(self) -> None:
+        self.verify_output = f"??5??????   {os.path.join(self.bin_dir, 'caddy')}\n"
+        self.assertIn("不一致", self.status()["reason"])
+        self.verify_output = ""
+        self.held = "caddy\n"
+        self.assertIn("hold", self.status()["reason"])
+
+    def test_upgrade_installs_candidate_and_verifies_service(self) -> None:
+        result = self.run_verb("pkg.upgrade", {"unit": "caddy.service", "version": "2.11.9"})
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["data"]["delayed"])
+        install = next(c for c in self.runner.commands("apt-get") if c[1] == "install")
+        self.assertEqual(install[-1], "caddy=2.11.9")
+        self.assertIn("--only-upgrade", install)
+        self.assertEqual(self.helper_calls()[0][-1], "caddy.service")
+        backup = os.path.join(self.data_dir, "host-ops", "pkg", "caddy.bak")
+        with open(backup, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "old-binary")
+
+    def test_upgrade_only_to_current_candidate(self) -> None:
+        result = self.run_verb("pkg.upgrade", {"unit": "caddy.service", "version": "2.11.8"})
+        self.assertEqual(result["error"]["code"], "E_CONFLICT")
+        self.assertEqual([c for c in self.runner.commands("apt-get") if c[1] == "install"], [])
+
+    def test_control_channel_upgrade_restarts_detached(self) -> None:
+        write_proc(self.proc_root, 10, comm="python3", cmdline="python3 /opt/khc-agent/khc_agent.py run")
+        HOST_SCRIPT_loopback = HOST_SCRIPT._agent_loopback_only
+        HOST_SCRIPT._agent_loopback_only = lambda sockets: True
+        self.addCleanup(setattr, HOST_SCRIPT, "_agent_loopback_only", HOST_SCRIPT_loopback)
+        result = self.run_verb("pkg.upgrade", {"unit": "cloudflared.service", "version": "2.11.9"})
+        self.assertTrue(result["data"]["delayed"], result)
+        self.assertEqual(self.helper_calls()[0][0], "systemd-run")
+        self.assertEqual(result["data"]["lastUpgrade"]["state"], "pending")
+
+    def test_failed_install_is_recorded(self) -> None:
+        self.apt_rc = 100
+        result = self.run_verb("pkg.upgrade", {"unit": "caddy.service", "version": "2.11.9"})
+        self.assertEqual(result["error"]["code"], "E_INVALID")
+        self.assertEqual(len(self.helper_calls()), 1)
+
+    def test_add_repo_writes_signed_source_and_is_reverted_when_useless(self) -> None:
+        self.repo = False
+        HOST_SCRIPT.FETCH_BYTES = lambda url, limit: b"\x99\x02key"
+        source = os.path.join(self.sources, "cloudflared.list")
+        keyring = os.path.join(self.keyrings, "cloudflare-main.gpg")
+        result = self.run_verb("pkg.add-repo", {"unit": "cloudflared.service"})
+        self.assertEqual(result["error"]["code"], "E_IO")
+        self.assertFalse(os.path.exists(source))
+
+        def add_repo(argv, input_text):
+            if argv[1] == "update":
+                self.repo = True
+            return 0, "", ""
+
+        self.runner.on("apt-get", add_repo)
+        writes: list[str] = []
+        self.runner.on(os.path.basename(sys.executable), lambda argv, i: (writes.append(argv[-1]), (0, "", ""))[1])
+        result = self.run_verb("pkg.add-repo", {"unit": "cloudflared.service"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(writes, [keyring])
+        with open(source, encoding="utf-8") as handle:
+            self.assertIn(f"signed-by={keyring}] https://pkg.cloudflare.com/cloudflared any main", handle.read())
+
+    def test_add_repo_only_for_cloudflared_without_repo(self) -> None:
+        result = self.run_verb("pkg.add-repo", {"unit": "cloudflared.service"})
+        self.assertEqual(result["error"]["code"], "E_CONFLICT")
+
+    def test_writes_are_hub_root_only(self) -> None:
+        HOST_SCRIPT.ROOT_OVERRIDE = False
+        result = self.run_verb("pkg.check", {"unit": "caddy.service"})
+        self.assertEqual(result["error"]["code"], "E_NO_PRIV")
+        for verb in ("pkg.check", "pkg.add-repo", "pkg.upgrade"):
+            self.assertIn(verb, HOST_SCRIPT.WRITE_VERBS)
+            self.assertNotIn(verb, HOST_SCRIPT.PEER_ALLOWED_VERBS)
+        self.assertIn("pkg.status", HOST_SCRIPT.PEER_ALLOWED_VERBS)
 
 
 class SvcCronVerbTests(ScriptTestBase):
