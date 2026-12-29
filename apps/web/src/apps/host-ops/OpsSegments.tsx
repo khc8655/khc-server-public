@@ -625,7 +625,7 @@ export function ServicesSegment({
           empty={
             disabled && vendorComponents === undefined
               ? hostOpsOfflineEmpty(zh.hostOps.vendor.tab)
-              : { icon: 'shield', title: zh.ops.noData }
+              : { icon: 'shield', title: zh.hostOps.vendor.empty }
           }
         />
       ) : activeView === 'slim' ? (

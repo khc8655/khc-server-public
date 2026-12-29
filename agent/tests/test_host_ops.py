@@ -4419,6 +4419,29 @@ class VendorCleanupTests(ScriptTestBase):
         self.run_verb("vendor.uninstall", {"id": "aws-ssm", "confirm": "aws-ssm"})
         self.assertEqual(self.runner.commands("snap"), [["snap", "remove", "amazon-ssm-agent"]])
 
+    def test_uninstall_clears_failed_record_of_removed_units(self) -> None:
+        self.units["google-osconfig-agent.service"] = ["failed", "enabled", "/usr/bin/google_osconfig_agent"]
+        self.packages.add("google-osconfig-agent")
+        self.simulate = "Purg google-osconfig-agent [1]\n"
+        reset = ["systemctl", "reset-failed", "google-osconfig-agent.service"]
+
+        def apt_get(argv, input_text):
+            if argv[1] == "purge":
+                self.units.clear()
+                self.packages.clear()
+            return 0, self.simulate if "-s" in argv else "", ""
+
+        self.runner.on("apt-get", apt_get)
+        self.run_verb("vendor.uninstall", {"id": "google-osconfig", "confirm": "google-osconfig"})
+        self.assertIn(reset, self.runner.commands("systemctl"))
+
+    def test_uninstall_keeps_failed_record_when_component_remains(self) -> None:
+        self.units["google-osconfig-agent.service"] = ["failed", "enabled", "/usr/bin/google_osconfig_agent"]
+        self.packages.add("google-osconfig-agent")
+        self.simulate = "Purg google-osconfig-agent [1]\n"
+        self.run_verb("vendor.uninstall", {"id": "google-osconfig", "confirm": "google-osconfig"})
+        self.assertNotIn("reset-failed", [c[1] for c in self.runner.commands("systemctl")])
+
     def test_login_critical_agents_are_never_listed_and_writes_are_hub_only(self) -> None:
         for unit in ("cloud-init.service", "qemu-guest-agent.service", "google-guest-agent.service", "walinuxagent.service"):
             self.units[unit] = ["active", "enabled", f"/usr/bin/{unit.split('.')[0]}"]

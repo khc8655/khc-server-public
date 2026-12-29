@@ -2875,6 +2875,28 @@ describe('主机服务目录（ADR-0027）', () => {
     });
   });
 
+  it('卸载掉最后一个云厂商组件后，空列表说明没有检测到组件', async () => {
+    catalogMock = defaultCatalog();
+    const real = globalThis.fetch;
+    let removed = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/call_task')) removed = true;
+      if (removed && String(init?.body ?? '').includes('"vendor.list"')) {
+        return json({ ok: true, data: { components: [] } });
+      }
+      return real(input, init);
+    });
+    await renderRoute('/hubs/tyo-1/ops');
+    await userEvent.click(await screen.findByRole('button', { name: '云厂商组件' }));
+    await openMenu('AWS Systems Manager 代理');
+    await userEvent.click(screen.getByRole('menuitem', { name: '卸载' }));
+    const confirm = await screen.findByRole('dialog');
+    await userEvent.type(within(confirm).getByRole('textbox'), 'aws-ssm');
+    await userEvent.click(within(confirm).getByRole('button', { name: '卸载' }));
+    expect(await screen.findByText(zh.hostOps.vendor.empty, undefined, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByText(zh.ops.noData)).toBeNull();
+  });
+
   it('启动失败时直接显示节点给的原因', async () => {
     catalogMock = [
       catalogItem('mariadb.service', { active: 'inactive', sub: 'dead', canStart: true, canStop: false }),
