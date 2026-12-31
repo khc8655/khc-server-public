@@ -1834,7 +1834,7 @@ export default function WireGuardPage() {
     <Stack gap={4}>
       <PageHeader
         title={zh.nav.wireguard}
-        scope={hubName}
+        titleInNav
         summary={
           !hidePeers && config.peers.length > 0
             ? fmt(zh.wireguard.summaryPeers, { count: config.peers.length })

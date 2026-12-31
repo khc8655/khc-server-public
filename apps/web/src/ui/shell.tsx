@@ -485,6 +485,8 @@ export interface PageHeaderProps {
   actionDisabled?: (action: ActionRef) => string | null | undefined;
   onAction?: (action: ActionRef) => void;
   children?: ReactNode;
+  /** 节点工作区里节点栏已显示节点名与当前 Tab：标题只留给读屏，不再放节点标签。 */
+  titleInNav?: boolean;
 }
 
 export interface HubSubItem {
@@ -614,6 +616,7 @@ export function PageHeader({
   actionDisabled,
   onAction,
   children,
+  titleInNav = false,
 }: PageHeaderProps) {
   const dispatch = (action: ActionRef) => onAction?.(action);
   const resolvedDisabled = (action: ActionRef): { disabled: boolean; reason?: string } => {
@@ -624,15 +627,25 @@ export function PageHeader({
     return { disabled: Boolean(reason), reason: reason ?? actionsDisabledReason };
   };
 
+  const chip = titleInNav ? undefined : scope;
+  const hasSub = Boolean(chip || summary || meta || sync);
+  const hasActions = Boolean(
+    actions || primaryAction || secondaryActions?.length || moreActions?.length,
+  );
+  // 只剩读屏标题时整块移出布局，不留空行。
+  const titleOnly = titleInNav && !hasSub && !hasActions && !children;
+
   return (
-    <div className="ui-page-head">
+    <div
+      className={`ui-page-head${titleInNav ? ' is-title-in-nav' : ''}${titleOnly ? ' sr-only' : ''}`}
+    >
       <div className="ui-page-head-main">
-        <h1 className="ui-page-title">
+        <h1 className={titleInNav ? 'sr-only' : 'ui-page-title'}>
           <Truncate text={title} as="div" />
         </h1>
-        {scope || summary || meta || sync ? (
+        {hasSub ? (
           <div className="ui-page-sub">
-            {scope ? <ScopeChip name={scope} /> : null}
+            {chip ? <ScopeChip name={chip} /> : null}
             {summary ? (
               <span className="ui-page-summary">
                 <Truncate text={summary} />

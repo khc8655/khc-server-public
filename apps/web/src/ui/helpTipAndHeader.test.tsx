@@ -91,3 +91,18 @@ describe('PageHeader button sizing & framing', () => {
     expect(more.className).not.toContain('ui-btn-sm');
   });
 });
+
+describe('PageHeader titleInNav', () => {
+  it('标题只留给读屏且不放节点标签；只有标题时整块移出布局', () => {
+    const { container } = render(<PageHeader title="主机" scope="tyo-1" titleInNav />);
+    expect(screen.getByRole('heading', { name: '主机' }).classList.contains('sr-only')).toBe(true);
+    expect(screen.queryByText('tyo-1')).toBeNull();
+    expect(container.querySelector('.ui-page-head')?.classList.contains('sr-only')).toBe(true);
+  });
+
+  it('有计数时页头保留，标题仍隐藏', () => {
+    const { container } = render(<PageHeader title="应用" summary="3 个应用" titleInNav />);
+    expect(screen.getByText('3 个应用')).toBeTruthy();
+    expect(container.querySelector('.ui-page-head')?.classList.contains('sr-only')).toBe(false);
+  });
+});

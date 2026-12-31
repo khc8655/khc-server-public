@@ -136,14 +136,12 @@ export function ServiceCatalogTable({
       width: '30%',
       header: zh.hostOps.svc.unit,
       value: (service) => service.unit,
-      dot: serviceStateTone,
       narrow: (service) => serviceLabel(service.unit),
       render: (service) => {
         const sub = serviceLabel(service.unit) ?? service.description;
         return (
           <span className="ui-cell-stack">
             <span className="ui-cell-main">
-              <span className={`ui-dot ui-dot-${serviceStateTone(service)}`} aria-hidden="true" />
               <span className="ui-cell-name">
                 <Truncate text={service.unit} />
               </span>
