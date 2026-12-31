@@ -242,11 +242,7 @@ export default function HubSettingsPage() {
 
   return (
     <Stack gap={4}>
-      <PageHeader
-        title={zh.nav.hubSettings}
-        scope={hubName}
-        summary={zh.nodeSettings.summary}
-      />
+      <PageHeader title={zh.nav.hubSettings} titleInNav />
 
       <Segmented
         value={segment}

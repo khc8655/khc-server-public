@@ -2368,7 +2368,7 @@ export default function SitesPage() {
     <Stack gap={4}>
       <PageHeader
         title={zh.nav.sites}
-        scope={hubName}
+        titleInNav
         summary={
           (segment === 'apps' ? unifiedRows.length : proxyRows.length) > 0
             ? fmt(zh.sites.appsSummaryCount, {

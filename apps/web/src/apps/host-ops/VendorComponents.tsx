@@ -132,7 +132,6 @@ export function VendorComponentsTable({
       width: '22%',
       header: zh.hostOps.vendor.colName,
       value: (item) => vendorText(item.id).name,
-      dot: (item) => statusOf(item).tone,
     },
     {
       key: 'state',

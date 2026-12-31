@@ -25,7 +25,7 @@ describe('双行单元格不贴边（render.md #13）', () => {
     expect(block).toContain('height: var(--h-row)');
   });
 
-  it('第二行为 12px 次要色', () => {
+  it('第二行为辅助字号、次要色', () => {
     for (const selector of ['.ui-cell-sub {', '.ui-site-url-sub {']) {
       const block = rule(selector);
       expect(block).toContain('font-size: var(--fs-xs)');

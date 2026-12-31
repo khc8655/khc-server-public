@@ -558,7 +558,7 @@ export default function HubOverviewPage() {
 
   return (
     <Stack gap={4}>
-      <PageHeader title={node.name}>
+      <PageHeader title={node.name} titleInNav>
         <NodeAccessLine
           hub={node}
           accessCert={overview.accessCert}

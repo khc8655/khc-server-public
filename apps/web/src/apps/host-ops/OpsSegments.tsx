@@ -455,7 +455,6 @@ export function ServicesSegment({
       width: '24%',
       header: zh.hostOps.svc.unit,
       value: (service) => service.unit,
-      dot: (service) => serviceRowTone(service.unit, service.active),
     },
     {
       key: 'state',
@@ -483,16 +482,11 @@ export function ServicesSegment({
       width: '28%',
       header: zh.hostOps.svc.unit,
       value: (service) => service.unit,
-      dot: (service) => (service.running ? 'ok' : 'neutral'),
       render: (service) => {
         const guide = lookupSlimServiceGuide(service.id) ?? lookupSlimServiceGuide(service.unit);
         return (
           <span className="ui-cell-stack">
             <span className="ui-cell-main">
-              <span
-                className={`ui-dot ui-dot-${service.running ? 'ok' : 'neutral'}`}
-                aria-hidden="true"
-              />
               <span className="ui-cell-name">
                 <Truncate text={service.unit} />
               </span>

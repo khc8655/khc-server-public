@@ -16,9 +16,9 @@ function rule(selectorStart: string): string {
 }
 
 describe('B1 壳层与基础组件视觉标准化', () => {
-  it('表头使用次级浅底与统一细线边界', () => {
+  it('表头与卡片同底，靠统一细线分隔', () => {
     const th = rule('.ui-th {');
-    expect(th).toContain('background: var(--surface-2)');
+    expect(th).toContain('background: transparent');
     expect(th).toContain('border-bottom: 1px solid var(--border)');
   });
 
@@ -43,6 +43,21 @@ describe('B1 壳层与基础组件视觉标准化', () => {
   it('侧栏底部状态栏带顶部细线分隔', () => {
     const foot = rule('.ui-sidebar-foot {');
     expect(foot).toContain('border-top: 1px solid var(--border)');
+  });
+});
+
+describe('分层与状态标签', () => {
+  it('卡片用独立的描边与阴影令牌，白底容器内恢复描边', () => {
+    const card = rule('\n.ui-card {');
+    expect(card).toContain('border: 1px solid var(--card-border)');
+    expect(card).toContain('box-shadow: var(--shadow-card)');
+    expect(rule('.ui-drawer .ui-card,')).toContain('border-color: var(--border)');
+  });
+
+  it('状态列徽标按状态着浅色底，其余位置保持纯文字', () => {
+    expect(rule('.ui-col-status .ui-badge-ok,')).toContain('background: var(--ok-soft)');
+    expect(rule('.ui-col-status .ui-badge-danger,')).toContain('background: var(--danger-soft)');
+    expect(rule('\n.ui-badge {')).toContain('background: transparent');
   });
 });
 

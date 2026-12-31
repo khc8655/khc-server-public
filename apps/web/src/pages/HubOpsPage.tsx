@@ -658,11 +658,7 @@ export default function HubOpsPage() {
 
   return (
     <Stack gap={4}>
-      <PageHeader
-        title={zh.nav.ops}
-        scope={hubName}
-        summary={zh.hostOps.intro}
-      />
+      <PageHeader title={zh.nav.ops} titleInNav />
       {snapshotMissing ? (
         <Banner
           tone="warn"
