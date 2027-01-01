@@ -23,7 +23,6 @@ import {
   Button,
   Card,
   CopyButton,
-  Grid,
   Link,
   PageHeader,
   Row,
@@ -211,84 +210,11 @@ export default function HubOverviewPage() {
       : null;
   const certMetric = formatCertMetric(overview.certs);
 
-  // render #5：离线时在线数没有意义，只显示总数并标注缓存时间（节点最近一次上线）。
+  // 离线时在线数没有意义，只显示总数并标注缓存时间（节点最近一次上线）。
   const cachedHint =
     !reachable && node.lastSeenAt
       ? fmt(zh.overview.kpiCachedAgo, { time: formatRelativeTime(node.lastSeenAt) })
       : null;
-
-  const kpis: Array<{
-    key: string;
-    label: string;
-    value: React.ReactNode;
-    hint?: string;
-    tone?: 'ok' | 'warn' | 'danger' | 'neutral';
-  }> = [];
-
-  if (appsMetric) {
-    const appHint = [
-      overview.apps.staticCount > 0
-        ? fmt(zh.overview.kpiStaticSites, { count: overview.apps.staticCount })
-        : null,
-      overview.apps.redirectCount > 0
-        ? fmt(zh.overview.kpiRedirectSites, { count: overview.apps.redirectCount })
-        : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    kpis.push({
-      key: 'apps',
-      label: appsMetric.kind === 'total-only' ? zh.overview.kpiAppsTotal : zh.overview.metricApps,
-      value: <span className="num">{appsMetric.text}</span>,
-      hint: [appHint, cachedHint].filter(Boolean).join(' · ') || undefined,
-      tone: appsMetric.tone === 'ok' ? 'neutral' : appsMetric.tone,
-    });
-  }
-
-  if (peersMetric) {
-    const peerHint = [
-      overview.peers.interfaceName,
-      overview.peers.listenPort ? `:${overview.peers.listenPort}` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    kpis.push({
-      key: 'peers',
-      label: peersMetric.kind === 'total-only' ? zh.overview.metricPeersTotal : zh.overview.metricPeers,
-      value: <span className="num">{peersMetric.text}</span>,
-      hint: [peerHint, cachedHint].filter(Boolean).join(' · ') || undefined,
-      tone: peersMetric.tone === 'ok' ? 'neutral' : peersMetric.tone,
-    });
-  }
-
-  if (overview.forwards.total > 0) {
-    const forwardHint = [
-      overview.forwards.tcpCount > 0 ? `TCP ${overview.forwards.tcpCount}` : null,
-      overview.forwards.udpCount > 0 ? `UDP ${overview.forwards.udpCount}` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    kpis.push({
-      key: 'forwards',
-      label: zh.overview.metricForwards,
-      value: (
-        <span className="num">
-          {fmt(zh.overview.metricForwardsValue, { count: overview.forwards.total })}
-        </span>
-      ),
-      hint: forwardHint || undefined,
-    });
-  }
-
-  if (certMetric) {
-    kpis.push({
-      key: 'certs',
-      label: zh.overview.metricCerts,
-      value: <span className="num">{certMetric.text}</span>,
-      hint: zh.overview.certsHintLibrary,
-      tone: certMetric.tone,
-    });
-  }
 
   const hasPeers = overview.peers.enabled && overview.peers.items.length > 0;
   const publicIp = snapshot?.host?.publicIp ?? overview.publicIp ?? null;
@@ -447,6 +373,99 @@ export default function HubOverviewPage() {
     );
   })();
 
+  // 工作负载顶部计数带：只列非零项，颜色中性（异常在下面对应行里标一次）。
+  const counters: Array<{ key: string; label: string; value: string; title?: string }> = [];
+  if (appsMetric) {
+    const appHint = [
+      overview.apps.staticCount > 0
+        ? fmt(zh.overview.kpiStaticSites, { count: overview.apps.staticCount })
+        : null,
+      overview.apps.redirectCount > 0
+        ? fmt(zh.overview.kpiRedirectSites, { count: overview.apps.redirectCount })
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    counters.push({
+      key: 'apps',
+      label: zh.overview.pillApps,
+      value: appsMetric.text,
+      title: appHint || undefined,
+    });
+  }
+  if (installedServices.length > 0) {
+    counters.push({
+      key: 'services',
+      label: zh.hub.servicesSection,
+      value: String(installedServices.length),
+    });
+  }
+  if (peersMetric) {
+    const peerHint = [
+      overview.peers.interfaceName,
+      overview.peers.listenPort ? `:${overview.peers.listenPort}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    counters.push({
+      key: 'peers',
+      label: zh.overview.pillPeers,
+      value: peersMetric.text,
+      title: peerHint || undefined,
+    });
+  }
+  if (overview.forwards.total > 0) {
+    const forwardHint = [
+      overview.forwards.tcpCount > 0 ? `TCP ${overview.forwards.tcpCount}` : null,
+      overview.forwards.udpCount > 0 ? `UDP ${overview.forwards.udpCount}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    counters.push({
+      key: 'forwards',
+      label: zh.hub.forwardsSection,
+      value: String(overview.forwards.total),
+      title: forwardHint || undefined,
+    });
+  }
+  if (certMetric) {
+    counters.push({
+      key: 'certs',
+      label: zh.overview.pillCerts,
+      value: certMetric.daysText
+        ? `${certMetric.countText} · ${certMetric.daysText}`
+        : certMetric.countText,
+      title: zh.overview.certsHintLibrary,
+    });
+  }
+
+  const hostRows: Array<{ key: string; label: string; value: React.ReactNode }> = [];
+  if (sysInfo) hostRows.push({ key: 'os', label: zh.hub.hostOs, value: sysInfo });
+  if (uptimeText) hostRows.push({ key: 'uptime', label: zh.hub.hostUptime, value: uptimeText });
+  const ipValue = (ip: string) => (
+    <>
+      <span className="ui-kv-text num">{ip}</span>
+      <CopyButton value={ip} label={zh.secret.copy} />
+    </>
+  );
+  hostRows.push({
+    key: 'ipv4',
+    label: zh.hub.ipAddress,
+    value: publicIp ? ipValue(publicIp) : <span className="ui-muted">{zh.hub.ipUnprobed}</span>,
+  });
+  if (publicIpv6 && publicIpv6 !== publicIp) {
+    hostRows.push({ key: 'ipv6', label: zh.hub.ipv6Address, value: ipValue(publicIpv6) });
+  }
+  hostRows.push({
+    key: 'provider',
+    label: zh.hub.provider,
+    value: node.provider?.trim() || <span className="ui-muted">{zh.hub.notSet}</span>,
+  });
+  if (node.location?.trim()) {
+    hostRows.push({ key: 'location', label: zh.hub.locationLabel, value: node.location.trim() });
+  }
+  hostRows.push({ key: 'expiry', label: zh.hub.expiresAt, value: expiryNode });
+
   const hostCard = (
     <Card
       title={zh.hub.hostTitle}
@@ -483,60 +502,14 @@ export default function HubOverviewPage() {
           <p className="ui-muted">{zh.hub.hostOfflineMetrics}</p>
         ) : null}
 
-        {sysInfo ? (
-          <Row justify="between" gap={3} wrap>
-            <span className="ui-muted">{zh.hub.hostOs}</span>
-            <span>{sysInfo}</span>
-          </Row>
-        ) : null}
-
-        {uptimeText ? (
-          <Row justify="between" gap={3} wrap>
-            <span className="ui-muted">{zh.hub.hostUptime}</span>
-            <span>{uptimeText}</span>
-          </Row>
-        ) : null}
-
-        <Row justify="between" gap={3} wrap>
-          <span className="ui-muted">{zh.hub.ipAddress}</span>
-          {publicIp ? (
-            <Row gap={2} align="center">
-              <span className="mono">{publicIp}</span>
-              <CopyButton value={publicIp} label={zh.secret.copy} />
-            </Row>
-          ) : (
-            <span className="ui-muted">{zh.hub.ipUnprobed}</span>
-          )}
-        </Row>
-
-        {publicIpv6 && publicIpv6 !== publicIp ? (
-          <Row justify="between" gap={3} wrap>
-            <span className="ui-muted">{zh.hub.ipv6Address}</span>
-            <Row gap={2} align="center">
-              <span className="mono">{publicIpv6}</span>
-              <CopyButton value={publicIpv6} label={zh.secret.copy} />
-            </Row>
-          </Row>
-        ) : null}
-
-        <Row justify="between" gap={3} wrap>
-          <span className="ui-muted">{zh.hub.provider}</span>
-          <span className={node.provider?.trim() ? undefined : 'ui-muted'}>
-            {node.provider?.trim() || zh.hub.notSet}
-          </span>
-        </Row>
-
-        {node.location?.trim() ? (
-          <Row justify="between" gap={3} wrap>
-            <span className="ui-muted">{zh.hub.locationLabel}</span>
-            <span>{node.location.trim()}</span>
-          </Row>
-        ) : null}
-
-        <Row justify="between" gap={3} wrap>
-          <span className="ui-muted">{zh.hub.expiresAt}</span>
-          {expiryNode}
-        </Row>
+        <dl className="ui-kv ui-host-kv">
+          {hostRows.map((row) => (
+            <div className="ui-kv-row" key={row.key}>
+              <dt className="ui-kv-key">{row.label}</dt>
+              <dd className="ui-kv-value">{row.value}</dd>
+            </div>
+          ))}
+        </dl>
 
         {systemFailedUnits.length > 0 ? (
           <button
@@ -556,15 +529,37 @@ export default function HubOverviewPage() {
     </Card>
   );
 
+  const identityTrailing = [
+    agentVersion ? `Agent v${agentVersion}` : null,
+    [node.provider?.trim(), node.location?.trim()].filter(Boolean).join(' ') || null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const chevron = (
+    <span className="ui-overview-chevron" aria-hidden="true">
+      ›
+    </span>
+  );
+
   return (
     <Stack gap={4}>
-      <PageHeader title={node.name} titleInNav>
-        <NodeAccessLine
-          hub={node}
-          accessCert={overview.accessCert}
-          trailing={agentVersion ? `Agent v${agentVersion}` : undefined}
-        />
-      </PageHeader>
+      <div className="ui-node-identity">
+        <PageHeader
+          title={node.name}
+          leading={
+            <StatusDot
+              tone={reachable ? 'ok' : node.lastSeenAt === null ? 'neutral' : 'danger'}
+            />
+          }
+        >
+          <NodeAccessLine
+            hub={node}
+            accessCert={overview.accessCert}
+            trailing={identityTrailing || undefined}
+          />
+        </PageHeader>
+      </div>
 
       {authError ? (
         <Banner
@@ -595,40 +590,21 @@ export default function HubOverviewPage() {
         />
       ) : null}
 
-      {kpis.length > 0 ? (
-        <div
-          className="ui-kpi-strip"
-          // 栅格固定 4 列（窄屏 2 列）：离线 / 指标少时也不让一张卡占满整行（render #5）。
-          data-cols={4}
-          role="region"
-          aria-label={zh.nav.hubOverview}
-        >
-          {kpis.map((item) => (
-            <div
-              className={`ui-stat${
-                item.tone === 'danger'
-                  ? ' ui-stat--danger'
-                  : item.tone === 'warn'
-                    ? ' ui-stat--warn'
-                    : ''
-              }`}
-              key={item.key}
-            >
-              <div className="ui-stat-head">
-                <span className="ui-stat-label">{item.label}</span>
-              </div>
-              <div className="ui-stat-value">{item.value}</div>
-              {item.hint ? <div className="ui-stat-hint">{item.hint}</div> : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
-
       <TodoChips items={todos} onOpen={goTo} />
 
-      <Grid cols={2}>
-        <Card title={zh.hub.servicesAndAppsTitle}>
-          <Stack gap={3}>
+      <div className="ui-bento">
+        <Card title={zh.hub.servicesAndAppsTitle} padded={false}>
+          {counters.length > 0 || cachedHint ? (
+            <div className="ui-workload-band">
+              {counters.map((item) => (
+                <span className="ui-workload-count" key={item.key} title={item.title}>
+                  <span className="ui-workload-label">{item.label}</span>
+                  <span className="ui-workload-value num">{item.value}</span>
+                </span>
+              ))}
+              {cachedHint ? <span className="ui-workload-cached">{cachedHint}</span> : null}
+            </div>
+          ) : null}
             <div className="ui-overview-group">
               <div className="ui-overview-subhead">
                 <span>{zh.hub.appsSection}</span>
@@ -760,10 +736,34 @@ export default function HubOverviewPage() {
                 </div>
               </div>
             ) : null}
-          </Stack>
+            {overview.forwards.items.length > 0 ? (
+              <div className="ui-overview-group">
+                <div className="ui-overview-subhead">
+                  <span>{zh.hub.forwardsSection}</span>
+                  <Link to={paths.hubSection(hubId, 'wireguard')} label={zh.hub.enterNetwork} />
+                </div>
+                <div className="ui-overview-list">
+                  {overview.forwards.items.map((forward) => (
+                    <button
+                      type="button"
+                      key={`forward:${forward.name}`}
+                      className="ui-overview-row"
+                      onClick={() => goTo(paths.hubSection(hubId, 'wireguard'))}
+                    >
+                      <StatusDot tone={reachable && forward.active === true ? 'ok' : 'neutral'} />
+                      <span className="ui-overview-name">{forward.name}</span>
+                      <span className="ui-overview-meta ui-muted num">
+                        {`${forward.protocol.toUpperCase()} ${forward.listenPort} → ${forward.targetHost}:${forward.targetPort}`}
+                      </span>
+                      {chevron}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
         </Card>
         {hostCard}
-      </Grid>
+      </div>
     </Stack>
   );
 }

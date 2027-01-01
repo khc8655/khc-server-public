@@ -4579,7 +4579,7 @@ div.ui-overview-empty {
 
 .ui-access-host {
   min-width: 0;
-  color: var(--fg-muted);
+  color: var(--text-2);
   font-size: var(--fs-xs);
 }
 
@@ -4650,16 +4650,11 @@ div.ui-overview-empty {
 
 .ui-node-card-access-chip {
   display: inline-flex;
-  align-items: center;
-  height: 20px;
   flex: none;
-  padding: 0 var(--s15);
-  color: var(--text-2);
+  align-items: center;
+  color: var(--text-3);
   font-size: var(--fs-xs);
   white-space: nowrap;
-  background: var(--bg-muted);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
 }
 
 /* 概况页「应用与发布」行（page-specs §2.1）：单徽标 + 关键参数 */
@@ -5400,6 +5395,109 @@ button.ui-statusbar-tile:focus-visible {
 }
 
 /* ------------------------------------- 节点概况与组件列表（U3） */
+/* ============================== 节点概况：身份头与双卡 ============================== */
+.ui-node-identity .ui-page-head {
+  margin-bottom: 0;
+}
+
+.ui-page-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.ui-node-identity .ui-page-title .ui-dot {
+  width: var(--s2);
+  height: var(--s2);
+}
+
+.ui-node-identity .ui-access-line {
+  justify-content: flex-start;
+  margin-top: var(--s05);
+  color: var(--text-3);
+}
+
+.ui-node-identity .ui-access-main {
+  flex: 0 1 auto;
+}
+
+.ui-node-identity .ui-access-host {
+  color: var(--text-3);
+}
+
+.ui-node-identity .ui-access-meta::before {
+  content: '·';
+  color: var(--text-3);
+}
+
+.ui-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s4);
+}
+
+.ui-workload-band {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s6);
+  padding: var(--s3) var(--s4);
+  background: var(--surface-2);
+}
+
+.ui-workload-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s15);
+  white-space: nowrap;
+}
+
+.ui-workload-label {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.ui-workload-value {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+
+.ui-workload-cached {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.ui-host-kv .ui-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 36px;
+  border-top: 1px solid var(--border);
+}
+
+.ui-host-kv .ui-kv-key {
+  flex: none;
+  width: auto;
+}
+
+.ui-host-kv .ui-kv-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+@media (max-width: 1023px) {
+  .ui-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .ui-host-meters {
   display: flex;
   flex-direction: column;
@@ -5438,7 +5536,7 @@ button.ui-statusbar-tile:focus-visible {
 }
 
 .ui-meter-track {
-  height: var(--s15);
+  height: 4px;
   border-radius: var(--r-pill);
   background: var(--surface-3);
   overflow: hidden;
@@ -5462,11 +5560,10 @@ button.ui-statusbar-tile:focus-visible {
 .ui-overview-group {
   display: flex;
   flex-direction: column;
-  gap: var(--s1);
+  min-width: 0;
 }
 
 .ui-overview-group + .ui-overview-group {
-  padding-top: var(--s3);
   border-top: 1px solid var(--border);
 }
 
@@ -5475,14 +5572,17 @@ button.ui-statusbar-tile:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
+  min-height: 40px;
+  padding: 0 var(--s4);
   font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-semibold);
   color: var(--text-3);
 }
 
 p.ui-overview-empty {
   margin: 0;
-  padding: var(--s1) 0;
+  padding: var(--s3) var(--s4);
+  border-top: 1px solid var(--border);
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
@@ -5497,11 +5597,10 @@ p.ui-overview-empty {
   align-items: center;
   gap: var(--s2);
   width: 100%;
-  min-height: var(--h-row);
-  padding: var(--s15) var(--s2);
-  margin: 0 calc(var(--s2) * -1);
+  min-height: 48px;
+  padding: var(--s15) var(--s4);
   border: 0;
-  border-radius: var(--r-sm);
+  border-top: 1px solid var(--border);
   background: transparent;
   color: var(--text);
   font-size: var(--fs-md);
@@ -5595,10 +5694,8 @@ p.ui-overview-empty {
 
 @media (max-width: 639px) {
   .ui-overview-row {
-    min-height: 44px;
+    min-height: 48px;
     flex-wrap: nowrap;
-    padding: var(--s15) var(--s2);
-    margin: 0 calc(var(--s2) * -1);
   }
 }
 

@@ -231,9 +231,10 @@ describe('AppShell 与页面渲染', () => {
     expect(hubContent.textContent).not.toContain('手动刷新');
     expect(hubContent.textContent).not.toContain('已停止自动刷新');
 
-    const status = document.querySelector('.ui-page-status') as HTMLElement;
-    expect(status).toBeTruthy();
-    const refreshBtn = await within(status).findByRole('button', { name: '刷新状态' });
+    // 概况页加载完成后页头会换成身份头，这里等最终的那个按钮
+    await screen.findByText('Agent v0.6.3', { exact: false });
+    const refreshBtn = await screen.findByRole('button', { name: '刷新状态' });
+    expect(refreshBtn.closest('.ui-page-status')).toBeTruthy();
 
     const beforeCount = fetchMock.mock.calls.length;
     fireEvent.click(refreshBtn);

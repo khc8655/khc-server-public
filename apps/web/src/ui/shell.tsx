@@ -418,6 +418,8 @@ export interface PageHeaderProps {
   actionDisabled?: (action: ActionRef) => string | null | undefined;
   onAction?: (action: ActionRef) => void;
   children?: ReactNode;
+  /** 标题前的小图形（节点身份头的状态点）。 */
+  leading?: ReactNode;
   /** 节点工作区里顶栏已显示节点名与当前 Tab：标题只留给读屏，不再放节点标签。 */
   titleInNav?: boolean;
 }
@@ -439,6 +441,7 @@ export function PageHeader({
   onAction,
   children,
   titleInNav = false,
+  leading,
 }: PageHeaderProps) {
   const dispatch = (action: ActionRef) => onAction?.(action);
   const resolvedDisabled = (action: ActionRef): { disabled: boolean; reason?: string } => {
@@ -464,6 +467,7 @@ export function PageHeader({
     >
       <div className="ui-page-head-main">
         <h1 className={titleInNav ? 'sr-only' : 'ui-page-title'}>
+          {leading}
           <Truncate text={title} as="div" />
         </h1>
         {hasSub ? (
