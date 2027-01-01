@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import {
   Badge,
   Banner,
-  Breadcrumb,
   Button,
   Card,
   Checkbox,
@@ -29,7 +28,6 @@ import {
   SecretField,
   Segmented,
   Select,
-  Sidebar,
   Skeleton,
   Spinner,
   Stack,
@@ -45,13 +43,13 @@ import {
   TextInput,
   Toast,
   Toggle,
-  Topbar,
+  TopNav,
   Truncate,
   type AccentPreset,
   type ColumnDef,
   type LogLine,
-  type SidebarHub,
-  type SidebarNavItem,
+  type NavHub,
+  type NavItem,
   type StepperItem,
   type StepItem,
 } from '../../ui';
@@ -125,22 +123,21 @@ const SAMPLE_STEPPER: StepperItem[] = [
   { label: '完成', state: 'todo' },
 ];
 
-const HUB_NAV: SidebarNavItem[] = [
-  { key: 'hubOverview', label: zh.nav.hubOverview, href: '#', icon: 'home', active: true },
-  { key: 'wireguard', label: zh.nav.wireguard, href: '#', icon: 'users', count: 12, active: false },
-  { key: 'sites', label: zh.nav.sites, href: '#', icon: 'globe', active: false },
-  { key: 'forwards', label: zh.nav.forwards, href: '#', icon: 'arrow', active: false },
-  { key: 'certs', label: zh.nav.certs, href: '#', icon: 'lock', active: false },
-  { key: 'apps', label: zh.nav.apps, href: '#', icon: 'box', count: 2, active: false },
+const HUB_NAV: NavItem[] = [
+  { key: 'hubOverview', label: zh.nav.hubOverview, href: '#', active: true },
+  { key: 'sites', label: zh.nav.sites, href: '#', active: false },
+  { key: 'wireguard', label: zh.nav.wireguard, href: '#', active: false },
+  { key: 'ops', label: zh.nav.ops, href: '#', active: false },
+  { key: 'settings', label: zh.nav.hubSettings, href: '#', active: false },
 ];
 
-const GLOBAL_NAV: SidebarNavItem[] = [
-  { key: 'overview', label: zh.nav.overview, href: '#', icon: 'home', active: true },
-  { key: 'hubs', label: zh.nav.hubs, href: '#', icon: 'server', active: false },
-  { key: 'settings', label: zh.nav.settings, href: '#', icon: 'settings', active: false },
+const GLOBAL_NAV: NavItem[] = [
+  { key: 'overview', label: zh.nav.overview, href: '#', active: true },
+  { key: 'hubs', label: zh.nav.hubs, href: '#', active: false },
+  { key: 'settings', label: zh.nav.settings, href: '#', active: false },
 ];
 
-const SAMPLE_HUBS: SidebarHub[] = [
+const SAMPLE_HUBS: NavHub[] = [
   { id: 'tyo-1', name: 'tyo-1', status: 'online' },
   { id: 'fra-1', name: 'fra-1', status: 'offline' },
   { id: 'hk-1', name: 'hk-1', status: 'unknown' },
@@ -721,90 +718,34 @@ export default function GalleryPage() {
 
       <Section title={zh.gallery.sections.shell}>
         <Stack gap={4}>
-          <div className="gallery-shell">
-            <Sidebar
-              variant="hub"
+          {[SAMPLE_HUBS[0] ?? null, null].map((activeHub) => (
+            <TopNav
+              key={activeHub?.id ?? 'global'}
               brand={zh.app.name}
-              nav={HUB_NAV}
-              secondaryNav={[
-                { key: 'settings', label: zh.nav.hubSettings, href: '#', icon: 'settings', active: false },
-              ]}
+              tabs={activeHub ? HUB_NAV : GLOBAL_NAV}
+              tabsLabel={activeHub ? zh.nav.currentHub : zh.app.name}
               hubs={SAMPLE_HUBS}
-              activeHub={SAMPLE_HUBS[0] ?? null}
-              hubsHref="#"
-              allHubsLabel={zh.nav.allHubs.replace('{count}', '3')}
-              backLabel={zh.nav.backToHubs}
-              groupLabel={zh.nav.groupHubs}
-              footerLabel={zh.app.controlPlaneConnected}
-              footerTone="ok"
+              activeHub={activeHub}
               onSelectHub={() => undefined}
-              mobileOpen={false}
-              onCloseMobile={() => undefined}
-            />
-            <div className="ui-main">
-              <Topbar
-                crumbs={[
-                  { label: zh.nav.hubs, href: '#' },
-                  { label: 'tyo-1', href: '#' },
-                  { label: zh.nav.wireguard },
-                ]}
-                onOpenPalette={() => setPaletteOpen(true)}
-                theme={theme.mode}
-                onThemeChange={theme.setMode}
-                accent={theme.accent}
-                onAccentChange={theme.setAccent}
-                userName="admin"
-                onLogout={() => undefined}
-                onOpenMenu={() => undefined}
-                taskEntry={
+              onBackToOverview={() => undefined}
+              onOpenMenu={() => undefined}
+              onOpenPalette={() => setPaletteOpen(true)}
+              theme={theme.mode}
+              onThemeChange={theme.setMode}
+              accent={theme.accent}
+              onAccentChange={theme.setAccent}
+              userName="admin"
+              onLogout={() => undefined}
+              taskEntry={
+                activeHub ? (
                   <span className="ui-task-pill">
                     <StatusDot tone="info" pulse />
                     1 个任务运行中
                   </span>
-                }
-              />
-              <div className="ui-content">
-                <Breadcrumb
-                  items={[
-                    { label: zh.nav.hubs, href: '#' },
-                    { label: 'tyo-1', href: '#' },
-                    { label: zh.nav.wireguard },
-                  ]}
-                />
-              </div>
-            </div>
-          </div>
-          <div className="gallery-shell">
-            <Sidebar
-              variant="global"
-              brand={zh.app.name}
-              nav={GLOBAL_NAV}
-              hubs={SAMPLE_HUBS}
-              activeHub={null}
-              hubsHref="#"
-              allHubsLabel={zh.nav.allHubs.replace('{count}', '3')}
-              backLabel={zh.nav.backToHubs}
-              groupLabel={zh.nav.groupHubs}
-              footerLabel={zh.app.controlPlaneOffline}
-              footerTone="neutral"
-              onSelectHub={() => undefined}
-              mobileOpen={false}
-              onCloseMobile={() => undefined}
+                ) : undefined
+              }
             />
-            <div className="ui-main">
-              <Topbar
-                crumbs={[{ label: zh.nav.overview }]}
-                onOpenPalette={() => setPaletteOpen(true)}
-                theme={theme.mode}
-                onThemeChange={theme.setMode}
-                accent={theme.accent}
-                onAccentChange={theme.setAccent}
-                userName="admin"
-                onLogout={() => undefined}
-                onOpenMenu={() => undefined}
-              />
-            </div>
-          </div>
+          ))}
         </Stack>
       </Section>
 
@@ -822,16 +763,6 @@ export default function GalleryPage() {
                 <Button label={zh.common.cancel} size="sm" onClick={() => undefined} />
               </Row>
             </Stack>
-          </Card>
-          <Card title="Breadcrumb">
-            <Breadcrumb
-              items={[
-                { label: zh.nav.hubs, href: '#' },
-                { label: 'tyo-1', href: '#' },
-                { label: zh.nav.apps, href: '#' },
-                { label: 'node-exporter' },
-              ]}
-            />
           </Card>
         </Grid>
       </Section>

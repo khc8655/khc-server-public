@@ -239,35 +239,35 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     const { container } = await renderOverview();
     expect(await screen.findByText('1 / 1')).toBeTruthy();
     expect(screen.getByText('1 / 2')).toBeTruthy();
-    expect(screen.getByText('1 条')).toBeTruthy();
+    expect(screen.getByText('端口转发', { selector: '.ui-workload-label' }).nextElementSibling?.textContent).toBe('1');
     expect(screen.getByText('1 张 · 20 天')).toBeTruthy();
-    expect(container.querySelector('.ui-kpi-strip')?.getAttribute('data-cols')).toBe('4');
-    expect(screen.getByText('证书库（不含自动签发）')).toBeTruthy();
+    expect(container.querySelector('.ui-kpi-strip')).toBeNull();
+    expect(screen.getByTitle('证书库（不含自动签发）')).toBeTruthy();
     expect(screen.getByText(/HTTPS · 接入证书剩 45 天/)).toBeTruthy();
     expect(screen.getByText('Agent v0.6.3')).toBeTruthy();
-    const appsCard = screen.getByText('服务与应用').closest('.ui-card') as HTMLElement;
+    const appsCard = screen.getByText('工作负载').closest('.ui-card') as HTMLElement;
     expect(within(within(appsCard).getByText('blog').closest('button')!).getByText('正常')).toBeTruthy();
     expect(within(within(appsCard).getByText('caddy').closest('button')!).getByText('运行中')).toBeTruthy();
     expect(within(within(appsCard).getByText('khc-agent').closest('button')!).getByText('运行中')).toBeTruthy();
     expect(within(within(appsCard).getByText('uptime-kuma').closest('button')!).getByText('运行中')).toBeTruthy();
-    expect(within(appsCard).getByText('隧道节点')).toBeTruthy();
+    expect(within(appsCard).getByText('Peer', { selector: '.ui-overview-subhead span' })).toBeTruthy();
     expect(within(within(appsCard).getByText('phone').closest('button')!).getByText('在线')).toBeTruthy();
     expect(within(within(appsCard).getByText('pad').closest('button')!).getByText('离线')).toBeTruthy();
-    // 统一行展示只呈现「名称 + 状态」，不堆叠上游地址，端口转发也不进入左侧服务与应用卡
+    // 应用行只呈现「名称 + 状态」，不堆叠上游地址；端口转发单独成组
     expect(screen.queryByText('10.99.0.2:8080')).toBeNull();
-    expect(within(appsCard).queryByText('ssh')).toBeNull();
+    expect(within(appsCard).getByText('ssh').closest('button')?.textContent).toMatch(/TCP \d+ → /);
     // 右侧主机卡展示 IP 地址（带复制按钮）与到期时间，并移除旧受管服务块
     const hostCardEl = screen
-      .getAllByText('主机')
+      .getAllByText('主机状态')
       .find((el) => el.classList.contains('ui-card-title'))!
       .closest('.ui-card') as HTMLElement;
-    expect(within(hostCardEl).getByText('IP 地址')).toBeTruthy();
+    expect(within(hostCardEl).getByText('公网 IPv4')).toBeTruthy();
     expect(within(hostCardEl).getByText('198.51.100.10')).toBeTruthy();
     expect(within(hostCardEl).getByRole('button', { name: '复制' })).toBeTruthy();
     expect(within(hostCardEl).getByText('云厂商')).toBeTruthy();
     expect(within(hostCardEl).getByText('到期时间')).toBeTruthy();
     expect(within(hostCardEl).getAllByText('未设置')).toHaveLength(2);
-    expect(screen.queryByText('受管服务')).toBeNull();
+    expect(within(hostCardEl).queryByText('受管服务')).toBeNull();
     expect(screen.getByText('12.4%')).toBeTruthy();
     expect(screen.getByText('25%')).toBeTruthy();
     expect(screen.getByText('41%')).toBeTruthy();
@@ -375,7 +375,7 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     // render #5：离线指标只给总数并标注缓存；栅格固定 4 列
     expect(screen.queryByText('应用在线')).toBeNull();
     expect(container.textContent).toMatch(/缓存 · /);
-    expect(container.querySelector('.ui-kpi-strip')?.getAttribute('data-cols')).toBe('4');
+    expect(container.querySelector('.ui-workload-cached')?.textContent).toContain('缓存');
     expect(screen.getByText('节点离线，暂无实时主机指标')).toBeTruthy();
     expect(screen.queryByText('0 / 2')).toBeNull();
     expect(screen.getAllByText('2').length).toBeGreaterThanOrEqual(2);
@@ -396,7 +396,6 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     const { container } = await renderOverview();
     expect((await screen.findAllByText('服务失败')).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('失败').length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByText('受管服务')).toBeNull();
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(triage).toContain('khc-agent.service');
     expect(triage).toContain('caddy.service');

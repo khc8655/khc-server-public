@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AccentPreset, ThemeMode } from '../ui/shell';
 
 const STORAGE_KEY = 'khc.theme';
-const ACCENT_STORAGE_KEY = 'khc.accent';
+const ACCENT_STORAGE_KEY = 'khc.accent.v2';
+/** v3 之前的键：那时每次加载都回写当前主色，所以其中的 blue 分不清是默认还是主动选择。 */
+const LEGACY_ACCENT_STORAGE_KEY = 'khc.accent';
 
-export const ACCENT_PRESETS: readonly AccentPreset[] = ['blue', 'zinc', 'teal', 'indigo'];
+export const ACCENT_PRESETS: readonly AccentPreset[] = ['zinc', 'blue', 'teal', 'indigo'];
 
 export function readThemeMode(): ThemeMode {
   try {
@@ -20,10 +22,12 @@ export function readAccentPreset(): AccentPreset {
   try {
     const raw = window.localStorage.getItem(ACCENT_STORAGE_KEY);
     if (raw === 'blue' || raw === 'zinc' || raw === 'teal' || raw === 'indigo') return raw;
+    const legacy = window.localStorage.getItem(LEGACY_ACCENT_STORAGE_KEY);
+    if (legacy === 'zinc' || legacy === 'teal' || legacy === 'indigo') return legacy;
   } catch {
     /* 隐私模式下 localStorage 可能不可用 */
   }
-  return 'blue';
+  return 'zinc';
 }
 
 export function prefersDark(): boolean {
@@ -74,7 +78,7 @@ export function useTheme() {
     typeof window === 'undefined' ? 'system' : readThemeMode(),
   );
   const [accent, setAccentState] = useState<AccentPreset>(() =>
-    typeof window === 'undefined' ? 'blue' : readAccentPreset(),
+    typeof window === 'undefined' ? 'zinc' : readAccentPreset(),
   );
   const [resolved, setResolved] = useState<'light' | 'dark'>(() =>
     typeof window === 'undefined' ? 'light' : resolveTheme(mode),
@@ -91,11 +95,6 @@ export function useTheme() {
 
   useEffect(() => {
     applyAccent(accent);
-    try {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, accent);
-    } catch {
-      /* 忽略写入失败 */
-    }
   }, [accent]);
 
   useEffect(() => {
@@ -108,7 +107,15 @@ export function useTheme() {
   }, [mode]);
 
   const setMode = useCallback((next: ThemeMode) => setModeState(next), []);
-  const setAccent = useCallback((next: AccentPreset) => setAccentState(next), []);
+  // 只在用户主动选择时写入，加载时不写
+  const setAccent = useCallback((next: AccentPreset) => {
+    setAccentState(next);
+    try {
+      window.localStorage.setItem(ACCENT_STORAGE_KEY, next);
+    } catch {
+      /* 忽略写入失败 */
+    }
+  }, []);
 
   return { mode, resolved, setMode, accent, setAccent };
 }

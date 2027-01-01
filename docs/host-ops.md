@@ -155,11 +155,11 @@ Peer 放行 `PUBLIC_VERBS` 中除 `WRITE_VERBS` 外的全部只读动词（含 `
 
 ### 4.3 Peer 能力矩阵（2026-11-30 主人定，Agent 0.13.0 / host-ops 适配器 1.3.0）
 
-Peer 抽屉「运维」标签：状态带 + 「服务 / 进程 / 清理与优化 / SSH 公钥」四段，复用 Hub 运维页组件（`target = <peerId>`）。顶部只有一个「刷新」（重拉状态并失效该 Peer 的全部 host-ops 查询）；打开标签只自动拉一次状态。
+Peer 抽屉「运维」标签：状态卡 + 「服务 / 进程 / 清理与优化 / SSH 公钥」四段，复用 Hub 运维页组件（`target = <peerId>`）。顶部只有一个「刷新」（重拉状态并失效该 Peer 的全部 host-ops 查询）；打开标签只自动拉一次状态。
 
 | 能力 | Peer | 动词 | 说明 |
 |---|---|---|---|
-| 状态（CPU/内存/磁盘/服务/运行时长） | 只读 | `snapshot` | 状态带；内存 → 进程段，磁盘 → 清理与优化，服务 → 服务段 |
+| 状态（CPU/内存/磁盘/服务/运行时长） | 只读 | `snapshot` | 健康卡；内存 → 进程段，磁盘 → 清理与优化，服务 → 服务段 |
 | 进程 | 只读 | `snapshot{processes,sort:"mem",limit:10}` | 只看内存占用前 10；点行看详情（名称、PID、用户、CPU、内存、启动时间、完整命令）；不提供结束进程 |
 | 服务 | 看日志 + 重启 | `svc.catalog`（旧脚本回落 `svc.list`） / `svc.logs` / `logs.errors` / `svc.restart` | 无启动/停止、升级、云厂商组件、精简、停用/启用、清除失败状态 |
 | 清理 | 写 | `tune.journal-vacuum` / `tune.apt-clean` | journald 首次限 100M，之后按 2 天归档清理；APT 缓存清理 |

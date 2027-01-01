@@ -173,7 +173,7 @@ export function formatCertMetric(input: {
   };
 }
 
-/** R5 统一连接方式单行：接入方式 chip + 等宽主机 + 安全与证书说明（compact 模式仅在异常/临期/明文时显式标出）。 */
+/** R5 统一连接方式单行：接入方式 + 主机 + 安全与证书说明（compact 模式只在异常/临期/明文时显式标出）。 */
 export function NodeAccessLine({
   hub,
   accessCert,
@@ -191,9 +191,12 @@ export function NodeAccessLine({
   return (
     <div className="ui-access-line" title={compact && !showSec ? sec.text : undefined}>
       <div className="ui-access-main">
-        <span className="ui-node-card-access-chip">{accessModeShortLabel(hub.accessMode)}</span>
+        {/* 节点卡上地址就是纯文字，只有 Tunnel 需要一个灰字前缀说明它不是直连地址 */}
+        {!compact || hub.accessMode === 'tunnel' ? (
+          <span className="ui-node-card-access-chip">{accessModeShortLabel(hub.accessMode)}</span>
+        ) : null}
         {host ? (
-          <span className="ui-access-host">
+          <span className="ui-access-host num">
             <Truncate text={host} mode="middle" />
           </span>
         ) : null}

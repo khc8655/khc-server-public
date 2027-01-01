@@ -18,19 +18,18 @@ const MAX_VISIBLE_TODOS = 4;
 
 /**
  * 「需要处理」分诊面板（首页与节点概况复用）：
- * 左侧 3px 语义色条 + 紧凑可点击条目；超出 4 条自动折叠，0 待办时不占空间。
+ * 中性边框白卡 + 单行可点击条目，语义色只落在类别标上；超出 4 条自动折叠，0 待办时不占空间。
  */
 export function TodoChips({ items, onOpen }: { items: TodoChip[]; onOpen: (to: string) => void }) {
   const [expanded, setExpanded] = useState(false);
   if (items.length === 0) return null;
 
-  const hasDanger = items.some((item) => item.tone === 'danger');
   const hasOverflow = items.length > MAX_VISIBLE_TODOS;
   const visibleItems = hasOverflow && !expanded ? items.slice(0, MAX_VISIBLE_TODOS) : items;
 
   return (
     <div
-      className={`ui-triage-strip${hasDanger ? ' ui-triage-strip--danger' : ''}`}
+      className="ui-triage-strip"
       role="region"
       aria-label={zh.overview.attention}
     >

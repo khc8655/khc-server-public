@@ -11,12 +11,14 @@
     root.dataset.theme = 'light';
   }
   try {
-    var accent = window.localStorage.getItem('khc.accent') || 'blue';
+    // 与 app/theme.ts 的 readAccentPreset 同一套规则；这里只读不写
+    var accent = window.localStorage.getItem('khc.accent.v2');
     if (accent !== 'blue' && accent !== 'zinc' && accent !== 'teal' && accent !== 'indigo') {
-      accent = 'blue';
+      var legacy = window.localStorage.getItem('khc.accent');
+      accent = legacy === 'teal' || legacy === 'indigo' ? legacy : 'zinc';
     }
     root.dataset.accent = accent;
   } catch (error) {
-    root.dataset.accent = 'blue';
+    root.dataset.accent = 'zinc';
   }
 })();

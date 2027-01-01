@@ -69,6 +69,9 @@ import {
   hostOpsErrorTitle,
   hostOpsOfflineEmpty,
   offlineRows,
+  OpsPanel,
+  OpsSection,
+  OpsTabs,
 } from './Common';
 import { refreshAfterServiceWrite } from './refreshAfterWrite';
 import { isManagedUnit } from '../../data/managedUnits';
@@ -559,43 +562,45 @@ export function ServicesSegment({
     },
   ];
 
+  const viewTabs =
+    hasSlimServices || hasCommon || hasVendor ? (
+      <OpsTabs
+        value={activeView}
+        ariaLabel={zh.hostOps.services}
+        options={[
+          { value: 'managed', label: legacy ? zh.hostOps.svc.tabManaged : zh.hostOps.svc.tabOurs },
+          ...(hasCommon ? [{ value: 'common', label: zh.hostOps.svc.tabCommon }] : []),
+          ...(hasVendor ? [{ value: 'vendor', label: zh.hostOps.vendor.tab }] : []),
+          ...(hasSlimServices ? [{ value: 'slim', label: zh.hostOps.svc.tabSlim }] : []),
+        ]}
+        onChange={(next) => {
+          if (next === 'managed' || next === 'common' || next === 'vendor' || next === 'slim') {
+            setActionError(null);
+            setActiveView(next);
+          }
+        }}
+      />
+    ) : undefined;
+
   return (
-    <Stack gap={3}>
-      {hasSlimServices || hasCommon || hasVendor || !hideRefresh ? (
-      <Row justify="between" align="center" gap={2} wrap>
-        {hasSlimServices || hasCommon || hasVendor ? (
-          <Segmented
-            value={activeView}
-            ariaLabel={zh.hostOps.services}
-            options={[
-              { value: 'managed', label: legacy ? zh.hostOps.svc.tabManaged : zh.hostOps.svc.tabOurs },
-              ...(hasCommon ? [{ value: 'common', label: zh.hostOps.svc.tabCommon }] : []),
-              ...(hasVendor ? [{ value: 'vendor', label: zh.hostOps.vendor.tab }] : []),
-              ...(hasSlimServices ? [{ value: 'slim', label: zh.hostOps.svc.tabSlim }] : []),
-            ]}
-            onChange={(next) => {
-              if (next === 'managed' || next === 'common' || next === 'vendor' || next === 'slim') {
-                setActionError(null);
-                setActiveView(next);
-              }
-            }}
-          />
-        ) : (
-          <span />
-        )}
-        {hideRefresh ? null : (
-          <Button
-            label={zh.common.refresh}
-            icon="refresh"
-            size="sm"
-            loading={loading}
-            disabled={disabled}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void reload()}
-          />
-        )}
-      </Row>
-      ) : null}
+    <Stack gap={4}>
+      <OpsPanel
+        title={zh.hostOps.services}
+        lead={viewTabs}
+        actions={
+          hideRefresh ? undefined : (
+            <Button
+              label={zh.common.refresh}
+              icon="refresh"
+              size="sm"
+              loading={loading}
+              disabled={disabled}
+              disabledReason={disabled ? zh.channels.controlFailed : undefined}
+              onClick={() => void reload()}
+            />
+          )
+        }
+      >
       {error ? (
         <HostOpsErrorBanner
           error={error}
@@ -722,6 +727,7 @@ export function ServicesSegment({
           )}
         </>
       )}
+      </OpsPanel>
       {activeView === 'managed' ? (
         <AdvancedSection title={zh.hostOps.logsErrors.sectionTitle}>
           <p className="ui-field-help">{zh.hostOps.logsErrors.sectionHint}</p>
@@ -988,7 +994,38 @@ export function CronSegment({
   ];
 
   return (
-    <Stack gap={3}>
+    <Stack gap={4}>
+      <OpsPanel
+        title={zh.hostOps.cron.title}
+        actions={
+          <>
+        <Button
+          label={zh.common.refresh}
+          icon="refresh"
+          size="sm"
+          loading={loading}
+          disabled={disabled}
+          disabledReason={disabled ? zh.channels.controlFailed : undefined}
+          onClick={() => void reload()}
+        />
+        <Button
+          label={zh.actions['hostOps.cronAdd']}
+          icon="plus"
+          size="sm"
+          variant="primary"
+          disabled={disabled || (list ? !list.available : false)}
+          disabledReason={
+            disabled
+              ? zh.channels.controlFailed
+              : list && !list.available
+                ? zh.hostOps.cron.unavailableShort
+                : undefined
+          }
+          onClick={() => onEdit(null)}
+        />
+          </>
+        }
+      >
       {list && !list.available ? (
         <Banner tone="warn" title={fmt(zh.hostOps.cron.unavailable, { dir: list.dir })} />
       ) : null}
@@ -1029,32 +1066,8 @@ export function CronSegment({
               }
         }
       />
-      <Row gap={2}>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void reload()}
-        />
-        <Button
-          label={zh.actions['hostOps.cronAdd']}
-          icon="plus"
-          size="sm"
-          variant="primary"
-          disabled={disabled || (list ? !list.available : false)}
-          disabledReason={
-            disabled
-              ? zh.channels.controlFailed
-              : list && !list.available
-                ? zh.hostOps.cron.unavailableShort
-                : undefined
-          }
-          onClick={() => onEdit(null)}
-        />
-      </Row>
+
+      </OpsPanel>
 
       {removeTarget ? (
         <ConfirmAction
@@ -1386,48 +1399,55 @@ export function ProcessesSegment({
   ];
 
   return (
-    <Stack gap={3}>
+    <OpsPanel
+      title={zh.hostOps.processes}
+      lead={
+        compact ? undefined : (
+          <OpsTabs
+            value={scope}
+            ariaLabel={zh.hostOps.process.filterLabel}
+            options={[
+              { value: 'business', label: zh.hostOps.process.filterBusiness },
+              { value: 'all', label: zh.hostOps.process.filterAll },
+            ]}
+            onChange={(value) => setScope(value === 'all' ? 'all' : 'business')}
+          />
+        )
+      }
+      actions={
+        compact ? undefined : (
+          <>
+            <OpsTabs
+              value={sort}
+              ariaLabel={zh.hostOps.processesTitle}
+              options={[
+                { value: 'cpu', label: zh.hostOps.process.sortCpu },
+                { value: 'mem', label: zh.hostOps.process.sortMem },
+              ]}
+              onChange={(value) => onSortChange?.(value === 'mem' ? 'mem' : 'cpu')}
+            />
+            {hideRefresh ? null : (
+              <Button
+                label={zh.common.refresh}
+                icon="refresh"
+                size="sm"
+                loading={loading}
+                disabled={disabled}
+                disabledReason={disabled ? zh.channels.controlFailed : undefined}
+                onClick={() => void snapQuery.refetch()}
+              />
+            )}
+          </>
+        )
+      }
+    >
       {readOnly ? <Banner tone="neutral" title={zh.hostOps.process.readOnly} /> : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void snapQuery.refetch()} /> : null}
-      {compact ? (
-        processes ? (
-          <p className="ui-field-help">
-            {fmt(zh.hostOps.process.topMemHint, { count: String(topByMemory) })}
-          </p>
-        ) : null
-      ) : (
-      <Row gap={3} wrap>
-        <Segmented
-          value={sort}
-          ariaLabel={zh.hostOps.processesTitle}
-          options={[
-            { value: 'cpu', label: zh.hostOps.process.sortCpu },
-            { value: 'mem', label: zh.hostOps.process.sortMem },
-          ]}
-          onChange={(value) => onSortChange?.(value === 'mem' ? 'mem' : 'cpu')}
-        />
-        <Segmented
-          value={scope}
-          ariaLabel={zh.hostOps.process.filterLabel}
-          options={[
-            { value: 'business', label: zh.hostOps.process.filterBusiness },
-            { value: 'all', label: zh.hostOps.process.filterAll },
-          ]}
-          onChange={(value) => setScope(value === 'all' ? 'all' : 'business')}
-        />
-        {hideRefresh ? null : (
-          <Button
-            label={zh.common.refresh}
-            icon="refresh"
-            size="sm"
-            loading={loading}
-            disabled={disabled}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void snapQuery.refetch()}
-          />
-        )}
-      </Row>
-      )}
+      {compact && processes ? (
+        <p className="ui-field-help">
+          {fmt(zh.hostOps.process.topMemHint, { count: String(topByMemory) })}
+        </p>
+      ) : null}
       {processes && !compact ? (
         <p className="ui-field-help">
           {scope === 'business'
@@ -1457,7 +1477,7 @@ export function ProcessesSegment({
               }
         }
       />
-    </Stack>
+    </OpsPanel>
   );
 }
 
@@ -1670,16 +1690,14 @@ export function KeysSegment({
     addBlock ?? (loginKeyCount === 0 ? zh.hostOps.keys.needKeyBeforeDisablePwd : undefined);
 
   return (
-    <Stack gap={3}>
-      {readOnly ? <Banner tone="warn" title={zh.hostOps.keys.noPriv} /> : null}
-      {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
-      <Row justify="between" align="center" gap={2} wrap>
-        <span className="ui-muted">
-          {fmt(zh.hostOps.keys.targetFileHint, { path: effectivePath, user: effectiveUser })}
-        </span>
+    <Stack gap={4}>
+      <OpsPanel
+        title={zh.hostOps.sshKeys}
+        actions={
+          <>
         {effectiveUserOptions && effectiveUserOptions.length > 1 && onKeysUserChange ? (
           effectiveUserOptions.length <= 4 ? (
-            <Segmented
+            <OpsTabs
               value={effectiveUserOptions.some((o) => o.value === effectiveUser) ? effectiveUser : effectiveUserOptions[0]!.value}
               ariaLabel={zh.hostOps.keys.targetUserAria}
               options={effectiveUserOptions}
@@ -1695,10 +1713,37 @@ export function KeysSegment({
             />
           )
         ) : null}
-      </Row>
+        {hideRefresh ? null : (
+          <Button
+            label={zh.common.refresh}
+            icon="refresh"
+            size="sm"
+            loading={loading}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void reload()}
+          />
+        )}
+        <Button
+          label={zh.actions['hostOps.keyAdd']}
+          icon="plus"
+          size="sm"
+          variant="primary"
+          disabled={Boolean(addBlock)}
+          disabledReason={addBlock}
+          onClick={onAdd}
+        />
+          </>
+        }
+      >
+      {readOnly ? <Banner tone="warn" title={zh.hostOps.keys.noPriv} /> : null}
+      {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}
+      <span className="ui-muted">
+        {fmt(zh.hostOps.keys.targetFileHint, { path: effectivePath, user: effectiveUser })}
+      </span>
 
       {keysMeta && sshd ? (
-        <Card
+        <OpsSection
           title={zh.hostOps.keys.accessCardTitle}
           action={
             canTogglePassword ? (
@@ -1728,7 +1773,6 @@ export function KeysSegment({
             ) : undefined
           }
         >
-          <Stack gap={3}>
             <dl className="ui-kv">
               <div className="ui-kv-row">
                 <dt className="ui-kv-key">{zh.hostOps.keys.kvLoginUser}</dt>
@@ -1874,17 +1918,14 @@ export function KeysSegment({
                 onConfirm={() => applyAuthChange(authActionTarget)}
               />
             ) : null}
-          </Stack>
-        </Card>
+        </OpsSection>
       ) : keysMeta && !sshd ? (
-        <Card title={zh.hostOps.keys.accessCardTitle}>
-          <Stack gap={3}>
+        <OpsSection title={zh.hostOps.keys.accessCardTitle}>
             {sshCommand ? (
               <CodeBlock label={zh.hostOps.keys.connectCmdLabel} code={sshCommand} />
             ) : null}
             <p className="ui-field-help">{zh.hostOps.keys.legacySshdHint}</p>
-          </Stack>
-        </Card>
+        </OpsSection>
       ) : null}
 
       {showSkeleton ? (
@@ -1915,28 +1956,8 @@ export function KeysSegment({
               }
         }
       />
-      <Row gap={2}>
-        {hideRefresh ? null : (
-          <Button
-            label={zh.common.refresh}
-            icon="refresh"
-            size="sm"
-            loading={loading}
-            disabled={disabled}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void reload()}
-          />
-        )}
-        <Button
-          label={zh.actions['hostOps.keyAdd']}
-          icon="plus"
-          size="sm"
-          variant="primary"
-          disabled={Boolean(addBlock)}
-          disabledReason={addBlock}
-          onClick={onAdd}
-        />
-      </Row>
+
+      </OpsPanel>
 
       {removeTarget ? (
         <OpsConfirm

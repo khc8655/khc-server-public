@@ -37,6 +37,7 @@ import {
   TaskRunningNote,
   hostOpsOfflineEmpty,
   offlineRows,
+  OpsPanel,
 } from './Common';
 import type { HostOpsTaskProgress } from '../../data/hostOps';
 import type { OpsSegmentHostProps } from './OpsSegments';
@@ -410,7 +411,23 @@ export function TuneSegment({
   ];
 
   return (
-    <Stack gap={3}>
+    <Stack gap={4}>
+      <OpsPanel
+        title={zh.hostOps.navTune}
+        actions={
+          hideRefresh ? undefined : (
+            <Button
+              label={zh.common.refresh}
+              icon="refresh"
+              size="sm"
+              loading={tuneQuery.isFetching}
+              disabled={disabled}
+              disabledReason={disabled ? zh.channels.controlFailed : undefined}
+              onClick={() => void reload()}
+            />
+          )
+        }
+      >
       {error ? (
         // 统一走中文映射（#07）：已知错误码用映射标题，其余按「读取 / 执行失败」归类，原文进详情。
         <HostOpsErrorBanner
@@ -456,19 +473,8 @@ export function TuneSegment({
         }
       />
 
-      {hideRefresh ? null : (
-        <Row gap={2}>
-          <Button
-            label={zh.common.refresh}
-            icon="refresh"
-            size="sm"
-            loading={tuneQuery.isFetching}
-            disabled={disabled}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void reload()}
-          />
-        </Row>
-      )}
+
+      </OpsPanel>
 
       {confirmTarget ? (
         <OpsConfirm

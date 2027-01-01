@@ -1,6 +1,6 @@
 # 前端 UI v3 重构设计方案（单顶栏 + 极简方正 + 方案 C 卡片）
 
-> 状态：已拍板 ｜ 最后核验：2027-01-01 ｜ 关联：`ADR-0030`、`docs/ui-redesign/ui-guidelines.md`、`docs/ui-redesign/page-specs.md`
+> 状态：已实施 ｜ 最后核验：2027-01-01 ｜ 关联：`ADR-0030`、`docs/ui-redesign/ui-guidelines.md`、`docs/ui-redesign/page-specs.md`
 
 本文是面向实施 Agent 的**完整设计规格书**，可直接据本文开分支完成全站前端 UI v3 重构（1 个分支、1 个 PR、1 次面板版本 bump）。
 

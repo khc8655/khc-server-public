@@ -26,7 +26,6 @@ import {
   ProgressBar,
   Row,
   SearchInput,
-  Segmented,
   Skeleton,
   Stack,
   InlineError,
@@ -113,15 +112,11 @@ export function OverviewPage() {
 
   // 聚合「需要处理」分诊列表（R3：离线节点只报节点离线，不重复拆成应用/Peer 离线）。
   const todos: TodoChip[] = [];
-  let offlineNodeCount = 0;
-  let appIssueCount = 0;
-  let offlinePeerCount = 0;
 
   for (const hub of hubs) {
     // S-03：待接入（未安装 Agent）是中性状态，不进「需要处理」，卡片上给安装入口。
     if (hubNotInstalled(hub)) continue;
     if (hub.probed && hub.status === 'offline') {
-      offlineNodeCount += 1;
       const outageDays = hubOutageDays(hub);
       todos.push({
         id: `node:${hub.id}`,
@@ -139,7 +134,6 @@ export function OverviewPage() {
 
     if (hub.probed && hub.status === 'online' && hub.projection) {
       for (const issue of hub.projection.apps.issues) {
-        appIssueCount += 1;
         const siteLabel =
           issue.domain && issue.domain !== issue.name
             ? `${issue.domain}（${issue.name}）`
@@ -157,7 +151,6 @@ export function OverviewPage() {
         });
       }
       for (const peerName of hub.projection.peers.offline) {
-        offlinePeerCount += 1;
         todos.push({
           id: `peer:${hub.id}:${peerName}`,
           tone: 'warn',
@@ -185,11 +178,9 @@ export function OverviewPage() {
     });
   }
 
-  let expiringNodeCount = 0;
   for (const hub of hubs) {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
     if (!isNodeExpiringSoon(expiryDaysLeft)) continue;
-    expiringNodeCount += 1;
     todos.push({
       id: `node-expiry:${hub.id}`,
       tone: nodeExpiryTone(expiryDaysLeft) === 'danger' ? 'danger' : 'warn',
@@ -206,174 +197,64 @@ export function OverviewPage() {
     });
   }
 
-  // 聚合全集群 KPI（R2：合计为 0 的 KPI 直接隐藏；探测中且暂无在线节点时不提前误报「全部离线」）。
+  // 状态标题 + 一行内联摘要（v3）：合计为 0 的项不显示；没有实测值时只给总数，不伪造「0 在线」。
   const probedCount = hubs.filter((hub) => hub.probed).length;
-  const allNodesProbed = hubs.length > 0 && probedCount === hubs.length;
-  const showLiveNodeRatio =
-    counts.online > 0 || (phase !== 'probing' && probedCount > 0) || allNodesProbed;
-  const kpis: KpiItem[] = [];
+  const managedTotal = hubs.length - counts.notInstalled;
+  const pageTitle = (() => {
+    if (hubsQuery.isError && !hubsQuery.data) return zh.overview.title;
+    if (hubsQuery.isLoading) return zh.overview.summaryProbing;
+    if (hubs.length === 0) return zh.overview.summaryEmpty;
+    // 待接入节点不计入在线/离线，否则新建节点会让首页报「全部离线」。
+    if (managedTotal === 0) return fmt(zh.overview.titleAllPending, { count: hubs.length });
+    if (counts.offline > 0) {
+      return fmt(zh.overview.titlePartial, { online: counts.online, offline: counts.offline });
+    }
+    if (counts.online === managedTotal) return fmt(zh.overview.titleAllOnline, { count: managedTotal });
+    if (probedCount < hubs.length && phase === 'probing') return zh.overview.summaryProbing;
+    return fmt(zh.overview.titleSomeOnline, { online: counts.online, total: managedTotal });
+  })();
 
-  if (hubs.length > 0) {
-    // 待接入节点不计入「在线 / 总数」比例，否则新建节点会让首页报「全部离线」。
-    const managedTotal = hubs.length - counts.notInstalled;
-    const nodeMetric =
-      managedTotal > 0
-        ? formatRatioMetric({
-            online: showLiveNodeRatio ? counts.online : null,
-            total: managedTotal,
-            reachable: showLiveNodeRatio ? true : null,
-          })
-        : formatRatioMetric({ online: null, total: hubs.length, reachable: null });
-    kpis.push({
-      key: 'nodes',
-      label: !showLiveNodeRatio ? zh.overview.kpiNodesTotal : zh.overview.kpiOnlineNodes,
-      value:
-        nodeMetric?.kind === 'all-offline' ? (
-          <span className="is-danger">{nodeMetric.text}</span>
-        ) : nodeMetric?.kind === 'ratio' ? (
-          <>
-            {nodeMetric.online}
-            <small className="ui-stat-den"> / {nodeMetric.total}</small>
-          </>
-        ) : (
-          String(hubs.length)
-        ),
-      tone: nodeMetric?.kind === 'all-offline' ? 'danger' : 'neutral',
-      hint:
-        !showLiveNodeRatio
-          ? zh.overview.statHubsHintProbing
-          : counts.offline > 0
-            ? fmt(zh.overview.kpiOnlineHintPartial, {
-                online: counts.online,
-                offline: counts.offline,
-              })
-            : zh.overview.kpiOnlineHintAll,
-    });
-  }
-
-  let appsTotalCluster = 0;
+  let appsTotal = 0;
   let appsKnownTotal = 0;
   let appsKnownOnline = 0;
-  let peersTotalCluster = 0;
+  let peersTotal = 0;
   let peersKnownTotal = 0;
   let peersKnownOnline = 0;
-
+  let forwardsTotal = 0;
+  let certsTotal = 0;
   for (const hub of hubs) {
     const p = hub.projection;
-    const nodeAppsTotal = p ? p.apps.total : (hub.summary?.sites?.total ?? 0);
-    appsTotalCluster += nodeAppsTotal;
-    if (hub.probed && hub.status === 'online' && p && p.apps.online !== null) {
+    const live = hub.probed && hub.status === 'online';
+    appsTotal += p ? p.apps.total : (hub.summary?.sites?.total ?? 0);
+    if (live && p && p.apps.online !== null) {
       appsKnownTotal += p.apps.total;
       appsKnownOnline += p.apps.online;
     }
-
-    const nodePeersTotal = p
-      ? p.peers.enabled
-        ? p.peers.total
-        : 0
-      : (hub.summary?.peers ?? 0);
-    peersTotalCluster += nodePeersTotal;
-    if (
-      hub.probed &&
-      hub.status === 'online' &&
-      p?.peers.enabled &&
-      p.peers.online !== null
-    ) {
+    peersTotal += p ? (p.peers.enabled ? p.peers.total : 0) : (hub.summary?.peers ?? 0);
+    if (live && p?.peers.enabled && p.peers.online !== null) {
       peersKnownTotal += p.peers.total;
       peersKnownOnline += p.peers.online;
     }
+    forwardsTotal += p ? p.forwards.total : (hub.summary?.forwards ?? 0);
+    certsTotal += p?.certs.count ?? 0;
   }
 
-  if (appsTotalCluster > 0) {
-    const appMetric = formatRatioMetric({
-      online: appsKnownTotal > 0 ? appsKnownOnline : null,
-      total: appsKnownTotal > 0 ? appsKnownTotal : appsTotalCluster,
-      reachable: appsKnownTotal > 0 ? true : null,
-    });
-    if (appMetric) {
-      kpis.push({
-        key: 'apps',
-        label: appsKnownTotal === 0 ? zh.overview.kpiAppsTotal : zh.overview.kpiAppsOnline,
-        value:
-          appMetric.kind === 'all-offline' ? (
-            <span className="is-danger">{appMetric.text}</span>
-          ) : appMetric.kind === 'ratio' ? (
-            <>
-              {appMetric.online}
-              <small className="ui-stat-den"> / {appMetric.total}</small>
-            </>
-          ) : (
-            String(appsTotalCluster)
-          ),
-        tone: appMetric.kind === 'all-offline' ? 'danger' : 'neutral',
-        hint:
-          appsKnownTotal === 0
-            ? probing
-              ? zh.overview.probing
-              : zh.hub.appUnknown
-            : appIssueCount > 0
-              ? fmt(zh.overview.kpiAppsIssues, { count: appIssueCount })
-              : zh.overview.kpiAppsAllOk,
-      });
-    }
-  }
-
-  if (peersTotalCluster > 0) {
-    const peerMetric = formatRatioMetric({
-      online: peersKnownTotal > 0 ? peersKnownOnline : null,
-      total: peersKnownTotal > 0 ? peersKnownTotal : peersTotalCluster,
-      reachable: peersKnownTotal > 0 ? true : null,
-    });
-    if (peerMetric) {
-      kpis.push({
-        key: 'peers',
-        label: peersKnownTotal === 0 ? zh.overview.kpiPeersTotal : zh.overview.kpiPeersOnline,
-        value:
-          peerMetric.kind === 'all-offline' ? (
-            <span className="is-danger">{peerMetric.text}</span>
-          ) : peerMetric.kind === 'ratio' ? (
-            <>
-              {peerMetric.online}
-              <small className="ui-stat-den"> / {peerMetric.total}</small>
-            </>
-          ) : (
-            String(peersTotalCluster)
-          ),
-        tone: peerMetric.kind === 'all-offline' ? 'danger' : 'neutral',
-        hint: zh.overview.kpiPeersHint,
-      });
-    }
-  }
-
-  if (todos.length > 0) {
-    const hintParts = [
-      offlineNodeCount > 0 ? `${offlineNodeCount} 离线` : null,
-      appIssueCount > 0 ? `${appIssueCount} 应用异常` : null,
-      offlinePeerCount > 0 ? `${offlinePeerCount} Peer 离线` : null,
-      visibleExpiringCerts.length > 0 ? `${visibleExpiringCerts.length} 张证书到期` : null,
-      expiringNodeCount > 0 ? `${expiringNodeCount} 节点到期` : null,
-    ].filter(Boolean);
-    kpis.push({
-      key: 'todos',
-      label: zh.overview.kpiAttention,
-      value: <span className="is-warn">{todos.length}</span>,
-      tone: 'warn',
-      hint: hintParts.join(' · '),
-    });
-  }
-
+  const ratioSummary = (label: string, knownOnline: number, knownTotal: number, total: number) => {
+    if (total <= 0) return null;
+    return knownTotal > 0 ? `${label} ${knownOnline}/${knownTotal}` : `${label} ${total}`;
+  };
   const summaryParts =
-    phase === 'probing' && counts.online === 0 && !allNodesProbed
-      ? [zh.overview.summaryProbing]
-      : hubsQuery.isError && !hubsQuery.data
-        ? []
-        : hubs.length === 0
-        ? [zh.overview.summaryEmpty]
-        : [
-            fmt(zh.overview.summaryOnlineNodes, { count: counts.online }),
-            todos.length > 0 ? fmt(zh.overview.summaryTodos, { count: todos.length }) : null,
-            probedAt ? fmt(zh.overview.summaryRecentProbe, { time: formatRelativeTime(probedAt) }) : null,
-          ].filter(Boolean);
+    hubs.length === 0
+      ? []
+      : [
+          ratioSummary(zh.overview.pillApps, appsKnownOnline, appsKnownTotal, appsTotal),
+          ratioSummary(zh.overview.pillPeers, peersKnownOnline, peersKnownTotal, peersTotal),
+          forwardsTotal > 0 ? `${zh.overview.pillForwards} ${forwardsTotal}` : null,
+          certsTotal > 0
+            ? `${zh.overview.pillCerts} ${fmt(zh.overview.certMetricCount, { count: certsTotal })}`
+            : null,
+          probedAt ? fmt(zh.overview.summaryRecentProbe, { time: formatRelativeTime(probedAt) }) : null,
+        ].filter(Boolean);
 
   const nodeEntries = hubs.map((hub) => {
     const expiryDaysLeft = hub.projection?.expiresDaysLeft ?? daysLeftFromDate(hub.expiresAt);
@@ -400,18 +281,18 @@ export function OverviewPage() {
     return haystack.includes(normalizedQuery);
   });
 
-  const filterOptions = [
-    { value: 'all', label: `${zh.overview.filterAll} (${hubs.length})` },
-    { value: 'attention', label: `${zh.overview.filterAttention} (${attentionCount})` },
-    { value: 'online', label: `${zh.overview.filterOnline} (${counts.online})` },
-    { value: 'offline', label: `${zh.overview.filterOffline} (${counts.offline})` },
+  const filterOptions: ReadonlyArray<{ value: HubFilterMode; label: string; count: number }> = [
+    { value: 'all', label: zh.overview.filterAll, count: hubs.length },
+    { value: 'attention', label: zh.overview.filterAttention, count: attentionCount },
+    { value: 'online', label: zh.overview.filterOnline, count: counts.online },
+    { value: 'offline', label: zh.overview.filterOffline, count: counts.offline },
   ];
 
   return (
     <Stack gap={5}>
       <PageHeader
-        title={zh.overview.title}
-        summary={summaryParts.join(' · ')}
+        title={pageTitle}
+        summary={summaryParts.length > 0 ? summaryParts.join(' · ') : undefined}
         meta={
           <span className="ui-panel-version">
             {fmt(zh.overview.panelVersion, { label: PANEL_VERSION_LABEL })}
@@ -454,30 +335,6 @@ export function OverviewPage() {
             />
           }
         />
-      ) : null}
-
-      {kpis.length > 0 ? (
-        <div
-          className="ui-kpi-strip ui-overview-strip"
-          data-cols={4}
-          role="region"
-          aria-label={zh.overview.title}
-        >
-          {kpis.map((kpi) => (
-            <div
-              key={kpi.key}
-              className={`ui-stat${
-                kpi.tone === 'danger' ? ' ui-stat--danger' : kpi.tone === 'warn' ? ' ui-stat--warn' : ''
-              }`}
-            >
-              <div className="ui-stat-head">
-                <span className="ui-stat-label">{kpi.label}</span>
-              </div>
-              <div className="ui-stat-value num">{kpi.value}</div>
-              {kpi.hint ? <div className="ui-stat-hint">{kpi.hint}</div> : null}
-            </div>
-          ))}
-        </div>
       ) : null}
 
       <TodoChips items={todos} onOpen={goTo} />
@@ -575,11 +432,11 @@ export function OverviewPage() {
       ) : null}
 
       {hubsQuery.isLoading ? (
-        <Grid cols={3} gap={3}>
-          <Skeleton height={108} />
-          <Skeleton height={108} />
-          <Skeleton height={108} />
-        </Grid>
+        <div className="ui-hub-grid">
+          <Skeleton height={148} />
+          <Skeleton height={148} />
+          <Skeleton height={148} />
+        </div>
       ) : hubsQuery.isError && !hubsQuery.data ? null : hubs.length === 0 ? (
         <Card>
           <EmptyState
@@ -599,14 +456,18 @@ export function OverviewPage() {
       ) : (
         <Stack gap={3}>
           <div className="ui-overview-toolbar">
-            <div className="ui-overview-toolbar-left">
-              <h2 className="ui-section-title">{zh.overview.sectionNodesTitle}</h2>
-              <Segmented
-                value={filterMode}
-                ariaLabel={zh.overview.sectionNodesTitle}
-                options={filterOptions}
-                onChange={(value) => setFilterMode(value as HubFilterMode)}
-              />
+            <div className="ui-overview-filters" role="group" aria-label={zh.overview.sectionNodesTitle}>
+              {filterOptions.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`ui-overview-filter${filterMode === option.value ? ' is-active' : ''}`}
+                  aria-pressed={filterMode === option.value}
+                  onClick={() => setFilterMode(option.value)}
+                >
+                  {option.label} <span className="num">{option.count}</span>
+                </button>
+              ))}
             </div>
             <div className="ui-overview-toolbar-right">
               <SearchInput
@@ -614,12 +475,9 @@ export function OverviewPage() {
                 onChange={setSearchQuery}
                 placeholder={zh.overview.searchPlaceholder}
               />
-              <Button
-                variant="ghost"
-                size="sm"
-                label={zh.overview.manageNodes}
-                onClick={() => goTo(paths.hubs)}
-              />
+              <button type="button" className="ui-overview-manage" onClick={() => goTo(paths.hubs)}>
+                {zh.overview.manageNodes} →
+              </button>
             </div>
           </div>
           {filteredEntries.length === 0 ? (
@@ -648,6 +506,7 @@ export function OverviewPage() {
                     hub={hub}
                     phase={phase}
                     hasWarn={expiryWarn || undefined}
+                    expiryDaysLeft={expiryDaysLeft}
                     expirySlot={
                       hub.expiresAt ? (
                         <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />

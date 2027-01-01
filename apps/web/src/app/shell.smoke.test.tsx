@@ -137,7 +137,7 @@ describe('AppShell 与页面渲染', () => {
     await renderRoute('/');
     expect(await screen.findByText(PANEL_LABEL_TEXT)).toBeTruthy();
     expect((await screen.findAllByText('tyo-1')).length).toBeGreaterThan(0);
-    expect(await screen.findByRole('heading', { name: '节点' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '1 台节点全部在线' })).toBeTruthy();
   });
 
   it('概览页打开只发 /nodes + /certs/expiring + 按节点 /nodes/:id/probe，不再拉取 /certs', async () => {
@@ -165,14 +165,14 @@ describe('AppShell 与页面渲染', () => {
     await renderRoute('/hubs/tyo-1');
     expect(await screen.findByRole('heading', { name: 'tyo-1' })).toBeTruthy();
     // 新 5-Tab 名称（无「对外服务」；无 WG 且 0 转发时隐藏「网络」）
-    const hubBarNav = document.querySelector('.ui-hubbar-tabs') as HTMLElement;
-    await waitFor(() => expect(hubBarNav.textContent).toContain('主机'));
-    expect(hubBarNav.textContent).toContain('概况');
-    expect(hubBarNav.textContent).toContain('应用');
-    expect(hubBarNav.textContent).toContain('主机');
-    expect(hubBarNav.textContent).toContain('设置');
-    expect(hubBarNav.textContent).not.toContain('对外服务');
-    expect(hubBarNav.textContent).not.toContain('网络');
+    const topNav = document.querySelector('.ui-topnav-tabs') as HTMLElement;
+    await waitFor(() => expect(topNav.textContent).toContain('主机'));
+    expect(topNav.textContent).toContain('概况');
+    expect(topNav.textContent).toContain('应用');
+    expect(topNav.textContent).toContain('主机');
+    expect(topNav.textContent).toContain('设置');
+    expect(topNav.textContent).not.toContain('对外服务');
+    expect(topNav.textContent).not.toContain('网络');
 
     await waitFor(() => {
       const urls = fetchMock.mock.calls.map((call) => String(call[0]));
@@ -188,8 +188,8 @@ describe('AppShell 与页面渲染', () => {
     nodeSummary = { mode: 'caddy', peers: null, sites: null, forwards: 2 };
     await renderRoute('/hubs/tyo-1');
     expect(await screen.findByRole('heading', { name: 'tyo-1' })).toBeTruthy();
-    const hubBarNav = document.querySelector('.ui-hubbar-tabs') as HTMLElement;
-    expect(hubBarNav.textContent).toContain('网络');
+    const topNav = document.querySelector('.ui-topnav-tabs') as HTMLElement;
+    expect(topNav.textContent).toContain('网络');
   });
 
   it('旧 /services 路由 302 到应用页，旧 /apps 路由 302 到设置页组件分段', async () => {
@@ -210,8 +210,10 @@ describe('AppShell 与页面渲染', () => {
     expect(await screen.findByText('组件样例')).toBeTruthy();
   });
 
-  it('侧边栏点击「添加节点」跳转 /hubs?create=1 时弹出添加节点抽屉', async () => {
+  it('手机导航抽屉点击「添加节点」跳转 /hubs?create=1 并弹出添加节点抽屉', async () => {
     const router = await renderRoute('/settings');
+    await screen.findByRole('heading', { name: '设置' });
+    fireEvent.click(screen.getByRole('button', { name: '打开导航' }));
     const createBtn = await screen.findByRole('button', { name: '添加节点' });
     fireEvent.click(createBtn);
 
@@ -220,7 +222,7 @@ describe('AppShell 与页面渲染', () => {
     expect(router.state.location.pathname).toBe('/hubs');
   });
 
-  it('HubBar 右侧展示同步状态与「刷新状态」，点击同时强制刷新 /overview?force=1 与 /snapshot（不压内容区）', async () => {
+  it('节点页页头右侧展示同步状态与「刷新状态」，点击同时强制刷新 /overview?force=1 与 /snapshot（不压内容区）', async () => {
     const fetchMock = vi.mocked(globalThis.fetch);
     await renderRoute('/hubs/tyo-1');
     expect(await screen.findByRole('heading', { name: 'tyo-1' })).toBeTruthy();
@@ -229,9 +231,10 @@ describe('AppShell 与页面渲染', () => {
     expect(hubContent.textContent).not.toContain('手动刷新');
     expect(hubContent.textContent).not.toContain('已停止自动刷新');
 
-    const hubBarRight = document.querySelector('.ui-hubbar-right') as HTMLElement;
-    expect(hubBarRight).toBeTruthy();
-    const refreshBtn = await within(hubBarRight).findByRole('button', { name: '刷新状态' });
+    // 概况页加载完成后页头会换成身份头，这里等最终的那个按钮
+    await screen.findByText('Agent v0.6.3', { exact: false });
+    const refreshBtn = await screen.findByRole('button', { name: '刷新状态' });
+    expect(refreshBtn.closest('.ui-page-status')).toBeTruthy();
 
     const beforeCount = fetchMock.mock.calls.length;
     fireEvent.click(refreshBtn);
@@ -243,25 +246,19 @@ describe('AppShell 与页面渲染', () => {
     });
   });
 
-  it('侧边栏默认展示最多 8 个节点，超出时点击原地展开与收起不跳转页面', async () => {
-    extraNodes = Array.from({ length: 9 }, (_, i) => buildNode(`hub-${i + 2}`, `node-${i + 2}`));
-    const router = await renderRoute('/settings');
-    await screen.findByRole('heading', { name: '设置' });
-    const sidebar = document.querySelector('.ui-sidebar') as HTMLElement;
-    // 统一按名称自然排序：node-2..node-9 为前 8 个，node-10 与 tyo-1 折叠在「展开其余 2 个」中
-    expect(await within(sidebar).findByText('node-9')).toBeTruthy();
-    expect(within(sidebar).queryByText('node-10')).toBeNull();
-    expect(within(sidebar).queryByText('tyo-1')).toBeNull();
+  it('节点切换下拉列出全部节点，切换时保持当前子路由，并可返回全部概览', async () => {
+    extraNodes = [buildNode('hub-2', 'node-2')];
+    const router = await renderRoute('/hubs/tyo-1/ops');
+    const switcher = await screen.findByRole('button', { name: '切换节点：tyo-1' });
+    fireEvent.click(switcher);
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: /返回全部概览/ })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /node-2/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/hubs/hub-2/ops'));
 
-    const expandBtn = within(sidebar).getByRole('button', { name: '展开其余 2 个' });
-    fireEvent.click(expandBtn);
-    expect(router.state.location.pathname).toBe('/settings');
-    expect(within(sidebar).getByText('node-10')).toBeTruthy();
-    expect(within(sidebar).getByText('tyo-1')).toBeTruthy();
-
-    const collapseBtn = within(sidebar).getByRole('button', { name: '收起' });
-    fireEvent.click(collapseBtn);
-    expect(within(sidebar).queryByText('node-10')).toBeNull();
-    expect(within(sidebar).queryByText('tyo-1')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: '切换节点：node-2' }));
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /返回全部概览/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(await screen.findByRole('button', { name: '切换节点：全部节点' })).toBeTruthy();
   });
 });

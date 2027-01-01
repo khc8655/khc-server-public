@@ -9,16 +9,14 @@ import {
   ErrorNoticeHost,
   errorNoticeFrom,
   pushErrorNotice,
-  HubBar,
   InlineError,
-  Sidebar,
+  NavDrawer,
+  PageHeaderAccessoryContext,
   ToastContextProvider,
   ToastHost,
-  Topbar,
-  type Crumb,
-  type HubBarProps,
-  type SidebarHub,
-  type SidebarNavItem,
+  TopNav,
+  type NavHub,
+  type NavItem,
   type ErrorNotice,
   type ErrorNoticeApi,
   type ErrorNoticeItem,
@@ -31,33 +29,13 @@ import {
 } from '../data/queries';
 import { logout, logoutAll } from '../data/auth';
 import { ApiError } from '../data/client';
-import { getAppMeta } from '../apps/registry';
-import {
-  matchHubPath,
-  paths,
-  sectionTitleKey,
-} from '../registry/routes';
+import { matchHubPath, paths } from '../registry/routes';
 import { zh, fmt } from '../i18n/zh';
 import { useTheme } from './theme';
-import {
-  HubBarRefreshControl,
-  HubChannelsProvider,
-  HubReadOnlyNotice,
-  useConnectionIndicator,
-} from './HubChannelsProvider';
+import { HubChannelsProvider, HubHeaderStatus, HubReadOnlyNotice } from './HubChannelsProvider';
 import { BatchAgentUpgradeProvider } from './BatchAgentUpgradeProvider';
 import { TaskCenter } from './TaskCenter';
 import { TotpDrawer } from './TotpDrawer';
-
-/** 全局外壳：左侧固定控制台 + 节点直达列表；右侧单行清爽工作区。 */
-/**
- * 节点栏 + 连接指示：HubBar 本身不读 context（它是 ui/ 里的通用组件），
- * 由这里取好数据传下去（P-4 A）。
- */
-function HubBarWithConnection(props: Omit<HubBarProps, 'connection' | 'right'>) {
-  const connection = useConnectionIndicator();
-  return <HubBar {...props} connection={connection} right={<HubBarRefreshControl />} />;
-}
 
 /**
  * S-01：会话校验失败但不是 401（断网 / 5xx）时不跳登录页，留在原页提示并可重试。
@@ -121,13 +99,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   const hubs = hubsQuery.data ?? [];
-  const sidebarHubs: SidebarHub[] = hubs.map((hub) => ({
+  const navHubs: NavHub[] = hubs.map((hub) => ({
     id: hub.id,
     name: hub.name,
     status: hub.status,
     meta: zh.status[hub.status],
   }));
-  const activeHub: SidebarHub | null = match
+  const activeHub: NavHub | null = match
     ? hubQuery.data
       ? {
           id: hubQuery.data.id,
@@ -135,32 +113,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
           status: hubQuery.data.status,
           meta: zh.status[hubQuery.data.status],
         }
-      : (sidebarHubs.find((hub) => hub.id === hubId) ?? null)
+      : (navHubs.find((hub) => hub.id === hubId) ?? null)
     : null;
 
-  // 全局侧栏导航（3 项）：概览 / 节点 / 设置；节点直达列表在下方
-  const globalItems: SidebarNavItem[] = [
-    {
-      key: 'overview',
-      label: zh.nav.overview,
-      href: paths.overview,
-      icon: 'home',
-      active: !match && pathname === paths.overview,
-    },
-    {
-      key: 'hubs',
-      label: zh.nav.hubs,
-      href: paths.hubs,
-      icon: 'server',
-      active: pathname === paths.hubs,
-    },
-    {
-      key: 'settings',
-      label: zh.nav.settings,
-      href: paths.settings,
-      icon: 'settings',
-      active: pathname === paths.settings,
-    },
+  // 全局导航（3 项）：概览 / 节点 / 设置
+  const globalItems: NavItem[] = [
+    { key: 'overview', label: zh.nav.overview, href: paths.overview, active: !match && pathname === paths.overview },
+    { key: 'hubs', label: zh.nav.hubs, href: paths.hubs, active: pathname === paths.hubs },
+    { key: 'settings', label: zh.nav.settings, href: paths.settings, active: pathname === paths.settings },
   ];
 
   // 节点层一级导航（5 项）：按需展示「网络」（WireGuard 或端口转发配置存在时显示）。
@@ -173,7 +133,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
     hubSummary.mode === 'wg' ||
     (hubSummary.peers ?? 0) > 0 ||
     (hubSummary.forwards ?? 0) > 0;
-  const hubPrimaryTabs: SidebarNavItem[] = useMemo(() => {
+  const hubPrimaryTabs: NavItem[] = useMemo(() => {
     if (!hubId) return [];
     const section = match?.section ?? null;
     return [
@@ -181,14 +141,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
         key: 'hubOverview',
         label: zh.nav.hubOverview,
         href: paths.hub(hubId),
-        icon: 'home',
         active: Boolean(match) && !section && !match?.app,
       },
       {
         key: 'sites',
         label: zh.nav.sites,
         href: paths.hubSection(hubId, 'sites'),
-        icon: 'globe',
         active: section === 'sites',
       },
       ...(showNetwork
@@ -197,7 +155,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
               key: 'wireguard',
               label: zh.nav.wireguard,
               href: paths.hubSection(hubId, 'wireguard'),
-              icon: 'users' as const,
               active: section === 'wireguard',
             },
           ]
@@ -206,42 +163,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
         key: 'ops',
         label: zh.nav.ops,
         href: paths.hubSection(hubId, 'ops'),
-        icon: 'terminal',
         active: section === 'ops',
       },
       {
         key: 'hubSettings',
         label: zh.nav.hubSettings,
         href: paths.hubSection(hubId, 'settings'),
-        icon: 'settings',
         active: section === 'settings' || Boolean(match?.app),
       },
     ];
   }, [hubId, match, showNetwork]);
-
-  const crumbs: Crumb[] = useMemo(() => {
-    if (match) {
-      const nodeName =
-        hubQuery.data?.name ??
-        hubs.find((hub) => hub.id === match.hubId)?.name ??
-        match.hubId;
-      const base: Crumb[] = [
-        { label: zh.nav.console, href: paths.overview },
-        { label: nodeName, href: paths.hub(match.hubId) },
-      ];
-      if (match.app) {
-        const meta = getAppMeta(match.app);
-        return [...base, { label: meta.title ?? match.app }];
-      }
-      if (match.section) {
-        return [...base, { label: zh.nav[sectionTitleKey[match.section]] }];
-      }
-      return [...base, { label: zh.nav.hubOverview }];
-    }
-    if (pathname === paths.hubs) return [{ label: zh.nav.console, href: paths.overview }, { label: zh.nav.hubs }];
-    if (pathname === paths.settings) return [{ label: zh.nav.console, href: paths.overview }, { label: zh.nav.settings }];
-    return [{ label: zh.nav.console }];
-  }, [hubQuery.data?.name, hubs, match, pathname]);
 
   const paletteGroups = useMemo(() => {
     const targetHub =
@@ -421,9 +352,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
   ) : null;
 
   // 顶栏任务入口只在节点上下文渲染：全局页没有节点就没有数据源，隐藏而不是留一个禁用死按钮。
-  const topbar = (taskEntry?: ReactNode) => (
-    <Topbar
-      crumbs={crumbs}
+  const topNav = (taskEntry?: ReactNode) => (
+    <TopNav
+      brand={zh.app.name}
+      tabs={match ? hubPrimaryTabs : globalItems}
+      tabsLabel={match ? zh.nav.currentHub : zh.app.name}
+      hubs={navHubs}
+      activeHub={activeHub}
+      onSelectHub={handleSelectHub}
+      onBackToOverview={() => void router.navigate({ href: paths.overview })}
+      onOpenMenu={() => setMobileOpen(true)}
       onOpenPalette={() => setPaletteOpen(true)}
       theme={theme.mode}
       onThemeChange={theme.setMode}
@@ -433,7 +371,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
       onLogout={() => void handleLogout()}
       onLogoutAll={() => void handleLogoutAll()}
       onOpenTotp={() => setTotpOpen(true)}
-      onOpenMenu={() => setMobileOpen(true)}
       taskEntry={taskEntry}
     />
   );
@@ -443,47 +380,39 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <ErrorNoticeContextProvider value={errorNoticeApi}>
       <BatchAgentUpgradeProvider>
       <div className="ui-shell">
-        <Sidebar
-          variant="global"
+        <NavDrawer
+          open={mobileOpen}
+          onClose={() => setMobileOpen(false)}
           brand={zh.app.name}
-          nav={globalItems}
-          hubs={sidebarHubs}
+          globalItems={globalItems}
+          hubItems={match ? hubPrimaryTabs : []}
+          hubs={navHubs}
           activeHub={activeHub}
-          hubsHref={paths.overview}
-          allHubsLabel={fmt(zh.nav.allHubs, { count: hubs.length })}
-          backLabel={zh.nav.backToConsole}
-          groupLabel={zh.nav.groupHubs}
-          onSelectHub={handleSelectHub}
-          onCreateHub={() => void router.navigate({ href: '/hubs?create=1' })}
-          mobileOpen={mobileOpen}
-          onCloseMobile={() => setMobileOpen(false)}
+          onCreateHub={() => {
+            setMobileOpen(false);
+            void router.navigate({ href: '/hubs?create=1' });
+          }}
         />
-        <div className="ui-main">
-          {match ? (
-            <HubChannelsProvider hubId={hubId} pathname={pathname}>
-              {topbar(<TaskCenter />)}
-              <HubBarWithConnection
-                activeHub={activeHub}
-                hubs={sidebarHubs}
-                items={hubPrimaryTabs}
-                onSelectHub={handleSelectHub}
-              />
-              <div className="ui-content ui-hub-content">
-                {controlPlaneError}
-                <HubReadOnlyNotice />
+        {match ? (
+          <HubChannelsProvider hubId={hubId} pathname={pathname}>
+            {topNav(<TaskCenter />)}
+            <div className="ui-content ui-hub-content">
+              {controlPlaneError}
+              <HubReadOnlyNotice />
+              <PageHeaderAccessoryContext.Provider value={<HubHeaderStatus />}>
                 {children}
-              </div>
-            </HubChannelsProvider>
-          ) : (
-            <>
-              {topbar(<TaskCenter />)}
-              <main className="ui-content">
-                {controlPlaneError}
-                {children}
-              </main>
-            </>
-          )}
-        </div>
+              </PageHeaderAccessoryContext.Provider>
+            </div>
+          </HubChannelsProvider>
+        ) : (
+          <>
+            {topNav(<TaskCenter />)}
+            <main className="ui-content">
+              {controlPlaneError}
+              {children}
+            </main>
+          </>
+        )}
         <CommandPalette
           open={paletteOpen}
           groups={paletteGroups}
