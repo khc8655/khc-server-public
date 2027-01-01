@@ -3635,8 +3635,10 @@
 
 .ui-page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: var(--s4);
+  justify-content: flex-end;
+  gap: var(--s2) var(--s4);
   margin-bottom: var(--s6);
 }
 
@@ -3660,7 +3662,7 @@
 }
 
 .ui-page-head-main {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
 }
 
@@ -3744,9 +3746,11 @@
 
 .ui-page-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--s2);
-  flex: none;
+  flex: 0 1 auto;
 }
 
 /* 节点页页头右侧：连接指示 + 同步状态 + 整页刷新 */
@@ -4126,6 +4130,10 @@
     flex-direction: column;
     align-items: stretch;
     gap: var(--s3);
+  }
+
+  .ui-page-head-main {
+    flex: none;
   }
 
   .ui-page-actions {
@@ -5532,6 +5540,12 @@ button.ui-statusbar-tile:focus-visible {
   line-height: 1.2;
 }
 
+@media (max-width: 639px) {
+  .ui-statusbar-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .ui-statusbar-tile[data-tone='warn'] .ui-statusbar-value {
   color: var(--warn);
 }
@@ -5621,23 +5635,61 @@ button.ui-statusbar-tile:focus-visible {
   height: var(--s2);
 }
 
+/* 身份头元信息按行内文本排版：折行时分隔点跟着前一段走，不落在行首。 */
 .ui-node-identity .ui-access-line {
-  justify-content: flex-start;
+  display: block;
   margin-top: var(--s05);
   color: var(--text-3);
+  font-size: var(--fs-xs);
 }
 
 .ui-node-identity .ui-access-main {
-  flex: 0 1 auto;
+  display: inline;
 }
 
-.ui-node-identity .ui-access-host {
+.ui-node-identity .ui-access-main > * {
+  margin-right: var(--s1);
+}
+
+.ui-node-identity .ui-access-host,
+.ui-node-identity .ui-access-meta,
+.ui-node-identity .ui-access-sec,
+.ui-node-identity .ui-access-trailing {
+  display: inline;
   color: var(--text-3);
+  white-space: normal;
+}
+
+.ui-node-identity .ui-access-sec--warn {
+  color: var(--warn);
+}
+
+.ui-node-identity .ui-access-sec--danger {
+  color: var(--danger);
 }
 
 .ui-node-identity .ui-access-meta::before {
-  content: '·';
-  color: var(--text-3);
+  content: '· ';
+}
+
+.ui-node-identity .ui-access-trailing::before {
+  margin: 0;
+  content: ' · ';
+}
+
+/* 摘要后面跟元信息（首页面板版本）时同样按行内文本折行。 */
+.ui-page-sub:has(> .ui-page-meta) {
+  display: block;
+}
+
+.ui-page-sub:has(> .ui-page-meta) > .ui-page-summary,
+.ui-page-sub:has(> .ui-page-meta) > .ui-page-summary .ui-truncate {
+  display: inline;
+  white-space: normal;
+}
+
+.ui-page-sub:has(> .ui-page-meta) > .ui-page-meta {
+  display: inline;
 }
 
 /* 卡片头与分组头的右链：小号灰字，悬停才强调 */
