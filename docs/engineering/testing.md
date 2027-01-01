@@ -37,7 +37,7 @@
 |---|---|---|---|---|---|---|
 | 1 | 登录与会话 | 口令登录、session 过期、TOTP、限流 | `routes/auth.ts`、`lib/session|crypto` | L1/L2/L3 | 较全 | 中 |
 | 2 | 节点接入 | IP 直连 / 域名 HTTPS / Tunnel、探活、改接入、删除 | `routes/nodes.ts`、`AccessForm` | L1/L2/L3/L6 | 较全 | 高 |
-| 3 | 状态观测 | `/state` 一次性探测、10s 控制面快照转发、`HubBar` 停表文案与「刷新状态」 | `routes/snapshot.ts`、`data/snapshot.ts` | L1/L2/L3/L6 | 中 | 高 |
+| 3 | 状态观测 | `/state` 一次性探测、10s 控制面快照转发、节点页页头停表文案与「刷新状态」 | `routes/snapshot.ts`、`data/snapshot.ts` | L1/L2/L3/L6 | 中 | 高 |
 | 4 | 应用配置 | 保存（纯 D1）、plan/apply/rollback、rev/appliedRev、失败回滚 | `routes/apps.ts`、`lib/agent-commands` | L2/L4/L6 | 中 | 高 |
 | 5 | Caddy 站点 | 反代/静态/重定向、TLS 四模式、端口、健康、启停/校验/重载、接管外部配置 | `adapters/caddy_site.py`、`apps/caddy/` | L1/L4/L3/L6 | 中 | 高 |
 | 6 | 证书 | 自签/ACME 签发、inspect、安装到 Agent TLS、续期、到期诊断 | `adapters/certificates.py`、`routes/certs.ts` | L1/L4/L2/L6 | 中 | 中 |
@@ -163,7 +163,7 @@
 |---|---|
 | 转发快照 | 经 Worker `/nodes/:id/snapshot` 转发，仅概况页、运维页或存在运行中任务时开启 10s 轮询（首帧复用 `/overview`）；非 force 并发请求在途去重并在完成后缓存 2s；浏览器超时 10s |
 | 作用域与可见性 | 页面隐藏即停、切回恢复；非指标页不轮询，仅展示最近采集时间 |
-| 停表与统一刷新 | 达到上限后 `HubBar` 显示「自动刷新已暂停 · 数据截至 …」，点击「刷新状态」同时强制重拉 `/overview?force=1` 并重启 10s 快照循环 |
+| 停表与统一刷新 | 达到上限后节点页页头显示「自动刷新已暂停 · 数据截至 …」，点击「刷新状态」同时强制重拉 `/overview?force=1` 并重启 10s 快照循环 |
 | 控制面探测失败但快照正常 | 显示“仅观测可达/未确认”，不误报永久离线；Agent HTTP 401/403/426 置 `reachable: false` |
 | `/state` 慢/超时 | 页面可重试，不把未返回当离线；其他节点不受影响 |
 
