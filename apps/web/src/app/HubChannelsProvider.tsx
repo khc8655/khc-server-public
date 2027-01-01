@@ -34,7 +34,7 @@ import {
   type AdapterLike,
 } from '../data/queries';
 import { setHubWriteGuard } from '../data/writeGuard';
-import { Banner, Button } from '../ui';
+import { Banner, Button, ConnectionPill } from '../ui';
 import { zh, fmt } from '../i18n/zh';
 import { formatStamp } from '../i18n/format';
 import { channelRows, connectionState } from '../apps/host-ops/connectionState';
@@ -354,7 +354,7 @@ export function useNodeAppsSummary(options?: { needsCapabilities?: boolean }) {
 }
 
 /**
- * 节点栏的统一连接指示数据：三态 + 每类数据走控制面说明。
+ * 页头的统一连接指示数据：三态 + 每类数据走控制面说明。
  */
 export function useConnectionIndicator(): {
   state: { label: string; tone: 'ok' | 'warn' | 'neutral' | 'danger' };
@@ -366,11 +366,11 @@ export function useConnectionIndicator(): {
 }
 
 /**
- * 节点栏右侧同步状态与统一刷新入口：
+ * 页头右侧同步状态与统一刷新入口（全页唯一的整页刷新）：
  * 收口原本压在内容区主按钮上方的快照提示条；点击时同时强制刷新控制面 `/overview?force=1`
  * （含 Peer 在线状态、站点与服务）并重置 10s 自动快照预算。
  */
-export function HubBarRefreshControl() {
+export function HubRefreshControl() {
   const { autoPollEnabled, live, overviewQuery, refreshRuntime } = useHubChannelsContext();
   const [pending, setPending] = useState(false);
 
@@ -408,8 +408,8 @@ export function HubBarRefreshControl() {
   };
 
   return (
-    <div className="ui-hubbar-sync">
-      <span className="ui-hubbar-sync-text" title={title}>
+    <div className="ui-sync">
+      <span className="ui-sync-text" title={title}>
         {statusText}
       </span>
       <Button
@@ -419,6 +419,17 @@ export function HubBarRefreshControl() {
         onClick={handleRefresh}
       />
     </div>
+  );
+}
+
+/** 节点各子页 PageHeader 右侧的公共内容：连接通道指示 + 同步状态 + 刷新。 */
+export function HubHeaderStatus() {
+  const connection = useConnectionIndicator();
+  return (
+    <>
+      <ConnectionPill connection={connection} />
+      <HubRefreshControl />
+    </>
   );
 }
 

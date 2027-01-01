@@ -30,9 +30,10 @@ describe('B1 壳层与基础组件视觉标准化', () => {
     expect(darkActive).toContain('var(--border-strong)');
   });
 
-  it('节点工作区栏激活 Tab 与连接浮层使用语义令牌', () => {
-    const tab = rule('.ui-hubbar-tab.is-active {');
-    expect(tab).toContain('color: var(--accent)');
+  it('单顶栏激活 Tab 用主色下划线，连接浮层使用语义令牌', () => {
+    const tab = rule('.ui-topnav-tab.is-active {');
+    expect(tab).toContain('color: var(--text)');
+    expect(tab).toContain('font-weight: var(--fw-semibold)');
     expect(tab).toContain('border-bottom-color: var(--accent)');
 
     const panel = rule('.ui-conn-panel {');
@@ -40,9 +41,8 @@ describe('B1 壳层与基础组件视觉标准化', () => {
     expect(panel).toContain('box-shadow: var(--shadow-overlay)');
   });
 
-  it('侧栏底部状态栏带顶部细线分隔', () => {
-    const foot = rule('.ui-sidebar-foot {');
-    expect(foot).toContain('border-top: 1px solid var(--border)');
+  it('旧外壳样式已移除：不再有侧栏、节点子栏、面包屑与旧顶栏', () => {
+    expect(css).not.toMatch(/\.ui-(sidebar|hubbar|crumb|topbar)\b/);
   });
 });
 
@@ -86,20 +86,24 @@ describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
     expect(banner).toContain('border: 1px solid var(--border)');
   });
 
-  it('深色主题搭配 zinc/teal/indigo 主色保留深色背景 --bg (#0A0A0B)（#226）', async () => {
+  it('主色块只覆盖主色相关变量，不覆盖 --bg（#226）', async () => {
     const fsModule = 'node:fs';
     const fs = (await import(/* @vite-ignore */ fsModule)) as {
       readFileSync: (path: URL, encoding: 'utf8') => string;
     };
     const tokensCss = fs.readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
-    expect(tokensCss).not.toMatch(/:root\[data-accent="(zinc|teal|indigo)"\]/);
-    for (const accent of ['zinc', 'teal', 'indigo']) {
-      expect(tokensCss).toContain(`:root:not([data-theme="dark"])[data-accent="${accent}"]`);
-      const darkBlock = tokensCss.match(
-        new RegExp(`\\[data-theme="dark"\\]\\[data-accent="${accent}"\\]\\s*\\{([^}]*)\\}`),
-      );
-      expect(darkBlock?.[1]).toContain('--bg: #0A0A0B');
+    expect(tokensCss).not.toMatch(/:root\[data-accent="(blue|teal|indigo)"\]/);
+    for (const accent of ['blue', 'teal', 'indigo']) {
+      for (const selector of [
+        `:root:not\\(\\[data-theme="dark"\\]\\)\\[data-accent="${accent}"\\]`,
+        `\\[data-theme="dark"\\]\\[data-accent="${accent}"\\]`,
+      ]) {
+        const block = tokensCss.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1];
+        expect(block, `${selector}`).toContain('--accent:');
+        expect(block).not.toContain('--bg:');
+      }
     }
+    expect(tokensCss).toContain('--bg: #09090B');
   });
 
   it('不配置任何自定义字体族（含等宽字体），全部使用浏览器默认字体并继承 code/pre/kbd/samp', async () => {

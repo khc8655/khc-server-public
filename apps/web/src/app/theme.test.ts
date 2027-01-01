@@ -29,10 +29,32 @@ afterEach(() => {
 });
 
 describe('theme & accent presets', () => {
-  it('默认配色为 tech blue，非法值安全回退为 blue', () => {
-    expect(readAccentPreset()).toBe('blue');
+  it('默认配色为 zinc（曜石黑），非法值安全回退为 zinc', () => {
+    expect(readAccentPreset()).toBe('zinc');
     window.localStorage.setItem('khc.accent', 'invalid-preset');
+    window.localStorage.setItem('khc.accent.v2', 'invalid-preset');
+    expect(readAccentPreset()).toBe('zinc');
+  });
+
+  it('旧键迁移：blue 视为旧默认改用 zinc，其余主动选择沿用', () => {
+    window.localStorage.setItem('khc.accent', 'blue');
+    expect(readAccentPreset()).toBe('zinc');
+    for (const chosen of ['zinc', 'teal', 'indigo'] as const) {
+      window.localStorage.setItem('khc.accent', chosen);
+      expect(readAccentPreset()).toBe(chosen);
+    }
+    window.localStorage.setItem('khc.accent.v2', 'blue');
     expect(readAccentPreset()).toBe('blue');
+  });
+
+  it('useTheme 加载时不写主色键，主动选择才写入', () => {
+    window.localStorage.setItem('khc.accent', 'blue');
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.accent).toBe('zinc');
+    expect(window.localStorage.getItem('khc.accent.v2')).toBeNull();
+    act(() => result.current.setAccent('blue'));
+    expect(window.localStorage.getItem('khc.accent.v2')).toBe('blue');
+    expect(window.localStorage.getItem('khc.accent')).toBe('blue');
   });
 
   it('applyAccent 与 applyTheme 将枚举写入 html[data-accent] 与 html[data-theme]', () => {
@@ -58,7 +80,7 @@ describe('theme & accent presets', () => {
       result.current.setAccent('zinc');
     });
     expect(document.documentElement.dataset.accent).toBe('zinc');
-    expect(window.localStorage.getItem('khc.accent')).toBe('zinc');
+    expect(window.localStorage.getItem('khc.accent.v2')).toBe('zinc');
 
     act(() => {
       result.current.setMode('dark');
@@ -67,6 +89,6 @@ describe('theme & accent presets', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(document.documentElement.dataset.accent).toBe('indigo');
     expect(window.localStorage.getItem('khc.theme')).toBe('dark');
-    expect(window.localStorage.getItem('khc.accent')).toBe('indigo');
+    expect(window.localStorage.getItem('khc.accent.v2')).toBe('indigo');
   });
 });

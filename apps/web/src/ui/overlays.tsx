@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
-import { Button, Icon, type ButtonVariant, type ControlSize } from './primitives';
+import { Button, Icon, StatusDot, type ButtonVariant, type ControlSize, type Tone } from './primitives';
 import { fmt, zh } from '../i18n/zh';
 import { isTopLayer, useOverlayLayer } from './overlayStack';
 
@@ -468,6 +468,10 @@ export interface MenuItem {
   icon?: IconName;
   /** 颜色圆点预览（用于主题配色选项）。 */
   swatch?: MenuSwatch;
+  /** 状态圆点（节点切换列表）。 */
+  dot?: Tone;
+  /** 右侧次要文字（如在线状态）。 */
+  meta?: string;
   /** 是否显示右侧勾选标记。 */
   checked?: boolean;
   /** 分组标题（渲染在当前项上方，位于分隔线之后）。 */
@@ -565,10 +569,13 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
           >
             {item.swatch ? (
               <span className={`ui-menu-swatch ${MENU_SWATCH_CLASS[item.swatch]}`} aria-hidden="true" />
+            ) : item.dot ? (
+              <StatusDot tone={item.dot} />
             ) : item.icon ? (
               <Icon name={item.icon} size={14} />
             ) : null}
             <span className="ui-menu-item-label">{item.label}</span>
+            {item.meta ? <span className="ui-menu-item-meta">{item.meta}</span> : null}
             {item.checked ? (
               <span className="ui-menu-check" aria-hidden="true">
                 <Icon name="check" size={14} />

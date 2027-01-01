@@ -1075,7 +1075,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(document.documentElement.dataset.accent).toBe('indigo');
   });
 
-  it('全站节点按名称首字母自然排序，并发探活乱序完成与状态变化不跳动卡片位置（且与侧栏同序）', async () => {
+  it('全站节点按名称首字母自然排序，并发探活乱序完成与状态变化不跳动卡片位置（且与导航抽屉同序）', async () => {
     const resolvers: Record<string, (resp: Response) => void> = {};
     vi.stubGlobal(
       'fetch',
@@ -1174,11 +1174,13 @@ describe('OverviewPage（首页概览 · U2）', () => {
       expect(Object.keys(resolvers).length).toBe(4);
     });
 
-    // 侧栏与首页卡片严格同序
-    const sidebarNames = Array.from(
-      container.querySelectorAll('.ui-sidebar-hubs-nav .ui-nav-hub .ui-nav-label'),
-    ).map((el) => el.textContent);
-    expect(sidebarNames).toEqual(expectedOrder);
+    // 导航抽屉里的节点列表与首页卡片严格同序
+    fireEvent.click(screen.getByRole('button', { name: '打开导航' }));
+    const drawerNames = Array.from(container.querySelectorAll('.ui-navdrawer-name')).map(
+      (el) => el.textContent,
+    );
+    expect(drawerNames).toEqual(expectedOrder);
+    fireEvent.click(container.querySelector('.ui-navdrawer-scrim')!);
 
     // 离线节点先返回（旧逻辑会把它顶到第 1 位），卡片顺序不得跳动
     resolvers['n-z']!(
