@@ -408,8 +408,8 @@ export function HubRefreshControl() {
   };
 
   return (
-    <div className="ui-sync">
-      <span className="ui-sync-text" title={title}>
+    <div className="ui-page-sync">
+      <span className="ui-page-sync-text" title={title}>
         {statusText}
       </span>
       <Button

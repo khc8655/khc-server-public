@@ -863,7 +863,7 @@ export function PeerOpsPanel({
   return (
     <Stack gap={4}>
       <Row gap={2} wrap>
-        <span className="ui-text-muted" style={{ fontSize: 13, flex: 1 }}>
+        <span className="ui-text-muted" style={{ flex: 1 }}>
           {fmt(zh.hostOps.peer.meta, { version: versionText, time: dataTime })}
         </span>
         <Button
