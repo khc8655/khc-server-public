@@ -47,7 +47,7 @@ export default function HubOverviewPage() {
   const { hubId } = useParams({ from: '/hubs/$hubId' });
   const navigate = useNavigate();
   const goTo = (href: string) => void navigate({ href });
-  const { overviewQuery, live } = useHubChannelsContext();
+  const { overviewQuery, live, channels } = useHubChannelsContext();
   const releasesQuery = useQuery(agentReleasesQueryOptions());
 
   if (overviewQuery.isLoading && !overviewQuery.data) {
@@ -547,9 +547,16 @@ export default function HubOverviewPage() {
       <div className="ui-node-identity">
         <PageHeader
           title={node.name}
+          // 与连接指示同一套判定：未确认时保持中性，不和顶栏状态点互相矛盾
           leading={
             <StatusDot
-              tone={reachable ? 'ok' : node.lastSeenAt === null ? 'neutral' : 'danger'}
+              tone={
+                channels.presence === 'managed-online'
+                  ? 'ok'
+                  : channels.presence === 'offline'
+                    ? 'danger'
+                    : 'neutral'
+              }
             />
           }
         >

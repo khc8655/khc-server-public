@@ -5357,6 +5357,11 @@ button.ui-statusbar-tile:focus-visible {
   display: inline;
 }
 
+.ui-page-sub:has(> .ui-page-meta) > .ui-page-summary + .ui-page-meta::before {
+  margin: 0;
+  content: ' · ';
+}
+
 /* 卡片头与分组头的右链：小号灰字，悬停才强调 */
 .ui-card-action .ui-link,
 .ui-overview-subhead .ui-link {
