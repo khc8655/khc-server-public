@@ -298,7 +298,7 @@
 .ui-col-status .ui-badge,
 .ui-list-side .ui-badge {
   padding: var(--s05) var(--s25);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sm);
   background: var(--neutral-soft);
 }
 .ui-col-status .ui-badge-ok,
@@ -1689,7 +1689,7 @@
   height: var(--h-control);
   padding: 0 var(--s25);
   border: 1px dashed var(--border-strong);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text-2);
   font-size: var(--fs-sm);
@@ -1925,7 +1925,7 @@
   height: var(--h-control-sm);
   padding: 0 var(--s2);
   border: 1px solid var(--border);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   background: var(--surface);
   color: var(--text-2);
   font-size: var(--fs-xs);
@@ -3550,7 +3550,7 @@
   height: var(--h-control-sm);
   padding: 0 var(--s25);
   border: 1px solid var(--border);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-md);
   background: var(--surface-2);
   color: var(--text-2);
   font-size: var(--fs-xs);
@@ -4864,7 +4864,7 @@ div.ui-overview-empty {
   height: 20px;
   min-width: 20px;
   padding: 0 var(--s15);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sm);
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-2);
@@ -4976,7 +4976,7 @@ div.ui-overview-empty {
   padding: 0 var(--s2);
   background: none;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-md);
   font: inherit;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
@@ -5494,14 +5494,14 @@ button.ui-statusbar-tile:focus-visible {
 
 .ui-meter-track {
   height: 4px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xs);
   background: var(--surface-3);
   overflow: hidden;
 }
 
 .ui-meter-fill {
   height: 100%;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xs);
   background: var(--text-2);
   transition: width var(--t-base) var(--ease);
 }
@@ -5645,7 +5645,7 @@ p.ui-overview-empty {
   align-items: center;
   height: 20px;
   padding: 0 var(--s2);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sm);
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-2);
@@ -5877,13 +5877,13 @@ p.ui-overview-empty {
   width: 100%;
   height: var(--s15);
   background: var(--surface-2);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xs);
   overflow: hidden;
 }
 
 .ui-progress-fill {
   height: 100%;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xs);
   background: var(--accent);
   transition: width var(--t-base) var(--ease);
 }
