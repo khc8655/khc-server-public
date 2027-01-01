@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）
 
-> 状态：现行 ｜ 最后核验：2026-12-06 ｜ 关联：`AGENTS.md` §5
+> 状态：现行 ｜ 最后核验：2027-01-01 ｜ 关联：`AGENTS.md` §5
 
 影响架构、契约、数据模型、UI 规范或发版流程的决策，写一篇 ADR。ADR 不归档，被取代时只改状态并写明取代者。
 
@@ -53,3 +53,4 @@
 | 0027 | [主机运维按服务目录管理（第一期：启停、重启、日志、端口）](./ADR-0027-host-service-catalog.md) | 已接受 |
 | 0028 | [升级节点上的 Caddy 与 cloudflared](./ADR-0028-service-software-upgrade.md) | 已接受 |
 | 0029 | [清理云厂商预装组件](./ADR-0029-cloud-vendor-cleanup.md) | 已接受 |
+| 0030 | [前端 UI v3 重构——单顶栏、极简三档方正排版与统一卡片体系](./ADR-0030-ui-v3-single-topbar-and-minimal-cards.md) | 已接受（待实施） |
