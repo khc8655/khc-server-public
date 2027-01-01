@@ -62,20 +62,21 @@ describe('分层与状态标签', () => {
 });
 
 describe('B2/B3 概览卡片、状态带与抽屉收口', () => {
-  it('节点卡片悬停不位移抖动，分诊 chip 具备语义浅底', () => {
+  it('节点卡片悬停不位移抖动，待办卡用中性边框、无彩色条', () => {
     const hover = rule('.ui-node-card:hover {');
     expect(hover).not.toContain('translateY');
     expect(hover).toContain('border-color: var(--border-strong)');
 
-    const dangerChip = rule(".ui-triage-chip[data-tone='danger'] {");
-    expect(dangerChip).toContain('var(--danger-soft)');
-    const warnChip = rule(".ui-triage-chip[data-tone='warn'] {");
-    expect(warnChip).toContain('var(--warn-soft)');
+    const strip = rule('.ui-triage-strip {');
+    expect(strip).toContain('border: 1px solid var(--card-border)');
+    expect(strip).not.toContain('border-left');
+    expect(css).not.toMatch(/\.ui-triage-chip\[data-tone/);
   });
 
   it('状态带格使用表面底色与加粗数值，抽屉键值与横幅对齐规范', () => {
     const tile = rule('.ui-statusbar-tile {');
     expect(tile).toContain('background: var(--surface)');
+    expect(css).not.toMatch(/\.ui-statusbar-tile\[data-tone='(warn|danger)'\] \{/);
     const tileVal = rule('.ui-statusbar-value {');
     expect(tileVal).toContain('font-weight: var(--fw-semibold)');
 

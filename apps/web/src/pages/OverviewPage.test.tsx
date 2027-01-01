@@ -1025,7 +1025,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
 
     // 待办超过 4 条时默认折叠 4 条，可点击展开/收起
     const triage = container.querySelector('.ui-triage-strip');
-    expect(triage?.className).toContain('ui-triage-strip--danger');
+    expect(triage?.className).toBe('ui-triage-strip');
     expect(container.querySelectorAll('.ui-triage-chip').length).toBe(4);
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 项' }));
     expect(container.querySelectorAll('.ui-triage-chip').length).toBe(6);

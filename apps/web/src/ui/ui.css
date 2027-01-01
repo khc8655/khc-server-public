@@ -550,8 +550,9 @@
 .ui-stat {
   padding: var(--s4);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--card-border);
   border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
   min-width: 0;
   overflow: hidden;
 }
@@ -2760,8 +2761,8 @@
   align-items: flex-start;
   gap: var(--s3);
   padding: var(--s3) var(--s3) var(--s3) var(--s4);
-  border: 1px solid var(--danger-line);
-  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
   background: var(--surface);
   color: var(--danger);
   font-size: var(--fs-sm);
@@ -2834,8 +2835,7 @@
   gap: var(--s25);
   padding: var(--s25) var(--s3);
   border: 1px solid var(--border);
-  border-left-width: 3px;
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   font-size: var(--fs-sm);
 }
 
@@ -2875,34 +2875,25 @@
 
 .ui-banner-warn {
   background: var(--warn-soft);
-  border-color: color-mix(in srgb, var(--warn) 28%, var(--border));
-  border-left-color: var(--warn);
   color: var(--warn);
 }
 .ui-banner-danger {
   background: var(--danger-soft);
-  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
-  border-left-color: var(--danger);
   color: var(--danger);
 }
 .ui-banner-info {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
-  border-left-color: var(--accent);
+  background: var(--surface-2);
   color: var(--text);
 }
 .ui-banner-info .ui-banner-icon {
-  color: var(--accent);
+  color: var(--text-2);
 }
 .ui-banner-ok {
   background: var(--ok-soft);
-  border-color: color-mix(in srgb, var(--ok) 28%, var(--border));
-  border-left-color: var(--ok);
   color: var(--ok);
 }
 .ui-banner-neutral {
   background: var(--neutral-soft);
-  border-left-color: var(--border-strong);
   color: var(--text-2);
 }
 
@@ -4428,7 +4419,7 @@ div.ui-overview-empty {
 
 .ui-triage-strip-title {
   flex: none;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
@@ -4960,26 +4951,22 @@ div.ui-overview-empty {
 .ui-triage-strip {
   display: flex;
   flex-direction: column;
-  gap: var(--s25);
-  padding: var(--s3) var(--s4);
+  min-width: 0;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  border-left-color: var(--warn);
+  border: 1px solid var(--card-border);
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-card);
   animation: ui-triage-in var(--t-base) var(--ease);
 }
 
-.ui-triage-strip--danger {
-  border-left-color: var(--danger);
-}
+
 
 .ui-triage-strip-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--s2);
+  min-height: 44px;
+  padding: 0 var(--s4);
 }
 
 .ui-triage-strip-count {
@@ -5017,65 +5004,51 @@ div.ui-overview-empty {
 
 .ui-triage-strip-items {
   display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s2);
+  flex-direction: column;
   min-width: 0;
 }
 
 .ui-triage-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--s2);
-  max-width: 100%;
+  width: 100%;
   min-width: 0;
-  padding: var(--s1) var(--s25);
+  min-height: 40px;
+  padding: var(--s2) var(--s4);
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
   color: var(--text);
-  font-size: var(--fs-xs);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  font-size: var(--fs-md);
+  text-align: left;
   cursor: pointer;
   animation: ui-triage-in var(--t-fast) var(--ease);
-  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+  transition: background var(--t-fast) var(--ease);
 }
 
 .ui-triage-chip:hover {
-  background: var(--surface-3);
-  border-color: var(--border-strong);
+  background: var(--surface-2);
 }
 
-.ui-triage-chip[data-tone='danger'] {
-  background: color-mix(in srgb, var(--danger-soft) 72%, var(--surface));
-  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
-}
 
-.ui-triage-chip[data-tone='danger']:hover {
-  background: var(--danger-soft);
-  border-color: color-mix(in srgb, var(--danger) 48%, var(--border));
-}
 
-.ui-triage-chip[data-tone='warn'] {
-  background: color-mix(in srgb, var(--warn-soft) 72%, var(--surface));
-  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
-}
 
-.ui-triage-chip[data-tone='warn']:hover {
-  background: var(--warn-soft);
-  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
-}
+
+
+
+
 
 /* render #10：长域名在 chip 内省略而不是溢出；箭头统一固定在最右 */
 .ui-triage-chip > .ui-triage-name {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .ui-triage-chip > .ui-triage-desc {
-  flex: none;
+  flex: 0 1 auto;
 }
 
 .ui-triage-chip > .ui-triage-arrow {
@@ -5138,15 +5111,10 @@ div.ui-overview-empty {
   background: var(--bg-muted);
 }
 
-.ui-conn-pill.is-ok {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border-color: color-mix(in srgb, var(--ok) 28%, var(--border));
-}
+
 
 .ui-conn-pill.is-danger {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
 }
 
 .ui-conn-panel {
@@ -5202,36 +5170,15 @@ div.ui-overview-empty {
 }
 
 @media (max-width: 768px) {
-  .ui-triage-strip {
-    flex-direction: column;
-    align-items: stretch;
-    min-width: 0;
-    gap: var(--s2);
-    padding: var(--s3);
-  }
 
-  .ui-triage-strip-items {
-    flex-direction: column;
-    align-items: stretch;
-    width: 100%;
-    min-width: 0;
-  }
 
-  .ui-triage-chip {
-    display: flex;
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-    padding: var(--s2) var(--s25);
-    overflow: hidden;
-  }
 
-  .ui-triage-chip > .ui-triage-name {
-    flex: 1 1 auto;
-  }
+
+
+
+
 
   .ui-triage-chip > .ui-triage-desc {
-    flex: 0 1 auto;
     max-width: 40%;
     min-width: 0;
     overflow: hidden;
@@ -5251,25 +5198,50 @@ div.ui-overview-empty {
 
 /* ---------------------------------------------- 高级折叠区（ui-redesign §2.4） */
 .ui-advanced {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
 }
 
 .ui-advanced-toggle {
   display: flex;
   align-items: center;
-  gap: var(--s15);
+  gap: var(--s2);
   width: 100%;
-  padding: var(--s2) var(--s3);
+  min-height: 44px;
+  padding: 0 var(--s4);
   border: 0;
+  border-radius: var(--r-lg);
   background: none;
-  color: var(--text-2);
-  font-size: var(--fs-xs);
+  color: var(--text);
+  font-size: var(--fs-md);
+  text-align: left;
   cursor: pointer;
 }
 
 .ui-advanced-toggle:hover {
-  color: var(--text);
+  background: var(--surface-2);
+}
+
+.ui-advanced-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.ui-advanced-count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-drawer .ui-advanced,
+.ui-dialog .ui-advanced,
+.ui-card .ui-advanced {
+  border-color: var(--border);
+  box-shadow: none;
 }
 
 .ui-advanced-toggle[aria-expanded='true'] .ui-advanced-caret {
@@ -5289,7 +5261,8 @@ div.ui-overview-empty {
   display: flex;
   flex-direction: column;
   gap: var(--s4);
-  padding: var(--s1) var(--s3) var(--s3);
+  padding: var(--s3) var(--s4) var(--s4);
+  border-top: 1px solid var(--border);
 }
 
 .ui-endpoint-box {
@@ -5313,13 +5286,17 @@ div.ui-overview-empty {
 .ui-statusbar {
   display: flex;
   align-items: stretch;
-  gap: var(--s2);
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
 
 .ui-statusbar-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: var(--s2);
+  gap: 1px;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -5330,14 +5307,13 @@ div.ui-overview-empty {
   gap: var(--s05);
   min-width: 0;
   padding: var(--s3) var(--s4);
-  border: 1px solid var(--card-border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-card);
+  border: 0;
+  box-shadow: 0 0 0 1px var(--border);
   background: var(--surface);
   color: var(--text);
   text-align: left;
   font: inherit;
-  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+  transition: background var(--t-fast) var(--ease);
 }
 
 button.ui-statusbar-tile {
@@ -5345,13 +5321,12 @@ button.ui-statusbar-tile {
 }
 
 button.ui-statusbar-tile:hover {
-  border-color: var(--border-strong);
   background: var(--surface-2);
 }
 
 button.ui-statusbar-tile:focus-visible {
   outline: none;
-  box-shadow: var(--focus);
+  box-shadow: inset var(--focus);
 }
 
 .ui-statusbar-label {
@@ -5371,23 +5346,15 @@ button.ui-statusbar-tile:focus-visible {
   line-height: 1.2;
 }
 
-.ui-statusbar-tile[data-tone='ok'] .ui-statusbar-value {
-  color: var(--ok);
-}
 
-.ui-statusbar-tile[data-tone='warn'] {
-  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
-  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
-}
+
+
 
 .ui-statusbar-tile[data-tone='warn'] .ui-statusbar-value {
   color: var(--warn);
 }
 
-.ui-statusbar-tile[data-tone='danger'] {
-  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
-  background: color-mix(in srgb, var(--danger-soft) 50%, var(--surface));
-}
+
 
 .ui-statusbar-tile[data-tone='danger'] .ui-statusbar-value {
   color: var(--danger);
@@ -5696,14 +5663,12 @@ p.ui-overview-empty {
 }
 
 .ui-expiry-chip--warn {
-  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
-  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+  background: var(--warn-soft);
   color: var(--warn);
 }
 
 .ui-expiry-chip--danger {
-  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
-  background: color-mix(in srgb, var(--danger-soft) 50%, var(--surface));
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -5791,13 +5756,12 @@ p.ui-overview-empty {
 
 .ui-inline-confirm {
   padding: var(--s3);
-  border: 1px solid var(--danger);
+  border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--danger-soft);
 }
 
 .ui-inline-confirm-warn {
-  border-color: var(--warn);
   background: var(--warn-soft);
 }
 
