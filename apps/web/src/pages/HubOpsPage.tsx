@@ -339,7 +339,7 @@ export default function HubOpsPage() {
       label: zh.hostOps.navMaintenance,
       items: [
         { value: 'cron', label: zh.hostOps.cron.title },
-        { value: 'tune', label: zh.hostOps.tune.title },
+        { value: 'tune', label: zh.hostOps.navTune },
       ],
     },
   ];

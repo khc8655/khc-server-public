@@ -5640,6 +5640,21 @@ button.ui-statusbar-tile:focus-visible {
   color: var(--text-3);
 }
 
+/* 卡片头与分组头的右链：小号灰字，悬停才强调 */
+.ui-card-action .ui-link,
+.ui-overview-subhead .ui-link {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+  text-decoration: none;
+}
+
+.ui-card-action .ui-link:hover,
+.ui-overview-subhead .ui-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .ui-bento {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
@@ -5703,7 +5718,22 @@ button.ui-statusbar-tile:focus-visible {
 }
 
 @media (max-width: 1023px) {
-  .ui-bento {
+  /* 卡片头与分组头的右链：小号灰字，悬停才强调 */
+.ui-card-action .ui-link,
+.ui-overview-subhead .ui-link {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+  text-decoration: none;
+}
+
+.ui-card-action .ui-link:hover,
+.ui-overview-subhead .ui-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.ui-bento {
     grid-template-columns: minmax(0, 1fr);
   }
 }

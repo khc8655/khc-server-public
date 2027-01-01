@@ -2091,7 +2091,7 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
 
   it('点击 Swap 行可进抽屉选 4G 档位并触发 call_task', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await userEvent.click(await screen.findByRole('button', { name: '系统优化' }));
     await screen.findAllByText('Swap 交换空间');
 
     await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
@@ -2119,7 +2119,7 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
       sources: ['/swapfile'],
     };
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await userEvent.click(await screen.findByRole('button', { name: '系统优化' }));
     await screen.findAllByText('Swap 交换空间');
     await userEvent.click(screen.getAllByText('Swap 交换空间')[0]!);
     const drawer = await screen.findByRole('dialog');
@@ -2162,7 +2162,7 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
     };
 
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await userEvent.click(await screen.findByRole('button', { name: '系统优化' }));
 
     const table = screen.getByRole('table');
     expect((await screen.findAllByText('已开启 · 512 MiB（系统自带）')).length).toBeGreaterThan(0);
@@ -2176,7 +2176,7 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
   it('tune.status 失败时展示错误横幅与重试按钮', async () => {
     tuneErrorMode = true;
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await userEvent.click(await screen.findByRole('button', { name: '系统优化' }));
 
     // 统一走 HostOpsErrorBanner：中文标题，Agent 原文收进详情（#07）
     expect(await screen.findByText('读取优化状态失败')).toBeTruthy();
@@ -2193,7 +2193,7 @@ describe('主机「优化」标准表与低内存 Swap（P2）', () => {
       managed: true,
     };
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '优化' }));
+    await userEvent.click(await screen.findByRole('button', { name: '系统优化' }));
 
     expect((await screen.findAllByText('上限 100M')).length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole('button', { name: '清理归档' }));

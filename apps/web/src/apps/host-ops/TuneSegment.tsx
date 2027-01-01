@@ -413,7 +413,7 @@ export function TuneSegment({
   return (
     <Stack gap={4}>
       <OpsPanel
-        title={zh.hostOps.tune.title}
+        title={zh.hostOps.navTune}
         actions={
           hideRefresh ? undefined : (
             <Button

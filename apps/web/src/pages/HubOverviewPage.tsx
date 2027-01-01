@@ -667,7 +667,7 @@ export default function HubOverviewPage() {
             <div className="ui-overview-group">
               <div className="ui-overview-subhead">
                 <span>{zh.hub.servicesSection}</span>
-                <Link to={paths.hubSection(hubId, 'ops')} label={zh.nav.ops} />
+                <Link to={paths.hubSection(hubId, 'ops')} label={zh.hub.goHost} />
               </div>
               {installedServices.length > 0 ? (
                 <div className="ui-overview-list">

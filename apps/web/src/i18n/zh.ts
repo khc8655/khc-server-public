@@ -784,7 +784,7 @@ export const zh = {
       deleteRowConfirmHint: '移除后，应用或转发抽屉将不再推荐该端口。',
     },
     statusAgent: 'Agent 连接',
-    uptimeTile: '运行',
+    uptimeTile: '运行时间',
     servicesOk: '正常',
     servicesFailed: '{count} 个失败',
     // 系统自带单元失败不算「异常」：如实给条数，但不摆出红色告警（2026-11-20）。
@@ -1024,6 +1024,7 @@ export const zh = {
     diagEntryIdle: '诊断',
     diagEntryError: '诊断 · 检查失败',
     diagNav: '诊断检查',
+    navTune: '系统优化',
     navRuntime: '运行态',
     navSecurity: '安全',
     navMaintenance: '维护',
