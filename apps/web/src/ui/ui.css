@@ -4275,6 +4275,7 @@ div.ui-overview-empty {
   display: inline-flex;
   align-items: center;
   gap: var(--s15);
+  min-height: 44px;
   margin: 0;
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
@@ -4343,6 +4344,11 @@ div.ui-overview-empty {
 
 .ui-ops-panel-b > * {
   margin: var(--s3) var(--s5) 0;
+}
+
+/* Row 等自带 width: 100%，叠加左右外距会越过卡片边 */
+.ui-ops-panel-b > :not(.ui-card, .ui-ops-section) {
+  width: auto;
 }
 
 .ui-ops-panel-b > :last-child {
