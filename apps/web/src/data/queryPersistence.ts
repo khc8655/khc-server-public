@@ -1,6 +1,7 @@
 import type { NodeOverviewResponse } from '@khc/contracts';
 import type { QueryClient } from '@tanstack/react-query';
-import { fillHubOverviewCaches } from './queries';
+import { pruneProbeCache, retainProbeCache } from './probeCache';
+import { fillHubOverviewCaches, HUB_PROBE_CACHE_KEY } from './queries';
 
 export const PERSISTED_QUERY_CACHE_KEY = 'khc:rq-cache:v1';
 export const PERSISTED_SCHEMA_VERSION = 1;
@@ -103,7 +104,7 @@ function isHubOverviewKey(queryKey: readonly unknown[]): queryKey is ['hubs', st
 export function isPersistableQueryKey(queryKey: readonly unknown[]): boolean {
   const [k0, k1, k2] = queryKey;
   if (queryKey.length === 1) {
-    return k0 === 'hubs' || k0 === 'appManifests';
+    return k0 === 'hubs' || k0 === 'appManifests' || k0 === HUB_PROBE_CACHE_KEY[0];
   }
   if (queryKey.length === 2) {
     // auth/me 与 certs/expiring 不落盘：防止过期会话首帧闪现拓扑，及旧临期证书触发重复 ACME 续期（#226）
@@ -192,6 +193,14 @@ export function hydratePersistedQueries(
   }
 
   for (const entry of otherEntries) {
+    if (entry.queryKey[0] === HUB_PROBE_CACHE_KEY[0]) {
+      const probe = pruneProbeCache(entry.data, now);
+      if (probe) {
+        retainProbeCache(queryClient);
+        queryClient.setQueryData(entry.queryKey, probe, { updatedAt: entry.dataUpdatedAt });
+      }
+      continue;
+    }
     const isDerivedHubField =
       entry.queryKey[0] === 'hubs' &&
       typeof entry.queryKey[1] === 'string' &&
@@ -280,6 +289,7 @@ function serializePersistableEntries(
   const dropOrder = (entry: PersistedQueryEntry): number => {
     const k0 = entry.queryKey[0];
     if (k0 === 'appManifests' || k0 === 'diagnostics' || k0 === 'agent') return 0;
+    if (k0 === HUB_PROBE_CACHE_KEY[0]) return 1;
     if (entry.queryKey.length === 3) return 1;
     if (entry.queryKey.length === 2 && k0 === 'hubs') return 2;
     return 3;

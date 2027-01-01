@@ -371,7 +371,7 @@ function firstLink(name: string): HTMLElement {
 describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', () => {
   it('1. 进工作区后切换各页签（含 apps/$app 并返回概况）：只发 1 次 /overview，0 次 /state 与 /nodes/:id', async () => {
     const { router } = await renderApp('/hubs/tyo-1');
-    await screen.findByText('Agent v0.7.0');
+    await screen.findByText('v0.7.0');
 
     await userEvent.click(firstLink('应用'));
     await screen.findByRole('button', { name: '添加站点' });
@@ -387,7 +387,7 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
 
     await router.navigate({ to: '/hubs/$hubId/apps/$app', params: { hubId: 'tyo-1', app: 'caddy-site' } });
     await router.navigate({ to: '/hubs/$hubId', params: { hubId: 'tyo-1' } });
-    await screen.findByText('Agent v0.7.0');
+    await screen.findByText('v0.7.0');
 
     expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/overview')).toBe(1);
     expect(countUrl(ctrl.requests, '/api/v1/nodes/tyo-1/state')).toBe(0);

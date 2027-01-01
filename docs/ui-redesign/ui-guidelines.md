@@ -1,6 +1,6 @@
 # 面板 UI 规范（ui-guidelines）
 
-> 状态：现行 ｜ 最后核验：2027-01-01 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
+> 状态：现行 ｜ 最后核验：2027-01-02 ｜ 关联：[page-specs.md](page-specs.md)、[tokens.css](../../apps/web/src/styles/tokens.css)、[参考样例](examples/2026-11-05/demo.html)
 > 范围：`apps/web/src` 全部页面与后续 UI 改动
 > 总原则：**一页一套范式**。看状态用状态标题/健康卡，看明细用一张对象表，所有详情与操作都进全页唯一的右侧抽屉。
 > 轻量约束：只复用 `apps/web/src/ui/` 现有组件（Card / Table / Drawer / Dialog / ConfirmDialog / Banner / Badge / Button / HelpTip / Segmented / KeyValue / Stat / Field / CodeBlock / InlineError / EmptyState / Skeleton / Toast / Menu），**不引入任何重型组件库**（不加 antd/MUI/echarts/xterm 等），不做多层弹窗与重动效。
@@ -225,11 +225,11 @@
 |---|---|---|
 | 顶栏 | 唯一一条，高 56px，粘顶；节点切换下拉 + 单排导航 + 搜索/任务/主题/账户；≤639 导航收进抽屉 | `--topbar`、`TopNav` / `NavDrawer` |
 | 内容区 | 最大宽度 1120px，水平居中；内距 24px，≤1023 为 16px，≤639 为 12px | `--content-max`、`--s6`/`--s4`/`--s3` |
-| 页头 | 标题 + 副标题；节点内页面用 `PageHeader titleInNav`（标题只给读屏）。节点页页头右侧由外壳注入连接指示与整页刷新，这是唯一的整页刷新入口 | `PageHeaderAccessoryContext` |
+| 页头 | 标题 + 副标题；节点内页面用 `PageHeader titleInNav`（标题只给读屏）。节点页的连接指示与整页刷新放在顶栏右侧（≤639 为内容区首行），这是唯一的整页刷新入口 | `TopNav status`、`HubHeaderStatus` |
 | 区块间距 | 页面根栈 24px（概览页 `gap=5` 为 20px）；卡片内部 16px；紧凑列表 8px | 根栈 `--s6`；`Stack gap=4/2` |
 | 卡片家族 | 全站同一材质：8px 圆角、1px 中性细边、浅色一层极浅阴影；抽屉、对话框与卡内嵌卡片去阴影 | `--r-lg`、`--card-border`、`--shadow-card` |
 | 节点卡网格 | 3 列，640–1023 为 2 列，≤639 为 1 列；间距 16px | `.ui-hub-grid` |
-| 主辅两栏 | 节点概况 1.6fr / 1fr；主机运维 192px 目录 + 工作区；≤1023 单列 | `.ui-bento`、`.ui-ops-layout` |
+| 主辅两栏 | 节点概况 1.6fr / 1fr；主机运维与两个设置页 192px 目录 + 内容；≤1023 单列 | `.ui-bento`、`.ui-ops-layout`、`SectionNav` |
 | 对象表 | 表头 44px 与卡片同底、行高 52px、单元格横向内距 20px（≤639 为 12px） | `--h-row`、`--s5`/`--s3` |
 | 表单控件 | 桌面输入框/选择器高 32px、内距 0 10px；≤639 统一 40px、16px 字号；L3 确认框、机密/只读字段与输入框同高；工具栏搜索/筛选 32px（≤639 40px）。输入框在任何容器内都不得低于上述高度（含 column flex 直接子项） | `--h-control`、`--h-control-lg`、`--fs-input-touch` |
 | 抽屉 | 桌面 480px；≤639 全屏；头 16/20、正文 20、底 12/20 | `--drawer` |
@@ -296,7 +296,7 @@
 - **禁用必须给原因**：`disabledReason`/`title` 或相邻说明，不能只置灰。能力未开放的动作（如服务重启）保持禁用并写明"能力尚未开放"。
 - **提交锁**：保存/应用/删除进行中按钮 loading 且不可再次点击；不允许乐观更新主机状态。
 - **焦点与键盘**：抽屉/确认框打开时焦点移入，Esc 关闭，关闭后焦点回到触发元素；Tab 不逃出浮层。
-- **自动探测只读且有上限**：打开页面只允许读取既有列表/快照；不自动 apply、删除，不自动改写配置。概览与节点列表允许挂载时按节点并发探测 `POST /nodes/:id/probe`（并发上限 6，30 秒内按节点复用），发现离线节点时按 60/120/240 秒仅对离线节点最多自动复核 3 次，全部在线或手动刷新即停；**每次打开最多 1 轮首探 + 3 轮离线复核**，不做常驻轮询（ADR-0014）。
+- **自动探测只读且有上限**：打开页面只允许读取既有列表/快照；不自动 apply、删除，不自动改写配置。概览与节点列表允许挂载时按节点并发探测 `POST /nodes/:id/probe`（并发上限 6，结论 5 分钟内按节点复用），发现离线节点时按 60/120/240 秒仅对离线节点最多自动复核 3 次；**不做常驻轮询**（ADR-0014）。
 
 ### 8.13 响应式
 

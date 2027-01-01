@@ -92,6 +92,7 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
       ['appManifests'],
       ['diagnostics', 'hints'],
       ['agent', 'releases'],
+      ['hub-probe'],
     ];
     for (const key of allowed) {
       expect(isPersistableQueryKey(key)).toBe(true);
@@ -109,7 +110,6 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
       ['cfDns', 'accounts'],
       ['cfDns', 'zones'],
       ['cfDns', 'records', 'z1'],
-      ['hub-probe'],
       ['appManifestSecrets', 'magpie'],
       ['hubs', 'h1', 'apps'],
       ['hubs', 'h1', 'apps', 'wireguard'],
@@ -123,6 +123,43 @@ describe('queryPersistence（受控持久化 + 严格白名单 + 登出清理）
     for (const key of forbidden) {
       expect(isPersistableQueryKey(key)).toBe(false);
     }
+  });
+
+  it('节点探测结论刷新浏览器后仍可复用，超过 5 分钟的结论不恢复', () => {
+    const now = 10_000_000;
+    const item = (id: string) => ({
+      id,
+      reachable: true,
+      route: 'direct',
+      via: 'fetch',
+      error: null,
+      lastSeenAt: 1,
+    });
+    localStorage.setItem(
+      PERSISTED_QUERY_CACHE_KEY,
+      JSON.stringify({
+        version: 1,
+        savedAt: now,
+        entries: [
+          {
+            queryKey: ['hub-probe'],
+            dataUpdatedAt: now,
+            data: {
+              itemsById: { fresh: item('fresh'), old: item('old') },
+              metaById: {
+                fresh: { probedAt: 2, at: now - 60_000 },
+                old: { probedAt: 1, at: now - 6 * 60_000 },
+              },
+              retry: { attempt: 0, at: 0 },
+            },
+          },
+        ],
+      }),
+    );
+    const qc = new QueryClient();
+    hydratePersistedQueries(qc, { now: () => now });
+    const restored = qc.getQueryData<{ itemsById: Record<string, unknown> }>(['hub-probe']);
+    expect(Object.keys(restored?.itemsById ?? {})).toEqual(['fresh']);
   });
 
   it('只落盘白名单数据并在冷启动恢复后 0ms 可读且标记为 stale', () => {

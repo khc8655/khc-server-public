@@ -82,13 +82,11 @@ describe('离线节点失联口径', () => {
 });
 
 describe('离线自动复核节奏', () => {
-  it('5s → 15s → 30s → 60s → 60s，最多 5 次后停手', () => {
-    expect(nextProbeRetryDelay(0)).toBe(5_000);
-    expect(nextProbeRetryDelay(1)).toBe(15_000);
-    expect(nextProbeRetryDelay(2)).toBe(30_000);
-    expect(nextProbeRetryDelay(3)).toBe(60_000);
-    expect(nextProbeRetryDelay(4)).toBe(60_000);
-    expect(nextProbeRetryDelay(5)).toBeNull();
+  it('60s → 120s → 240s，最多 3 次后停手', () => {
+    expect(nextProbeRetryDelay(0)).toBe(60_000);
+    expect(nextProbeRetryDelay(1)).toBe(120_000);
+    expect(nextProbeRetryDelay(2)).toBe(240_000);
+    expect(nextProbeRetryDelay(3)).toBeNull();
   });
 });
 

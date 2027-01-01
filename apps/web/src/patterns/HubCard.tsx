@@ -181,7 +181,7 @@ export function HubCard({
           </span>
           {badge?.kind === 'status' ? null : <span className="sr-only">{status.label}</span>}
         </div>
-        <NodeAccessLine hub={hub} accessCert={accessCert} compact />
+        <NodeAccessLine hub={hub} accessCert={accessCert} />
       </div>
 
       <div className="ui-node-card-stats">

@@ -57,7 +57,7 @@ export default function HubsPage() {
   // 动作失败的就地错误（DS-05）
   const [actionError, setActionError] = useState<string | null>(null);
   const search = useSearch({ strict: false }) as { create?: boolean };
-  // 打开列表页即并发按节点探测（与概览页共用 useHubProbe：30s 内按节点复用结果）。
+  // 打开列表页即并发按节点探测（与概览页共用 useHubProbe：5 分钟内按节点复用结果）。
   const { hubs, hubsQuery, phase, error: statusError, probe, expiringCerts, expiringCertsFresh } = useHubProbe();
   useAutoRenewCerts(expiringCerts, { enabled: expiringCertsFresh });
   const refreshing = phase === 'probing' || hubsQuery.isFetching;

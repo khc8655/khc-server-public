@@ -365,32 +365,24 @@ export function useConnectionIndicator(): {
   return { state: { label: state.label, tone: state.tone }, rows: channelRows() };
 }
 
-/**
- * 页头右侧同步状态与统一刷新入口（全页唯一的整页刷新）：
- * 收口原本压在内容区主按钮上方的快照提示条；点击时同时强制刷新控制面 `/overview?force=1`
- * （含 Peer 在线状态、站点与服务）并重置 10s 自动快照预算。
- */
-export function HubRefreshControl() {
-  const { autoPollEnabled, live, overviewQuery, refreshRuntime } = useHubChannelsContext();
-  const [pending, setPending] = useState(false);
-
+/** 当前数据的来源与时间。 */
+function useSnapshotStatus(): { text: string; title: string } {
+  const { autoPollEnabled, live, overviewQuery } = useHubChannelsContext();
   const snapshotAt = live.receivedAt ?? 0;
   const overviewAt = overviewQuery.dataUpdatedAt ?? 0;
   const latestMs = Math.max(snapshotAt, overviewAt);
   const timeText = latestMs > 0 ? formatStamp(latestMs) : null;
 
-  let statusText: string;
+  let text: string;
   if (live.mode === 'none' || !autoPollEnabled) {
     // #232 B3：非指标页不开启 10s 轮询，顶栏显示「最近 hh:mm」而非误报「自动刷新已暂停」或「10s 快照」
-    statusText = timeText ? fmt(zh.snapshot.updatedAt, { time: timeText }) : zh.snapshot.noData;
+    text = timeText ? fmt(zh.snapshot.updatedAt, { time: timeText }) : zh.snapshot.noData;
   } else if (live.status === 'stopped') {
-    statusText = timeText ? `${zh.snapshot.stoppedShort} · ${timeText}` : zh.snapshot.stoppedShort;
+    text = timeText ? `${zh.snapshot.stoppedShort} · ${timeText}` : zh.snapshot.stoppedShort;
   } else if (live.status === 'fallback') {
-    statusText = timeText
-      ? `${zh.snapshot.unavailableShort} · ${timeText}`
-      : zh.snapshot.unavailableShort;
+    text = timeText ? `${zh.snapshot.unavailableShort} · ${timeText}` : zh.snapshot.unavailableShort;
   } else {
-    statusText = timeText ? `${zh.snapshot.modeForward} · ${timeText}` : zh.snapshot.modeForward;
+    text = timeText ? `${zh.snapshot.modeForward} · ${timeText}` : zh.snapshot.modeForward;
   }
 
   const title =
@@ -398,6 +390,16 @@ export function HubRefreshControl() {
       ? fmt(zh.snapshot.unavailable, { reason: live.error })
       : zh.snapshot.refreshTitle;
 
+  return { text, title };
+}
+
+/**
+ * 同步状态与统一刷新入口（节点工作区唯一的整页刷新）：
+ * 点击时同时强制刷新控制面 `/overview?force=1`（含 Peer 在线状态、站点与服务）并重置 10s 自动快照预算。
+ */
+export function HubRefreshControl({ status }: { status: { text: string; title: string } }) {
+  const { live, overviewQuery, refreshRuntime } = useHubChannelsContext();
+  const [pending, setPending] = useState(false);
   const busy = pending || overviewQuery.isFetching;
 
   const handleRefresh = () => {
@@ -409,11 +411,12 @@ export function HubRefreshControl() {
 
   return (
     <div className="ui-page-sync">
-      <span className="ui-page-sync-text" title={title}>
-        {statusText}
+      <span className="ui-page-sync-text" title={status.title}>
+        {status.text}
       </span>
       <Button
         label={busy ? zh.snapshot.refreshing : zh.snapshot.refresh}
+        icon="refresh"
         size="sm"
         loading={busy}
         onClick={handleRefresh}
@@ -422,13 +425,14 @@ export function HubRefreshControl() {
   );
 }
 
-/** 节点各子页 PageHeader 右侧的公共内容：连接通道指示 + 同步状态 + 刷新。 */
+/** 节点工作区顶栏（手机为内容区首行）：连接通道指示 + 同步状态 + 刷新。 */
 export function HubHeaderStatus() {
   const connection = useConnectionIndicator();
+  const status = useSnapshotStatus();
   return (
     <>
-      <ConnectionPill connection={connection} />
-      <HubRefreshControl />
+      <ConnectionPill connection={{ ...connection, note: status.text }} />
+      <HubRefreshControl status={status} />
     </>
   );
 }

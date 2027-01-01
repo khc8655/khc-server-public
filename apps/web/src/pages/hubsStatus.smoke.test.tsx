@@ -271,6 +271,77 @@ describe('节点列表状态（自动探测，无「未探测」）', () => {
     }
   });
 
+  it('结果 5 分钟内复用：换页与切回前台不重探；过期后重探并保留上次结果', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      probeResponse = () => ({
+        probedAt: Math.floor(Date.now() / 1000),
+        nodes: NODES.map((item) => ({
+          id: item.id,
+          reachable: true,
+          route: 'direct',
+          via: 'tcp',
+          error: null,
+          lastSeenAt: Math.floor(Date.now() / 1000),
+        })),
+      });
+      const { router } = renderApp('/hubs');
+      await waitFor(() => expect(screen.getAllByText('在线').length).toBeGreaterThanOrEqual(3));
+      expect(probeCalls).toBe(3);
+
+      await act(async () => {
+        vi.advanceTimersByTime(4 * 60_000);
+        await router.navigate({ to: '/' });
+        await router.navigate({ to: '/hubs' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await screen.findByRole('table');
+      expect(probeCalls).toBe(3);
+
+      probeMode = 'pending';
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() => expect(probeCalls).toBe(6));
+      const table = screen.getByRole('table');
+      expect(within(table).getAllByText('在线')).toHaveLength(3);
+      expect(within(table).queryByText('探测中…')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('离线节点按 60/120/240 秒复核 3 次后停手，换页不重新计数', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { router } = renderApp('/hubs');
+      await waitFor(() => expect(screen.getAllByText('离线')).not.toHaveLength(0));
+      for (const [delay, expected] of [
+        [60_000, 2],
+        [120_000, 3],
+        [240_000, 4],
+      ] as const) {
+        await act(async () => {
+          vi.advanceTimersByTime(delay);
+        });
+        await waitFor(() => expect(probeCountsById['dead-node']).toBe(expected));
+      }
+
+      await act(async () => {
+        await router.navigate({ to: '/' });
+        await router.navigate({ to: '/hubs' });
+        vi.advanceTimersByTime(60_000);
+      });
+      await screen.findByRole('table');
+      expect(probeCountsById['dead-node']).toBe(4);
+      // 在线节点距首探已超过 5 分钟，换页时重探一次
+      expect(probeCountsById['x86-2']).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('多个离线节点支持通过「清理离线节点」抽屉勾选并用 L3 数量确认逐台串行删除（#256）', async () => {
     await renderHubs();
     await screen.findAllByText('离线');

@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import type { Node, NodeAccessCert, NodeAccessMode } from '@khc/contracts';
 import { fmt, zh } from '../i18n/zh';
 import { Truncate, type Tone } from '../ui';
@@ -173,26 +172,22 @@ export function formatCertMetric(input: {
   };
 }
 
-/** R5 统一连接方式单行：接入方式 + 主机 + 安全与证书说明（compact 模式只在异常/临期/明文时显式标出）。 */
+/** 节点卡的接入单行：地址 + 仅在异常、临期或明文时显式标出的安全说明。 */
 export function NodeAccessLine({
   hub,
   accessCert,
-  trailing,
-  compact = false,
 }: {
   hub: Pick<Node, 'accessMode' | 'endpoint' | 'domain'>;
   accessCert?: NodeAccessCert | null;
-  trailing?: ReactNode;
-  compact?: boolean;
 }) {
   const host = endpointHost(hub.endpoint) || hub.domain || '';
   const sec = accessSecurityInfo(hub, accessCert);
-  const showSec = !compact || sec.tone === 'warn' || sec.tone === 'danger';
+  const showSec = sec.tone === 'warn' || sec.tone === 'danger';
   return (
-    <div className="ui-access-line" title={compact && !showSec ? sec.text : undefined}>
+    <div className="ui-access-line" title={showSec ? undefined : sec.text}>
       <div className="ui-access-main">
-        {/* 节点卡上地址就是纯文字，只有 Tunnel 需要一个灰字前缀说明它不是直连地址 */}
-        {!compact || hub.accessMode === 'tunnel' ? (
+        {/* 地址就是纯文字，只有 Tunnel 需要一个灰字前缀说明它不是直连地址 */}
+        {hub.accessMode === 'tunnel' ? (
           <span className="ui-node-card-access-chip">{accessModeShortLabel(hub.accessMode)}</span>
         ) : null}
         {host ? (
@@ -201,10 +196,9 @@ export function NodeAccessLine({
           </span>
         ) : null}
       </div>
-      {showSec || trailing ? (
+      {showSec ? (
         <div className="ui-access-meta">
-          {showSec ? <span className={`ui-access-sec ui-access-sec--${sec.tone}`}>{sec.text}</span> : null}
-          {trailing ? <span className="ui-access-trailing">{trailing}</span> : null}
+          <span className={`ui-access-sec ui-access-sec--${sec.tone}`}>{sec.text}</span>
         </div>
       ) : null}
     </div>

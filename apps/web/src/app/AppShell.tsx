@@ -11,7 +11,6 @@ import {
   pushErrorNotice,
   InlineError,
   NavDrawer,
-  PageHeaderAccessoryContext,
   ToastContextProvider,
   ToastHost,
   TopNav,
@@ -32,6 +31,7 @@ import { ApiError } from '../data/client';
 import { matchHubPath, paths } from '../registry/routes';
 import { zh, fmt } from '../i18n/zh';
 import { useTheme } from './theme';
+import { useIsPhone } from './useIsPhone';
 import { HubChannelsProvider, HubHeaderStatus, HubReadOnlyNotice } from './HubChannelsProvider';
 import { BatchAgentUpgradeProvider } from './BatchAgentUpgradeProvider';
 import { TaskCenter } from './TaskCenter';
@@ -63,6 +63,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   const match = matchHubPath(pathname);
   const hubId = match?.hubId ?? '';
+  const isPhone = useIsPhone();
   // 工作区内由 HubChannelsProvider 的 /overview 统一回填 ['hubs', hubId]，此处不再单独发起 /nodes/:id。
   const hubQuery = useQuery({
     ...hubQueryOptions(hubId),
@@ -352,8 +353,9 @@ export default function AppShell({ children }: { children: ReactNode }) {
   ) : null;
 
   // 顶栏任务入口只在节点上下文渲染：全局页没有节点就没有数据源，隐藏而不是留一个禁用死按钮。
-  const topNav = (taskEntry?: ReactNode) => (
+  const topNav = (taskEntry?: ReactNode, status?: ReactNode) => (
     <TopNav
+      status={status}
       brand={zh.app.name}
       tabs={match ? hubPrimaryTabs : globalItems}
       tabsLabel={match ? zh.nav.currentHub : zh.app.name}
@@ -396,13 +398,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
         />
         {match ? (
           <HubChannelsProvider hubId={hubId} pathname={pathname}>
-            {topNav(<TaskCenter />)}
+            {topNav(<TaskCenter />, isPhone ? null : <HubHeaderStatus />)}
             <div className="ui-content ui-hub-content">
               {controlPlaneError}
               <HubReadOnlyNotice />
-              <PageHeaderAccessoryContext.Provider value={<HubHeaderStatus />}>
-                {children}
-              </PageHeaderAccessoryContext.Provider>
+              {isPhone ? (
+                <div className="ui-hub-status">
+                  <HubHeaderStatus />
+                </div>
+              ) : null}
+              {children}
             </div>
           </HubChannelsProvider>
         ) : (
