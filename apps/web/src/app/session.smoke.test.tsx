@@ -89,7 +89,8 @@ describe('会话过期回到登录页（S-01）', () => {
     await userEvent.type(await screen.findByLabelText('管理员口令'), 'dev-pass-1234');
     await userEvent.click(screen.getByRole('button', { name: '登录' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
-    expect(await screen.findByRole('heading', { name: '概览' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '切换节点：全部节点' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
     const providerErrors = consoleError.mock.calls.filter((call) => String(call[0]).includes('ToastProvider missing'));
     expect(providerErrors).toEqual([]);
     consoleError.mockRestore();

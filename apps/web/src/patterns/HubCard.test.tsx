@@ -51,15 +51,16 @@ function hub(patch: Partial<HubView> = {}): HubView {
   };
 }
 
-describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
+describe('HubCard（方案 C 两段式节点卡 · R2/R3/R5）', () => {
   it('域名接入：健康在线仅在首行展示状态圆点、不堆绿色「在线」胶囊；隐藏常态 HTTPS 赘述并通过 title 保留说明', () => {
     const { container } = render(<HubCard hub={hub()} phase="done" onOpen={() => {}} />);
 
     expect(container.querySelector('.ui-node-card-identity > .ui-dot-ok')).toBeTruthy();
     expect(container.querySelector('.ui-node-card-name')?.textContent).toBe('oracle-x86-2');
-    expect(container.querySelector('.ui-node-card-status')).toBeNull();
+    // Peer 部分离线：节点在线、状态点保持绿色，右上给一个柔和琥珀徽标
+    expect(container.querySelector('.ui-node-card-badge.is-warn')?.textContent).toBe('Peer 离线');
     expect(container.querySelector('.ui-node-card-identity .sr-only')?.textContent).toBe('在线');
-    expect(container.querySelector('.ui-node-card-access-chip')?.textContent).toBe('域名');
+    expect(container.querySelector('.ui-node-card-access-chip')).toBeNull();
     expect(container.querySelector('.ui-access-host')?.textContent).toBe('hub.example.com');
     expect(container.querySelector('.ui-access-sec')).toBeNull();
     expect(container.querySelector('.ui-access-line')?.getAttribute('title')).toBe(
@@ -72,7 +73,7 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
     expect(text).toContain('Peer');
     expect(text).toContain('1/2');
     expect(text).toContain('转发');
-    expect(text).toContain('1 张 · 63 天');
+    expect(text).toContain('证书1 张');
   });
 
   it('Tunnel、IP 明文与临期接入证书：Tunnel 省略常规提示，IP 明文与临期证书行内警告', () => {
@@ -130,7 +131,7 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
         onOpen={() => {}}
       />,
     );
-    expect(ip.container.querySelector('.ui-node-card-access-chip')?.textContent).toBe('IP 直连');
+    expect(ip.container.querySelector('.ui-node-card-access-chip')).toBeNull();
     expect(ip.container.querySelector('.ui-access-host')?.textContent).toBe('203.0.113.8:8443');
     expect(ip.container.querySelector('.ui-access-sec--warn')?.textContent).toBe(
       'HTTP 明文 · 无接入证书',
@@ -186,7 +187,7 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
     expect(container.textContent).not.toContain('—');
   });
 
-  it('R3：可达节点应用全部离线时标红「N 个离线」并亮 warn 边框', () => {
+  it('R3：可达节点应用全部离线时只有右上徽标标红，微指标保持中性', () => {
     const { container } = render(
       <HubCard
         hub={hub({
@@ -209,8 +210,11 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
       />,
     );
 
-    expect(container.querySelector('.ui-node-card')?.className).toContain('ui-node-card--warn');
-    expect(container.querySelector('.ui-node-stat-val.is-danger')?.textContent).toBe('3 个离线');
+    expect(container.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('attention');
+    expect(container.querySelector('.ui-node-card-identity > .ui-dot-ok')).toBeTruthy();
+    expect(container.querySelector('.ui-node-card-badge.is-danger')?.textContent).toBe('应用异常');
+    expect(container.querySelectorAll('.ui-node-card .is-danger').length).toBe(1);
+    expect(container.querySelector('.ui-node-stat-val')?.textContent).toBe('3 个离线');
   });
 
   it('R3：节点本身离线或探测中时，只显示中性总数，不伪造 0 / N 或红色离线', () => {
@@ -235,11 +239,11 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
       />,
     );
 
-    expect(offline.container.querySelector('.ui-node-card')?.className).toContain(
-      'ui-node-card--offline',
-    );
-    expect(offline.container.querySelector('.ui-node-card-status.is-danger')?.textContent).toBe('离线');
-    expect(offline.container.querySelector('.ui-node-stat-val.is-danger')).toBeNull();
+    expect(offline.container.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('offline');
+    // 离线的红色由状态点承担，徽标用中性灰
+    expect(offline.container.querySelector('.ui-node-card-identity > .ui-dot-danger')).toBeTruthy();
+    expect(offline.container.querySelector('.ui-node-card-badge.is-neutral')?.textContent).toBe('离线');
+    expect(offline.container.querySelector('.ui-node-card .is-danger')).toBeNull();
     expect(offline.container.textContent).not.toContain('0/3');
     expect(offline.container.textContent).not.toContain('3 个离线');
 
@@ -252,8 +256,8 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
         onOpen={() => {}}
       />,
     );
-    expect(probing.container.querySelector('.ui-node-card-status')?.textContent).toBe('探测中…');
-    expect(probing.container.querySelector('.ui-node-stat-val.is-danger')).toBeNull();
+    expect(probing.container.querySelector('.ui-node-card-badge')?.textContent).toBe('探测中…');
+    expect(probing.container.querySelector('.ui-node-card .is-danger')).toBeNull();
   });
 
   it('整卡链接可点击打开节点详情', () => {
@@ -265,7 +269,7 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('U4 + B2 节点到期与位置：>30 天显示具体日期、1–30 天黄框警告、≤0 天标红，支持位置标签', () => {
+  it('节点到期与位置：健康卡右侧显示位置，临期换成唯一徽标，被占位时退到微指标', () => {
     const cleanPeers = {
       online: 2,
       total: 2,
@@ -297,13 +301,13 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
       />,
     );
     expect(far.container.querySelector('.ui-node-card-location')?.textContent).toBe('日本 · 东京');
-    expect(far.container.querySelector('.ui-expiry-chip--neutral')?.textContent).toBe('到期 2099-01-01');
-    expect(far.container.querySelector('.ui-node-card--warn')).toBeNull();
+    expect(far.container.querySelector('.ui-expiry-chip')).toBeNull();
+    expect(far.container.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('ok');
     cleanup();
 
     const soonMonth = render(
       <HubCard
-        hub={hub({ expiresAt: '2026-12-25' })}
+        hub={hub({ expiresAt: '2026-12-25', projection: baseProjection({ peers: cleanPeers }) })}
         phase="done"
         hasWarn
         expirySlot={<NodeExpiryChip expiresAt="2026-12-25" daysLeft={20} />}
@@ -311,12 +315,12 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
       />,
     );
     expect(soonMonth.container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 20 天');
-    expect(soonMonth.container.querySelector('.ui-node-card--warn')).toBeTruthy();
+    expect(soonMonth.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
     cleanup();
 
     const soon = render(
       <HubCard
-        hub={hub({ expiresAt: '2026-12-01' })}
+        hub={hub({ expiresAt: '2026-12-01', projection: baseProjection({ peers: cleanPeers }) })}
         phase="done"
         hasWarn
         expirySlot={<NodeExpiryChip expiresAt="2026-12-01" daysLeft={7} />}
@@ -324,12 +328,12 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
       />,
     );
     expect(soon.container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 7 天');
-    expect(soon.container.querySelector('.ui-node-card--warn')).toBeTruthy();
+    expect(soon.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
     cleanup();
 
     const expired = render(
       <HubCard
-        hub={hub({ expiresAt: '2026-11-10' })}
+        hub={hub({ expiresAt: '2026-11-10', projection: baseProjection({ peers: cleanPeers }) })}
         phase="done"
         hasWarn
         expirySlot={<NodeExpiryChip expiresAt="2026-11-10" daysLeft={-2} />}
@@ -339,6 +343,20 @@ describe('HubCard（三行紧凑节点卡 · R2/R3/R5）', () => {
     expect(expired.container.querySelector('.ui-expiry-chip--danger')?.textContent).toBe(
       '已过期 2 天',
     );
-    expect(expired.container.querySelector('.ui-node-card--warn')).toBeTruthy();
+    expect(expired.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
+    cleanup();
+
+    const offlineSoon = render(
+      <HubCard
+        hub={hub({ status: 'offline', expiresAt: '2026-12-01' })}
+        phase="done"
+        hasWarn
+        expiryDaysLeft={7}
+        expirySlot={<NodeExpiryChip expiresAt="2026-12-01" daysLeft={7} />}
+        onOpen={() => {}}
+      />,
+    );
+    expect(offlineSoon.container.querySelector('.ui-expiry-chip')).toBeNull();
+    expect(offlineSoon.container.querySelector('.ui-node-card-stats')?.textContent).toContain('到期7 天');
   });
 });

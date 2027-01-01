@@ -137,7 +137,7 @@ describe('AppShell 与页面渲染', () => {
     await renderRoute('/');
     expect(await screen.findByText(PANEL_LABEL_TEXT)).toBeTruthy();
     expect((await screen.findAllByText('tyo-1')).length).toBeGreaterThan(0);
-    expect(await screen.findByRole('heading', { name: '节点' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '1 台节点全部在线' })).toBeTruthy();
   });
 
   it('概览页打开只发 /nodes + /certs/expiring + 按节点 /nodes/:id/probe，不再拉取 /certs', async () => {

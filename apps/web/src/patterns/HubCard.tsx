@@ -3,7 +3,7 @@ import { QueryClientContext } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { preloadHrefIntent, useIntentPreload } from '../data/intentPreload';
 import { hubNotInstalled, hubStatusView, type HubProbePhase, type HubView } from '../data/useHubProbe';
-import { zh } from '../i18n/zh';
+import { fmt, zh } from '../i18n/zh';
 import { paths } from '../registry/routes';
 import { StatusDot, Truncate } from '../ui';
 import {
@@ -12,7 +12,6 @@ import {
   formatRatioMetric,
   type RatioMetric,
 } from './NodePresentation';
-import { isExpiringSoon } from '../registry/thresholds';
 
 interface HubCardProps {
   hub: HubView;
@@ -22,30 +21,21 @@ interface HubCardProps {
   expirySlot?: ReactNode;
   /** #254：可升级提示标签插槽（仅在线且落后最新版本时传入） */
   upgradeSlot?: ReactNode;
-  /** U4：节点是否处于临期/已过期告警状态，用于卡片边框高亮 */
+  /** U4：节点是否处于临期/已过期状态；为 true 时到期标签参与右上徽标的挑选 */
   hasWarn?: boolean;
+  /** 到期剩余天数：右上徽标被别的问题占用时，退到底部微指标里 */
+  expiryDaysLeft?: number | null;
 }
 
-function RatioValue({ metric }: { metric: RatioMetric }) {
-  if (metric.kind === 'all-offline') {
-    return <span className="ui-node-stat-val is-danger">{metric.text}</span>;
-  }
-  if (metric.kind === 'total-only') {
-    return <span className="ui-node-stat-val num">{metric.text}</span>;
-  }
-  return (
-    <span className={`ui-node-stat-val num${metric.tone === 'warn' ? ' is-warn' : ''}`}>
-      {metric.online}
-      <small className="ui-node-stat-den">/{metric.total}</small>
-    </span>
-  );
+function ratioContent(metric: RatioMetric): ReactNode {
+  if (metric.kind !== 'ratio') return metric.text;
+  return `${metric.online}/${metric.total}`;
 }
 
 /**
- * 首页三行紧凑节点卡片（R2/R3/R5 口径与节点概况页完全同源）：
- * 1. 身份行：状态点 + 节点名 + 服务商/位置 + 可选到期标签 + 仅在非健康在线时展示的状态徽标；
- * 2. 接入行（R5）：20px 接入方式标签 + 等宽主机 + 仅异常/临期/明文时显式安全提示；
- * 3. 承载底栏（R2/R3）：单行紧凑计数胶囊（应用 / Peer / 转发 / 证书）。
+ * 首页节点卡（方案 C，两段式纯白）：
+ * 1. 上段：连通性状态点 + 节点名 + 右侧地区/厂商；有问题时右侧换成唯一一个徽标；接入地址一行。
+ * 2. 下段：小标签在上、数值在下的微指标列，颜色一律中性（红色只给徽标）。
  */
 export function HubCard({
   hub,
@@ -54,6 +44,7 @@ export function HubCard({
   expirySlot,
   upgradeSlot,
   hasWarn = false,
+  expiryDaysLeft = null,
 }: HubCardProps) {
   const status = hubStatusView(hub, phase);
   const reachable = hub.probed ? hub.status === 'online' : null;
@@ -79,85 +70,53 @@ export function HubCard({
   const forwardsTotal = projection ? projection.forwards.total : (summary?.forwards ?? 0);
   const certMetric = projection ? formatCertMetric(projection.certs) : null;
 
-  const stats: Array<{ key: string; label: string; tone?: 'warn' | 'danger'; content: ReactNode }> = [];
-  if (appsMetric) {
-    stats.push({
-      key: 'apps',
-      label: zh.overview.pillApps,
-      tone:
-        appsMetric.kind === 'all-offline'
-          ? 'danger'
-          : appsMetric.kind === 'ratio' && appsMetric.tone === 'warn'
-            ? 'warn'
-            : undefined,
-      content: <RatioValue metric={appsMetric} />,
-    });
-  }
-  if (peersMetric) {
-    stats.push({
-      key: 'peers',
-      label: zh.overview.pillPeers,
-      tone:
-        peersMetric.kind === 'all-offline'
-          ? 'danger'
-          : peersMetric.kind === 'ratio' && peersMetric.tone === 'warn'
-            ? 'warn'
-            : undefined,
-      content: <RatioValue metric={peersMetric} />,
-    });
-  }
-  if (forwardsTotal > 0) {
-    stats.push({
-      key: 'forwards',
-      label: zh.overview.pillForwards,
-      content: <span className="ui-node-stat-val num">{forwardsTotal}</span>,
-    });
-  }
+  const notInstalled = hubNotInstalled(hub);
+  const isHealthyOnline = !notInstalled && reachable === true && status.tone === 'ok';
+  const accessCert = projection?.accessCert;
+
+  // 右上角只放一个徽标，按严重程度挑第一个；接入证书的问题由地址下方那一行表达，不占徽标。
+  const badge = ((): { tone: 'neutral' | 'warn' | 'danger' | 'slot'; node: ReactNode; kind: string } | null => {
+    if (!isHealthyOnline) return { kind: 'status', tone: 'neutral', node: status.label };
+    if ((projection?.apps.issues.length ?? 0) > 0 || appsMetric?.kind === 'all-offline') {
+      return { kind: 'app', tone: 'danger', node: zh.overview.todoAppIssueBadge };
+    }
+    if ((projection?.peers.offline.length ?? 0) > 0 || peersMetric?.kind === 'all-offline') {
+      return { kind: 'peer', tone: 'warn', node: zh.overview.nodeCardPeerOffline };
+    }
+    if (hasWarn && expirySlot) return { kind: 'expiry', tone: 'slot', node: expirySlot };
+    if (certMetric && certMetric.tone !== 'neutral') {
+      return {
+        kind: 'cert',
+        tone: certMetric.tone,
+        node: fmt(zh.overview.nodeCardCertBadge, { days: certMetric.daysText ?? '' }),
+      };
+    }
+    if (upgradeSlot) return { kind: 'upgrade', tone: 'slot', node: upgradeSlot };
+    return null;
+  })();
+
+  const stats: Array<{ key: string; label: string; value: ReactNode }> = [];
+  if (appsMetric) stats.push({ key: 'apps', label: zh.overview.pillApps, value: ratioContent(appsMetric) });
+  if (peersMetric) stats.push({ key: 'peers', label: zh.overview.pillPeers, value: ratioContent(peersMetric) });
+  if (forwardsTotal > 0) stats.push({ key: 'forwards', label: zh.overview.pillForwards, value: forwardsTotal });
   if (certMetric) {
     stats.push({
       key: 'certs',
       label: zh.overview.pillCerts,
-      tone: certMetric.tone === 'danger' ? 'danger' : certMetric.tone === 'warn' ? 'warn' : undefined,
-      content: (
-        <span
-          className={`ui-node-stat-val num${
-            certMetric.tone === 'danger'
-              ? ' is-danger'
-              : certMetric.tone === 'warn'
-                ? ' is-warn'
-                : ''
-          }`}
-        >
-          {certMetric.count}
-          <small className="ui-node-stat-den">
-            {' 张'}
-            {certMetric.daysText ? ` · ${certMetric.daysText}` : ''}
-          </small>
-        </span>
-      ),
+      value: fmt(zh.overview.certMetricCount, { count: certMetric.count }),
     });
   }
-
-  const notInstalled = hubNotInstalled(hub);
-  const isOffline = hub.probed && hub.status === 'offline' && !notInstalled;
-  const isHealthyOnline = !notInstalled && reachable === true && status.tone === 'ok';
-  const accessCert = projection?.accessCert;
-  const hasNodeWarn =
-    !isOffline &&
-    (hasWarn ||
-      (reachable === true &&
-        ((projection?.apps.issues.length ?? 0) > 0 ||
-          (projection?.peers.offline.length ?? 0) > 0 ||
-          (projection?.certs.expiring.length ?? 0) > 0 ||
-          accessCert?.tlsState === 'failed' ||
-          isExpiringSoon(accessCert?.daysLeft))));
-
-  const cardClass = [
-    'ui-node-card',
-    isOffline ? 'ui-node-card--offline' : hasNodeWarn ? 'ui-node-card--warn' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  // 到期徽标被离线、应用异常等占位时，临期信息退到微指标里，避免丢失。
+  if (hasWarn && expiryDaysLeft !== null && badge?.kind !== 'expiry') {
+    stats.push({
+      key: 'expiry',
+      label: zh.overview.nodeCardExpiryLabel,
+      value:
+        expiryDaysLeft < 0
+          ? fmt(zh.overview.nodeCardExpiredDays, { days: Math.abs(expiryDaysLeft) })
+          : fmt(zh.overview.nodeCardDays, { days: expiryDaysLeft }),
+    });
+  }
 
   const targetHref = notInstalled
     ? `${paths.hubSection(hub.id, 'settings')}?action=install`
@@ -179,10 +138,16 @@ export function HubCard({
   });
 
   const metaLine = [hub.provider?.trim(), hub.location?.trim()].filter(Boolean).join(' · ');
+  const state = !isHealthyOnline
+    ? 'inactive'
+    : badge && badge.kind !== 'upgrade'
+      ? 'attention'
+      : 'ok';
 
   return (
     <a
-      className={cardClass}
+      className="ui-node-card"
+      data-state={hub.probed && hub.status === 'offline' && !notInstalled ? 'offline' : state}
       href={targetHref}
       onPointerEnter={intent.onPointerEnter}
       onPointerLeave={intent.onPointerLeave}
@@ -195,54 +160,43 @@ export function HubCard({
         onOpen();
       }}
     >
-      <div className="ui-node-card-body">
-        <div className="ui-node-card-main">
-          <div className="ui-node-card-identity">
-            <StatusDot tone={status.tone} pulse={phase === 'probing' && !hub.probed && !notInstalled} />
-            <span className="ui-node-card-name">
-              <Truncate text={hub.name} />
-            </span>
-            {metaLine ? (
-              <span className="ui-node-card-location" title={metaLine}>
-                {metaLine}
-              </span>
-            ) : null}
-            {expirySlot || upgradeSlot || !isHealthyOnline ? (
-              <div className="ui-node-card-badges">
-                {expirySlot}
-                {upgradeSlot}
-                {isHealthyOnline ? (
-                  <span className="sr-only">{status.label}</span>
-                ) : (
-                  <span className={`ui-node-card-status is-${status.tone}`}>
-                    <span>{status.label}</span>
-                  </span>
-                )}
-              </div>
+      <div className="ui-node-card-main">
+        <div className="ui-node-card-identity">
+          <StatusDot tone={status.tone} pulse={phase === 'probing' && !hub.probed && !notInstalled} />
+          <span className="ui-node-card-name">
+            <Truncate text={hub.name} />
+          </span>
+          <span className="ui-node-card-side">
+            {badge === null ? (
+              metaLine ? (
+                <span className="ui-node-card-location" title={metaLine}>
+                  {metaLine}
+                </span>
+              ) : null
+            ) : badge.tone === 'slot' ? (
+              badge.node
             ) : (
-              <span className="sr-only">{status.label}</span>
+              <span className={`ui-node-card-badge is-${badge.tone}`}>{badge.node}</span>
             )}
-          </div>
-          <NodeAccessLine hub={hub} accessCert={accessCert} compact />
+          </span>
+          {badge?.kind === 'status' ? null : <span className="sr-only">{status.label}</span>}
         </div>
+        <NodeAccessLine hub={hub} accessCert={accessCert} compact />
+      </div>
 
-        <div className="ui-node-card-stats">
-          {notInstalled ? (
-            <span className="ui-muted ui-node-stat-empty">{zh.overview.nodeCardInstallAgent}</span>
-          ) : stats.length > 0 ? (
-            stats.map((stat) => (
-              <div
-                className={`ui-node-stat${stat.tone === 'danger' ? ' is-danger' : stat.tone === 'warn' ? ' is-warn' : ''}`}
-                key={stat.key}
-              >
-                <span className="ui-node-stat-label">{stat.label}</span>
-                {stat.content}
-              </div>
-            ))
-          ) : (
-            <span className="ui-muted ui-node-stat-empty">{zh.overview.nodeCardNoServices}</span>
-          )}
-        </div>
+      <div className="ui-node-card-stats">
+        {notInstalled ? (
+          <span className="ui-node-stat-empty">{zh.overview.nodeCardInstallAgent}</span>
+        ) : stats.length > 0 ? (
+          stats.map((stat) => (
+            <div className="ui-node-stat" key={stat.key}>
+              <span className="ui-node-stat-label">{stat.label}</span>
+              <span className="ui-node-stat-val num">{stat.value}</span>
+            </div>
+          ))
+        ) : (
+          <span className="ui-node-stat-empty">{zh.overview.nodeCardNoServices}</span>
+        )}
       </div>
     </a>
   );

@@ -20,7 +20,7 @@ async function renderOverview() {
 }
 
 describe('OverviewPage（首页概览 · U2）', () => {
-  it('零 /certs 请求，并发 GET /nodes + GET /certs/expiring + 按节点 /nodes/:id/probe；展示分诊芯片与动态 KPI', async () => {
+  it('零 /certs 请求，并发 GET /nodes + GET /certs/expiring + 按节点 /nodes/:id/probe；展示待办条目与状态标题', async () => {
     const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -169,7 +169,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(triageText).toContain('wild-cert');
     expect(triageText).not.toContain('down-node ·');
 
-    expect(screen.getByRole('heading', { name: '节点' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('1 台在线，1 台离线');
 
     fireEvent.click(screen.getByText('wild-cert'));
     await waitFor(() => {
@@ -178,7 +178,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     });
   });
 
-  it('R2：无 Peer、无应用、无待办时隐藏对应 KPI 与分诊条', async () => {
+  it('R2：无 Peer、无应用、无待办时摘要不出 0 项，也不出待办卡', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -239,15 +239,16 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     const { container } = await renderOverview();
-    expect(await screen.findByText('在线节点')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '1 台节点全部在线' })).toBeTruthy();
     expect(screen.getByText('clean.example.dev')).toBeTruthy();
-    expect(screen.queryByText('应用在线')).toBeNull();
-    expect(screen.queryByText('Peer 在线')).toBeNull();
+    const summary = container.querySelector('.ui-page-summary')?.textContent ?? '';
+    expect(summary).toContain('最近探测');
+    expect(summary).not.toMatch(/应用|Peer|转发|证书/);
     expect(screen.queryByText('需要处理')).toBeNull();
     expect(container.querySelector('.ui-triage-strip')).toBeNull();
   });
 
-  it('0 节点空态：只显示「添加第一个节点」引导，不显示 0 指标卡', async () => {
+  it('0 节点空态：只显示「添加第一个节点」引导，不显示摘要与 0 指标', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -260,9 +261,9 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     const { container } = await renderOverview();
-    expect(await screen.findByText('还没有节点')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '添加第一个节点' })).toBeTruthy();
-    expect(container.querySelector('.ui-overview-strip')).toBeNull();
+    expect(await screen.findByRole('button', { name: '添加第一个节点' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('还没有节点');
+    expect(container.querySelector('.ui-page-summary')).toBeNull();
   });
 
   it('异常态：GET /nodes 失败显示重试且不发 probe；单节点 probe 失败显示状态探测失败横幅', async () => {
@@ -435,11 +436,12 @@ describe('OverviewPage（首页概览 · U2）', () => {
 
     const { container } = await renderOverview();
     expect(await screen.findByText('到期剩 5 天')).toBeTruthy();
-    expect(screen.getByText('已过期 3 天')).toBeTruthy();
+    expect(screen.getByText('已过期 3 天', { selector: '.ui-node-stat-val' })).toBeTruthy();
     expect(container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 5 天');
-    expect(container.querySelector('.ui-expiry-chip--danger')?.textContent).toBe('已过期 3 天');
-    expect(container.querySelectorAll('.ui-node-card--warn').length).toBe(1);
-    expect(container.querySelectorAll('.ui-node-card--offline').length).toBe(1);
+    // 离线卡的唯一徽标给「离线」，到期信息退到微指标
+    expect(container.querySelector('.ui-expiry-chip--danger')).toBeNull();
+    expect(container.querySelectorAll('.ui-node-card[data-state="attention"]').length).toBe(1);
+    expect(container.querySelectorAll('.ui-node-card[data-state="offline"]').length).toBe(1);
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(triage).toContain('即将到期');
     expect(triage).toContain('节点到期剩 5 天');
@@ -447,7 +449,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(triage).toContain('节点已过期 3 天');
   });
 
-  it('探测未返回时 KPI 使用中性汇总标签，探测完成后切换为实时在线标签', async () => {
+  it('探测未返回时标题与摘要保持中性，探测完成后切换为实测值', async () => {
     let resolveProbe: (value: Response) => void = () => {};
     vi.stubGlobal(
       'fetch',
@@ -494,13 +496,10 @@ describe('OverviewPage（首页概览 · U2）', () => {
 
     const { container } = await renderOverview();
     await screen.findAllByText('node-1');
-    const stripBefore = container.querySelector('.ui-overview-strip')?.textContent ?? '';
-    expect(stripBefore).toContain('节点');
-    expect(stripBefore).toContain('应用');
-    expect(stripBefore).toContain('Peer');
-    expect(stripBefore).not.toContain('在线节点');
-    expect(stripBefore).not.toContain('应用在线');
-    expect(stripBefore).not.toContain('Peer 在线');
+    const heading = () => screen.getByRole('heading', { level: 1 }).textContent ?? '';
+    const summary = () => container.querySelector('.ui-page-summary')?.textContent ?? '';
+    expect(heading()).toBe('正在探测节点…');
+    expect(summary()).not.toMatch(/\d+\/\d+/);
 
     resolveProbe(
       json({
@@ -531,14 +530,13 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     await waitFor(() => {
-      const stripAfter = container.querySelector('.ui-overview-strip')?.textContent ?? '';
-      expect(stripAfter).toContain('在线节点');
-      expect(stripAfter).toContain('应用在线');
-      expect(stripAfter).toContain('Peer 在线');
+      expect(heading()).toBe('1 台节点全部在线');
+      expect(summary()).toContain('应用 2/2');
+      expect(summary()).toContain('Peer 1/1');
     });
   });
 
-  it('B2：节点展示主机位置，提前 30 天内进入「需要处理」，>30 天展示具体日期且不告警', async () => {
+  it('B2：节点展示主机位置，提前 30 天内进入「需要处理」，>30 天不在卡片上提示', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -651,12 +649,11 @@ describe('OverviewPage（首页概览 · U2）', () => {
 
     const { container } = await renderOverview();
     expect(await screen.findByText('到期剩 20 天')).toBeTruthy();
-    expect(screen.getByText('到期 2027-08-15')).toBeTruthy();
-    expect(screen.getByText('日本 · 东京')).toBeTruthy();
     expect(screen.getByText('新加坡')).toBeTruthy();
     expect(container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 20 天');
-    expect(container.querySelector('.ui-expiry-chip--neutral')?.textContent).toBe('到期 2027-08-15');
-    expect(container.querySelectorAll('.ui-node-card--warn').length).toBe(1);
+    // 未临期的到期日不占卡片右上角
+    expect(screen.queryByText('到期 2027-08-15')).toBeNull();
+    expect(container.querySelectorAll('.ui-node-card[data-state="attention"]').length).toBe(1);
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(triage).toContain('warn30-node');
     expect(triage).toContain('节点到期剩 20 天');
@@ -749,7 +746,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     // fast 先行完成并显示在线，而 slow 仍处于探测中
     expect(await screen.findByText('在线')).toBeTruthy();
     expect(screen.getByText('探测中…')).toBeTruthy();
-    expect(container.querySelector('.ui-overview-strip')?.textContent).toContain('在线节点');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('正在探测节点…');
     expect(probeCounts).toEqual({ fast: 1, slow: 1 });
 
     // 慢节点返回离线后独立更新，绝不重探 fast
@@ -771,7 +768,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(probeCounts).toEqual({ fast: 1, slow: 1 });
   });
 
-  it('#216 渐进期间快节点先报离线而慢节点尚在探测时，顶部 KPI 不误报「全部离线」', async () => {
+  it('#216 渐进期间快节点先报离线而慢节点尚在探测时，状态标题不误报「全部离线」', async () => {
     let resolveSlow!: (res: Response) => void;
     vi.stubGlobal(
       'fetch',
@@ -847,9 +844,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(await screen.findByText('离线')).toBeTruthy();
     expect(screen.getAllByText('探测中…').length).toBeGreaterThan(0);
     expect(container.querySelector('.ui-hub-grid')?.textContent).toContain('探测中…');
-    const stripWhileProbing = container.querySelector('.ui-overview-strip')?.textContent ?? '';
-    expect(stripWhileProbing).toContain('节点');
-    expect(stripWhileProbing).not.toContain('2 个离线');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('0 台在线，1 台离线');
 
     resolveSlow(
       json({
@@ -865,7 +860,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
       }),
     );
     expect(await screen.findByText('在线')).toBeTruthy();
-    expect(container.querySelector('.ui-overview-strip')?.textContent).toContain('在线节点');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('1 台在线，1 台离线');
   });
 
   it('节点按名称稳定排序、分段筛选与搜索、待办超过 4 条折叠及顶栏切换 4 套配色', async () => {
@@ -1033,21 +1028,21 @@ describe('OverviewPage（首页概览 · U2）', () => {
     expect(container.querySelectorAll('.ui-triage-chip').length).toBe(4);
 
     // 状态分段筛选：需关注 / 离线 / 在线 / 全部
-    fireEvent.click(screen.getByRole('button', { name: '需关注 (2)' }));
+    fireEvent.click(screen.getByRole('button', { name: '需关注 2' }));
     expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
       'hk-down',
       'sg-warn',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: '离线 (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: '离线 1' }));
     expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
       'hk-down',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: '在线 (2)' }));
+    fireEvent.click(screen.getByRole('button', { name: '在线 2' }));
     expect(Array.from(container.querySelectorAll('.ui-node-card-name')).map((e) => e.textContent)).toEqual([
       'sg-warn',
       'tokyo-healthy',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: '全部 (3)' }));
+    fireEvent.click(screen.getByRole('button', { name: '全部 3' }));
 
     // 搜索框过滤与空态清除筛选
     const searchInput = screen.getByPlaceholderText('搜索节点、地区、域名或 IP…');
@@ -1197,7 +1192,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
       }),
     );
     await waitFor(() => {
-      expect(screen.getByText('离线 (1)')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '离线 1' })).toBeTruthy();
     });
     expect(readCardNames()).toEqual(expectedOrder);
 
@@ -1218,7 +1213,7 @@ describe('OverviewPage（首页概览 · U2）', () => {
       );
     }
     await waitFor(() => {
-      expect(screen.getByText('在线 (3)')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '在线 3' })).toBeTruthy();
     });
     expect(readCardNames()).toEqual(expectedOrder);
   });
