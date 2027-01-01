@@ -188,6 +188,25 @@ export function isSafeInternalPath(raw: string): boolean {
   return raw.startsWith('/') && !raw.startsWith('//') && !/[\x00-\x1f\x7f]/.test(raw);
 }
 
+/** 站内地址的悬停 / 聚焦预热（路由 chunk + 安全查询）；链接与菜单项共用。`to` 为 null 时不做任何事。 */
+export function useHrefPreload(to: string | null) {
+  const router = useRouter({ warn: false }) as
+    | { preloadRoute?: (opts: { href: string }) => Promise<unknown> }
+    | null
+    | undefined;
+  const queryClient = useContext(QueryClientContext) ?? null;
+  return useIntentPreload(() => {
+    if (to === null || !isSafeInternalPath(to)) return;
+    preloadHrefIntent(to, {
+      preloadRoute:
+        typeof router?.preloadRoute === 'function'
+          ? (opts) => router.preloadRoute!(opts)
+          : undefined,
+      queryClient,
+    });
+  });
+}
+
 /** 内部链接：拦截点击走客户端路由；外链新标签打开并带 ↗。 */
 export function Link({
   to,
@@ -199,24 +218,11 @@ export function Link({
   children,
 }: LinkProps) {
   const router = useRouter({ warn: false }) as
-    | {
-        navigate: (opts: { href: string }) => Promise<unknown>;
-        preloadRoute?: (opts: { href: string }) => Promise<unknown>;
-      }
+    | { navigate: (opts: { href: string }) => Promise<unknown> }
     | null
     | undefined;
-  const queryClient = useContext(QueryClientContext) ?? null;
   const safeInternal = !external && isSafeInternalPath(to);
-  const intent = useIntentPreload(() => {
-    if (!safeInternal) return;
-    preloadHrefIntent(to, {
-      preloadRoute:
-        typeof router?.preloadRoute === 'function'
-          ? (opts) => router.preloadRoute!(opts)
-          : undefined,
-      queryClient,
-    });
-  });
+  const intent = useHrefPreload(safeInternal ? to : null);
 
   if (external) {
     if (!isSafeExternalUrl(to)) {

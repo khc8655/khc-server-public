@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { IconName } from './icons';
-import { Button, Icon, StatusDot, type ButtonVariant, type ControlSize, type Tone } from './primitives';
+import { Button, Icon, StatusDot, useHrefPreload, type ButtonVariant, type ControlSize, type Tone } from './primitives';
 import { fmt, zh } from '../i18n/zh';
 import { isTopLayer, useOverlayLayer } from './overlayStack';
 
@@ -470,6 +470,8 @@ export interface MenuItem {
   swatch?: MenuSwatch;
   /** 状态圆点（节点切换列表）。 */
   dot?: Tone;
+  /** 点击后要去的站内地址：悬停或键盘聚焦该项时提前预热。 */
+  preloadHref?: string;
   /** 右侧次要文字（如在线状态）。 */
   meta?: string;
   /** 是否显示右侧勾选标记。 */
@@ -493,8 +495,55 @@ export interface MenuProps {
   align?: 'left' | 'right';
 }
 
+function MenuItemButton({
+  item,
+  autoFocusing,
+  onSelect,
+}: {
+  item: MenuItem;
+  /** 菜单打开时自动聚焦首项不代表用户意图，不触发预热。 */
+  autoFocusing: { current: boolean };
+  onSelect: () => void;
+}) {
+  const intent = useHrefPreload(item.disabled ? null : (item.preloadHref ?? null));
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      aria-checked={item.checked}
+      className={`ui-menu-item${item.danger ? ' is-danger' : ''}${item.checked ? ' is-checked' : ''}`}
+      disabled={item.disabled}
+      title={item.disabled ? item.disabledReason : undefined}
+      onPointerEnter={intent.onPointerEnter}
+      onPointerLeave={intent.onPointerLeave}
+      onPointerDown={intent.onPointerDown}
+      onFocus={(event) => {
+        if (!autoFocusing.current) intent.onFocus(event);
+      }}
+      onBlur={intent.onBlur}
+      onClick={onSelect}
+    >
+      {item.swatch ? (
+        <span className={`ui-menu-swatch ${MENU_SWATCH_CLASS[item.swatch]}`} aria-hidden="true" />
+      ) : item.dot ? (
+        <StatusDot tone={item.dot} />
+      ) : item.icon ? (
+        <Icon name={item.icon} size={14} />
+      ) : null}
+      <span className="ui-menu-item-label">{item.label}</span>
+      {item.meta ? <span className="ui-menu-item-meta">{item.meta}</span> : null}
+      {item.checked ? (
+        <span className="ui-menu-check" aria-hidden="true">
+          <Icon name="check" size={14} />
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }: MenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const autoFocusingRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -523,7 +572,9 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
     };
     window.addEventListener('scroll', onViewportChange, true);
     window.addEventListener('resize', onViewportChange);
+    autoFocusingRef.current = true;
     menu.querySelector<HTMLButtonElement>('.ui-menu-item:not(:disabled)')?.focus();
+    autoFocusingRef.current = false;
     return () => {
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('resize', onViewportChange);
@@ -555,33 +606,14 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'right' }
               {item.sectionLabel}
             </div>
           ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            aria-checked={item.checked}
-            className={`ui-menu-item${item.danger ? ' is-danger' : ''}${item.checked ? ' is-checked' : ''}`}
-            disabled={item.disabled}
-            title={item.disabled ? item.disabledReason : undefined}
-            onClick={() => {
+          <MenuItemButton
+            item={item}
+            autoFocusing={autoFocusingRef}
+            onSelect={() => {
               onSelect(item.id);
               onClose();
             }}
-          >
-            {item.swatch ? (
-              <span className={`ui-menu-swatch ${MENU_SWATCH_CLASS[item.swatch]}`} aria-hidden="true" />
-            ) : item.dot ? (
-              <StatusDot tone={item.dot} />
-            ) : item.icon ? (
-              <Icon name={item.icon} size={14} />
-            ) : null}
-            <span className="ui-menu-item-label">{item.label}</span>
-            {item.meta ? <span className="ui-menu-item-meta">{item.meta}</span> : null}
-            {item.checked ? (
-              <span className="ui-menu-check" aria-hidden="true">
-                <Icon name="check" size={14} />
-              </span>
-            ) : null}
-          </button>
+          />
         </Fragment>
       ))}
     </div>,

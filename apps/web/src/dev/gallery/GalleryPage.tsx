@@ -727,6 +727,7 @@ export default function GalleryPage() {
               hubs={SAMPLE_HUBS}
               activeHub={activeHub}
               onSelectHub={() => undefined}
+              hubHref={() => '#'}
               onBackToOverview={() => undefined}
               onOpenMenu={() => undefined}
               onOpenPalette={() => setPaletteOpen(true)}

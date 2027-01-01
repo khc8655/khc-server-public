@@ -317,15 +317,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
     }
   }
 
+  // 切换节点保持当前子路由；下拉项的预热与实际跳转用同一个地址。
+  const hubHref = useCallback(
+    (nextHubId: string) =>
+      match?.section ? paths.hubSection(nextHubId, match.section) : paths.hub(nextHubId),
+    [match?.section],
+  );
   const handleSelectHub = useCallback(
-    (nextHubId: string) => {
-      if (match?.section) {
-        void router.navigate({ href: paths.hubSection(nextHubId, match.section) });
-        return;
-      }
-      void router.navigate({ href: paths.hub(nextHubId) });
-    },
-    [match?.section, router],
+    (nextHubId: string) => void router.navigate({ href: hubHref(nextHubId) }),
+    [hubHref, router],
   );
 
   const toastApi = useMemo(
@@ -360,6 +360,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       hubs={navHubs}
       activeHub={activeHub}
       onSelectHub={handleSelectHub}
+      hubHref={hubHref}
       onBackToOverview={() => void router.navigate({ href: paths.overview })}
       onOpenMenu={() => setMobileOpen(true)}
       onOpenPalette={() => setPaletteOpen(true)}

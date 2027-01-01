@@ -52,10 +52,13 @@ export function NodeSwitcher({
   activeHub,
   onSelectHub,
   onBackToOverview,
+  hubHref,
 }: {
   hubs: NavHub[];
   activeHub: NavHub | null;
   onSelectHub: (hubId: string) => void;
+  /** 切到某节点后落在哪个地址（预热用，与 onSelectHub 同口径）。 */
+  hubHref: (hubId: string) => string;
   onBackToOverview: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -74,13 +77,16 @@ export function NodeSwitcher({
   }, [open]);
 
   const items: MenuItem[] = [
-    ...(activeHub ? [{ id: BACK_TO_OVERVIEW_ID, label: zh.nav.backToOverview }] : []),
+    ...(activeHub
+      ? [{ id: BACK_TO_OVERVIEW_ID, label: zh.nav.backToOverview, preloadHref: '/' }]
+      : []),
     ...hubs.map((hub, index) => ({
       id: hub.id,
       label: hub.name,
       dot: hubStatusTone(hub.status),
       meta: hub.meta,
       checked: activeHub?.id === hub.id,
+      preloadHref: activeHub?.id === hub.id ? undefined : hubHref(hub.id),
       separatorBefore: index === 0 && Boolean(activeHub),
     })),
   ];
@@ -126,6 +132,7 @@ export interface TopNavProps {
   hubs: NavHub[];
   activeHub: NavHub | null;
   onSelectHub: (hubId: string) => void;
+  hubHref: (hubId: string) => string;
   onBackToOverview: () => void;
   onOpenMenu: () => void;
   onOpenPalette: () => void;
@@ -148,6 +155,7 @@ export function TopNav({
   hubs,
   activeHub,
   onSelectHub,
+  hubHref,
   onBackToOverview,
   onOpenMenu,
   onOpenPalette,
@@ -199,6 +207,7 @@ export function TopNav({
           hubs={hubs}
           activeHub={activeHub}
           onSelectHub={onSelectHub}
+          hubHref={hubHref}
           onBackToOverview={onBackToOverview}
         />
         <nav className="ui-topnav-tabs" aria-label={tabsLabel}>

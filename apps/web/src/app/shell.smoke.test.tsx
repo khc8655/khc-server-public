@@ -261,4 +261,36 @@ describe('AppShell 与页面渲染', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
     expect(await screen.findByRole('button', { name: '切换节点：全部节点' })).toBeTruthy();
   });
+
+  it('节点下拉悬停或键盘聚焦节点时预热目标页，打开菜单的自动聚焦不预热', async () => {
+    extraNodes = [buildNode('hub-2', 'node-2'), buildNode('hub-3', 'node-3')];
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const requested = (path: string) => fetchMock.mock.calls.some((call) => String(call[0]) === path);
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+    await renderRoute('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: '切换节点：全部节点' }));
+    const menu = await screen.findByRole('menu');
+    await pause();
+    // 首项 node-2 被自动聚焦，不能因此发请求
+    expect(requested('/api/v1/nodes/hub-2/overview')).toBe(false);
+
+    fireEvent.pointerEnter(within(menu).getByRole('menuitem', { name: /node-3/ }), { pointerType: 'mouse' });
+    await waitFor(() => expect(requested('/api/v1/nodes/hub-3/overview')).toBe(true));
+
+    fireEvent.focus(within(menu).getByRole('menuitem', { name: /tyo-1/ }));
+    await waitFor(() => expect(requested('/api/v1/nodes/tyo-1/overview')).toBe(true));
+  });
+
+  it('节点子页的下拉预热同一子路由的数据', async () => {
+    extraNodes = [buildNode('hub-2', 'node-2')];
+    const fetchMock = vi.mocked(globalThis.fetch);
+    await renderRoute('/hubs/tyo-1/sites');
+    fireEvent.click(await screen.findByRole('button', { name: '切换节点：tyo-1' }));
+    const menu = await screen.findByRole('menu');
+    fireEvent.pointerEnter(within(menu).getByRole('menuitem', { name: /node-2/ }), { pointerType: 'mouse' });
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.map((call) => String(call[0]))).toContain('/api/v1/nodes/hub-2/apps/caddy-site'),
+    );
+  });
 });
