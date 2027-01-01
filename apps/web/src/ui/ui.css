@@ -420,6 +420,10 @@
   white-space: nowrap;
 }
 
+.ui-truncate-end {
+  min-width: 0;
+}
+
 .ui-truncate-none {
   white-space: nowrap;
 }
@@ -4248,6 +4252,10 @@ div.ui-overview-empty {
 .ui-ops-nav-count {
   color: var(--text-3);
   font-size: var(--fs-xs);
+}
+
+.ui-ops-panel {
+  overflow: hidden;
 }
 
 .ui-ops-panel-h,
