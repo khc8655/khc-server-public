@@ -45,6 +45,8 @@ import {
   TaskRunningNote,
   hostOpsOfflineEmpty,
   isHostOpsTaskUnknown,
+  OpsPanel,
+  OpsSection,
 } from './Common';
 import { CONFIRM_SECONDS, cloneRules, validateRules } from './FirewallRulesEditor';
 import {
@@ -882,7 +884,88 @@ export function FirewallSegment({
   const summaryNode = <FirewallApplySummary fw={fw} listening={listening} keepPorts={keepPorts} />;
 
   return (
-    <Stack gap={3}>
+    <Stack gap={4}>
+      <OpsPanel
+        title={zh.hostOps.firewallTitle}
+        actions={
+          <>
+        <Button
+          label={zh.common.refresh}
+          icon="refresh"
+          loading={fw.loading}
+          disabled={disabled}
+          disabledReason={disabled ? zh.channels.controlFailed : undefined}
+          onClick={() => void fw.load()}
+        />
+        <Button
+          label={zh.hostOps.firewallRules.edit}
+          disabled={disabled || !fw.canEdit}
+          disabledReason={
+            disabled
+              ? zh.channels.controlFailed
+              : fw.readOnly
+                ? zh.hostOps.noPriv
+                : fw.unsupported
+                  ? zh.hostOps.firewallRules.unsupported
+                  : zh.hostOps.firewallRules.waitConfirmFirst
+          }
+          onClick={onOpenEdit}
+        />
+        <Button
+          label={zh.common.discard}
+          variant="ghost"
+          disabled={disabled || !fw.pendingApply || fw.awaiting}
+          disabledReason={
+            fw.awaiting ? zh.hostOps.firewallRules.waitConfirmFirst : zh.common.noChanges
+          }
+          onClick={fw.discardServer}
+        />
+        {fw.phase === 'waiting' ? (
+          <Button
+            label={fmt(zh.hostOps.firewallRules.confirmConnectionWithSeconds, {
+              seconds: String(fw.countdown),
+            })}
+            variant="primary"
+            loading={fw.confirming}
+            disabled={disabled}
+            disabledReason={disabled ? zh.channels.controlFailed : undefined}
+            onClick={() => void fw.confirm()}
+          />
+        ) : (
+          <Button
+            label={fw.applying ? zh.hostOps.firewallRules.applying : zh.hostOps.firewallRules.applyNow}
+            variant="primary"
+            loading={fw.applying}
+            disabled={disabled || !fw.pendingApply || !fw.canEdit || fw.applying}
+            disabledReason={
+              disabled
+                ? zh.channels.controlFailed
+                : !fw.pendingApply
+                  ? zh.common.noChanges
+                  : fw.readOnly
+                    ? zh.hostOps.noPriv
+                    : zh.hostOps.firewallRules.waitConfirmFirst
+            }
+            onClick={() => {
+              if (fw.closePublicSsh && !fw.serverClosePublicSsh) {
+                setVncConfirmed(false);
+                setCloseSshConfirmOpen(true);
+                return;
+              }
+              // 注册表 hostOps.fwApply = L2：应用前先确认变更摘要（#06）。
+              setApplyConfirmOpen(true);
+            }}
+          />
+        )}
+        {fw.rules.some((rule) => rule.locked) ? (
+          <HelpTip
+            content={zh.hostOps.firewallRules.lockedHint}
+            label={`${zh.hostOps.firewallRules.locked}${zh.common.help}`}
+          />
+        ) : null}
+          </>
+        }
+      >
       {fw.phase === 'waiting' ? (
         <div ref={waitingBannerRef}>
           <Banner
@@ -1005,7 +1088,7 @@ export function FirewallSegment({
       ) : null}
 
       {!fw.unsupported && !offlineNoCache && fw.loadedAt > 0 ? (
-        <Card
+        <OpsSection
           title={zh.hostOps.firewallRules.modeTitle}
           help={`${fw.mode === 'allowlist' ? zh.hostOps.firewallRules.modeAllowlistHint : zh.hostOps.firewallRules.modeOpenHint} ${zh.hostOps.firewallRules.allowHint}`}
           action={
@@ -1035,7 +1118,6 @@ export function FirewallSegment({
             ) : undefined
           }
         >
-          <Stack gap={3}>
             <Row gap={3} wrap align="center" justify="between">
               <Segmented
                 value={fw.mode}
@@ -1154,8 +1236,7 @@ export function FirewallSegment({
                 />
               </Stack>
             ) : null}
-          </Stack>
-        </Card>
+        </OpsSection>
       ) : null}
 
       {fw.pendingApply && fw.phase !== 'waiting' && fw.phase !== 'verifying' ? (
@@ -1189,82 +1270,7 @@ export function FirewallSegment({
         }
       />
 
-      <Row gap={2} wrap>
-        <Button
-          label={zh.common.refresh}
-          icon="refresh"
-          loading={fw.loading}
-          disabled={disabled}
-          disabledReason={disabled ? zh.channels.controlFailed : undefined}
-          onClick={() => void fw.load()}
-        />
-        <Button
-          label={zh.hostOps.firewallRules.edit}
-          disabled={disabled || !fw.canEdit}
-          disabledReason={
-            disabled
-              ? zh.channels.controlFailed
-              : fw.readOnly
-                ? zh.hostOps.noPriv
-                : fw.unsupported
-                  ? zh.hostOps.firewallRules.unsupported
-                  : zh.hostOps.firewallRules.waitConfirmFirst
-          }
-          onClick={onOpenEdit}
-        />
-        <Button
-          label={zh.common.discard}
-          variant="ghost"
-          disabled={disabled || !fw.pendingApply || fw.awaiting}
-          disabledReason={
-            fw.awaiting ? zh.hostOps.firewallRules.waitConfirmFirst : zh.common.noChanges
-          }
-          onClick={fw.discardServer}
-        />
-        {fw.phase === 'waiting' ? (
-          <Button
-            label={fmt(zh.hostOps.firewallRules.confirmConnectionWithSeconds, {
-              seconds: String(fw.countdown),
-            })}
-            variant="primary"
-            loading={fw.confirming}
-            disabled={disabled}
-            disabledReason={disabled ? zh.channels.controlFailed : undefined}
-            onClick={() => void fw.confirm()}
-          />
-        ) : (
-          <Button
-            label={fw.applying ? zh.hostOps.firewallRules.applying : zh.hostOps.firewallRules.applyNow}
-            variant="primary"
-            loading={fw.applying}
-            disabled={disabled || !fw.pendingApply || !fw.canEdit || fw.applying}
-            disabledReason={
-              disabled
-                ? zh.channels.controlFailed
-                : !fw.pendingApply
-                  ? zh.common.noChanges
-                  : fw.readOnly
-                    ? zh.hostOps.noPriv
-                    : zh.hostOps.firewallRules.waitConfirmFirst
-            }
-            onClick={() => {
-              if (fw.closePublicSsh && !fw.serverClosePublicSsh) {
-                setVncConfirmed(false);
-                setCloseSshConfirmOpen(true);
-                return;
-              }
-              // 注册表 hostOps.fwApply = L2：应用前先确认变更摘要（#06）。
-              setApplyConfirmOpen(true);
-            }}
-          />
-        )}
-        {fw.rules.some((rule) => rule.locked) ? (
-          <HelpTip
-            content={zh.hostOps.firewallRules.lockedHint}
-            label={`${zh.hostOps.firewallRules.locked}${zh.common.help}`}
-          />
-        ) : null}
-      </Row>
+      </OpsPanel>
 
       {!offlineNoCache && fw.liveRuleset ? (
         <AdvancedSection title={zh.hostOps.firewallRules.liveRulesetTitle}>

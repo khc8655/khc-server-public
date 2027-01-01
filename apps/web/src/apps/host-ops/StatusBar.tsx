@@ -1,8 +1,5 @@
-import type { ReactNode } from 'react';
-
 /**
- * 主机运维状态带（ui-redesign §4.3）：纯 CSS 横条，失败才变色、可下钻；
- * 右侧 action 槽位放诊断入口。
+ * 主机运维健康状态卡：一张白卡内按格分隔，只有异常格的数值变色、可下钻。
  */
 export interface StatusTile {
   key: string;
@@ -13,13 +10,7 @@ export interface StatusTile {
   onClick?: () => void;
 }
 
-export function StatusBar({
-  tiles,
-  action,
-}: {
-  tiles: StatusTile[];
-  action?: ReactNode;
-}) {
+export function StatusBar({ tiles }: { tiles: StatusTile[] }) {
   return (
     <div className="ui-statusbar">
       <div className="ui-statusbar-tiles">
@@ -45,7 +36,6 @@ export function StatusBar({
           ),
         )}
       </div>
-      {action ? <div className="ui-statusbar-action">{action}</div> : null}
     </div>
   );
 }

@@ -1145,12 +1145,14 @@ async function saveDraftWithPort(port: string, user: { click: (element: Element)
   await user.click(within(drawer).getByRole('button', { name: '保存' }));
 }
 
-describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯一抽屉）', () => {
+describe('主机运维页（左目录 + 健康卡 + 分段工作区卡 + 唯一抽屉）', () => {
   it('服务段实时列出 running/failed 单元，日志进抽屉、重启 L2 确认、受保护单元禁用', async () => {
     await renderRoute('/hubs/tyo-1/ops');
     // 本文件首个用例带冷启动，回落路径又是两次顺序请求（catalog → list），CI 上会超过默认 1s。
     expect(await screen.findAllByText('caddy.service', undefined, { timeout: 5000 })).toBeTruthy();
-    expect(screen.getByText('Agent 连接')).toBeTruthy();
+    // 健康卡 5 格：连接状态在页头，不再重复占一格
+    expect(screen.queryByText('Agent 连接')).toBeNull();
+    await waitFor(() => expect(document.querySelectorAll('.ui-statusbar-tile').length).toBe(5));
     expect(screen.getByText(/^CPU/)).toBeTruthy();
 
     const caddyRow = (await screen.findAllByText('caddy.service'))
@@ -1471,8 +1473,10 @@ describe('主机运维页（ui-redesign §4：状态带 + 分段对象表 + 唯�
 const LOGS_SECTION_TITLE = '近 24 小时日志错误';
 
 function expectFiveSegments() {
-  const group = screen.getByRole('group', { name: '主机运维' });
-  expect(within(group).getAllByRole('button')).toHaveLength(7);
+  const group = screen.getByRole('navigation', { name: '主机运维' });
+  // 7 个分段 + 常驻的「诊断检查」
+  expect(within(group).getAllByRole('button')).toHaveLength(8);
+  expect(within(group).getByRole('button', { name: /^诊断检查/ })).toBeTruthy();
   expect(within(group).queryByRole('button', { name: '日志错误' })).toBeNull();
   expect(screen.queryByRole('button', { name: '日志错误' })).toBeNull();
 }
@@ -1480,7 +1484,7 @@ function expectFiveSegments() {
 describe('服务分段内的系统错误折叠区（批次 2 修正：5 个分段不变、展开才调用、四态、390）', () => {
   it('5 个分段不变；打开运维页不读取系统错误，展开折叠区才请求一次且不轮询', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    await screen.findByText('Agent 连接');
+    await screen.findByRole('navigation', { name: '主机运维' });
     expectFiveSegments();
     expect(logsErrorsCalls()).toHaveLength(0);
     expect(screen.queryByText(/最近 24 小时 · 2 条错误/)).toBeNull();
@@ -1533,7 +1537,7 @@ describe('服务分段内的系统错误折叠区（批次 2 修正：5 个分�
   it('加载态：请求未返回时显示骨架，返回后显示数据', async () => {
     logsErrorsMode = 'loading';
     await renderRoute('/hubs/tyo-1/ops');
-    await screen.findByText('Agent 连接');
+    await screen.findByRole('navigation', { name: '主机运维' });
     await userEvent.click(await screen.findByRole('button', { name: LOGS_SECTION_TITLE }));
     await waitFor(() =>
       expect(
@@ -2217,7 +2221,7 @@ describe('保守白名单服务精简与进程中文说明（P1）', () => {
   it('精简镜像无白名单单元时隐藏「可精简系统服务」切换按钮', async () => {
     slimServicesMock = [];
     await renderRoute('/hubs/tyo-1/ops');
-    await screen.findByText('Agent 连接');
+    await screen.findByRole('navigation', { name: '主机运维' });
     expect(screen.queryByRole('button', { name: '可精简系统服务' })).toBeNull();
   });
 

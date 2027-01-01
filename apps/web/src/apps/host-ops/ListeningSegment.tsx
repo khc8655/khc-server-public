@@ -33,6 +33,7 @@ import {
   OfflineCacheNote,
   hostOpsOfflineEmpty,
   offlineRows,
+  OpsSection,
 } from './Common';
 
 function scopeBadge(scope: HostOpsListeningScope): { tone: Tone; label: string } {
@@ -278,7 +279,7 @@ export function ListeningSegment({
   };
 
   return (
-    <Card
+    <OpsSection
       title={zh.hostOps.listening.title}
       help={zh.hostOps.listening.summary}
       action={
@@ -308,7 +309,6 @@ export function ListeningSegment({
         </Row>
       }
     >
-      <Stack gap={3}>
         <OfflineCacheNote disabled={disabled} updatedAt={query.dataUpdatedAt} />
         {legacyUnsupported ? (
           <Banner tone="info" title={zh.hostOps.listening.legacyHint} />
@@ -356,7 +356,6 @@ export function ListeningSegment({
             }
           />
         ) : null}
-      </Stack>
-    </Card>
+    </OpsSection>
   );
 }

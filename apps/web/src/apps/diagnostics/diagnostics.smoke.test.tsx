@@ -299,7 +299,7 @@ async function renderRoute(path: string) {
 describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () => {
   it('入口进抽屉，行点击看详情并直接执行适配器上报的安全动作', async () => {
     await renderRoute('/hubs/tyo-1/ops');
-    const entry = await screen.findByRole('button', { name: '诊断' });
+    const entry = await screen.findByRole('button', { name: /^诊断检查/ });
     await userEvent.click(entry);
 
     expect(await screen.findByText('1 项需要处理')).toBeTruthy();
@@ -327,8 +327,8 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('无问题时仍保留手动诊断入口，打开后才检查', async () => {
     mode = 'ok';
     await renderRoute('/hubs/tyo-1/ops');
-    expect(await screen.findByText('Agent 连接')).toBeTruthy();
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    expect(await screen.findByRole('navigation', { name: '主机运维' })).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     expect((await screen.findAllByText('未发现需要处理的问题')).length).toBeGreaterThan(0);
   });
 
@@ -336,7 +336,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
     mode = 'issue';
     truncated = true;
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     expect(await screen.findByText('检查结果已截断，仅显示部分项目')).toBeTruthy();
   });
 
@@ -345,8 +345,8 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await renderRoute('/hubs/tyo-1/ops');
-      expect(await screen.findByText('Agent 连接')).toBeTruthy();
-      await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+      expect(await screen.findByRole('navigation', { name: '主机运维' })).toBeTruthy();
+      await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
       await vi.advanceTimersByTimeAsync(9_000);
       expect(await screen.findByText('无法完成检查')).toBeTruthy();
       expect(await screen.findByText('诊断检查超时')).toBeTruthy();
@@ -359,7 +359,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('面板级错误显示无法完成检查与重试', async () => {
     mode = 'error';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     expect(await screen.findByText('无法完成检查')).toBeTruthy();
     expect(await screen.findByText('诊断链路失败')).toBeTruthy();
     expect(await screen.findByRole('button', { name: '重试' })).toBeTruthy();
@@ -368,7 +368,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('节点不可达显示离线提示，且没有问题动作', async () => {
     mode = 'offline';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     expect((await screen.findAllByText('节点离线')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('显示上次检查结果，恢复连接后可重新检查')).length).toBeGreaterThan(0);
     const row = (await screen.findAllByText('节点不可达'))
@@ -384,7 +384,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('pending_apply 检查项在前端标明具体待生效模块名称', async () => {
     mode = 'pending_apply';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     expect((await screen.findAllByText('应用站点：配置待生效')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText(/应用站点（caddy-site） rev 3 尚未在节点生效/)).length).toBeGreaterThan(0);
   });
@@ -392,7 +392,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('wireguard（apply_failed）展示针对性排障命令、直达日志/模块链接与一键重新应用', async () => {
     mode = 'pending_apply_failed';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
 
     const row = (await screen.findAllByText('内网穿透：配置应用失败'))
       .map((element) => element.closest('button'))
@@ -430,7 +430,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('点击失败单元日志深链自动关闭诊断并打开 svc-logs 抽屉', async () => {
     mode = 'pending_apply_failed';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     const row = (await screen.findAllByText('内网穿透：配置应用失败'))
       .map((element) => element.closest('button'))
       .find((element): element is HTMLButtonElement => element !== null);
@@ -445,7 +445,7 @@ describe('主机运维页诊断入口与唯一抽屉（ui-redesign §4）', () =
   it('ssh_bruteforce 适配器问题展示非通用攻略并支持 ?seg=keys 跳转', async () => {
     mode = 'ssh_bruteforce';
     await renderRoute('/hubs/tyo-1/ops');
-    await userEvent.click(await screen.findByRole('button', { name: '诊断' }));
+    await userEvent.click(await screen.findByRole('button', { name: /^诊断检查/ }));
     const row = (await screen.findAllByText('SSH 暴力破解告警'))
       .map((element) => element.closest('button'))
       .find((element): element is HTMLButtonElement => element !== null);

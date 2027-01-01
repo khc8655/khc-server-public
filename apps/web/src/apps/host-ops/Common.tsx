@@ -1,11 +1,122 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Banner, Button, CodeBlock, Row, Stack, type TableEmpty } from '../../ui';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Banner, Button, Card, CodeBlock, HelpTip, Row, Stack, type TableEmpty } from '../../ui';
 import { ConfirmAction, InlineConfirm } from '../../patterns';
 import { actionMeta, type ActionRef } from '../../registry/actions';
 import { zh, fmt } from '../../i18n/zh';
 import { formatStamp } from '../../i18n/format';
 import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 import type { HostOpsError, HostOpsTaskProgress } from '../../data/hostOps';
+
+/**
+ * 主机运维页把分段装进统一的工作区卡；同一批分段在节点对端抽屉里复用时保持平铺，
+ * 默认值 false 就是抽屉场景。
+ */
+export const OpsFrameContext = createContext(false);
+
+/** 分段容器：卡片头（标题或内联文本 Tab + 本段操作）+ 贴边表体。 */
+export function OpsPanel({
+  title,
+  lead,
+  actions,
+  children,
+}: {
+  title: string;
+  /** 替换标题的内联文本 Tab */
+  lead?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const framed = useContext(OpsFrameContext);
+  if (!framed) {
+    return (
+      <Stack gap={3}>
+        {lead || actions ? (
+          <Row justify="between" align="center" gap={2} wrap>
+            {lead ?? <span />}
+            {actions ? (
+              <Row gap={2} wrap align="center">
+                {actions}
+              </Row>
+            ) : null}
+          </Row>
+        ) : null}
+        {children}
+      </Stack>
+    );
+  }
+  return (
+    <section className="ui-card ui-ops-panel">
+      <header className="ui-ops-panel-h">
+        {lead ?? <h2 className="ui-ops-panel-title">{title}</h2>}
+        {actions ? <div className="ui-ops-panel-actions">{actions}</div> : null}
+      </header>
+      <div className="ui-ops-panel-b">{children}</div>
+    </section>
+  );
+}
+
+/** 工作区卡内的小节；抽屉里就是一张普通卡片。 */
+export function OpsSection({
+  title,
+  help,
+  action,
+  children,
+}: {
+  title: string;
+  help?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const framed = useContext(OpsFrameContext);
+  if (!framed) {
+    return (
+      <Card title={title} help={help} action={action}>
+        <Stack gap={3}>{children}</Stack>
+      </Card>
+    );
+  }
+  return (
+    <section className="ui-ops-section">
+      <header className="ui-ops-section-h">
+        <span className="ui-ops-section-title">
+          {title}
+          {help ? <HelpTip content={help} label={`${title}${zh.common.help}`} /> : null}
+        </span>
+        {action ? <div className="ui-ops-panel-actions">{action}</div> : null}
+      </header>
+      <div className="ui-ops-panel-b">{children}</div>
+    </section>
+  );
+}
+
+/** 内联文本 Tab：激活态底部 2px 线，代替第二排灰底分段控件。 */
+export function OpsTabs({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+}: {
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className="ui-ops-tabs" role="group" aria-label={ariaLabel}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className={`ui-ops-tab${option.value === value ? ' is-active' : ''}`}
+          aria-pressed={option.value === value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function hostOpsErrorTitle(error: HostOpsError | null): string {
   if (!error) return zh.hostOps.errors.E_UNKNOWN;

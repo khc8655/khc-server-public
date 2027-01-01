@@ -29,6 +29,8 @@ import { endpointHost } from '../data/endpoint';
 import { useHubChannelsContext } from '../app/HubChannelsProvider';
 import { StatusBar, type StatusTile } from '../apps/host-ops/StatusBar';
 import { pickFailedUnits } from '../data/failedUnits';
+import { splitFailedUnits } from '../data/managedUnits';
+import { OpsFrameContext } from '../apps/host-ops/Common';
 import { servicesTile } from '../apps/host-ops/serviceStatus';
 import { parseListeningItems } from '../data/services';
 import {
@@ -69,7 +71,6 @@ import {
   KeyValue,
   PageHeader,
   Row,
-  Segmented,
   Skeleton,
   Stack,
 } from '../ui';
@@ -92,7 +93,7 @@ type OpsDrawer =
   | { kind: 'diag-check'; check: DiagnosticCheck };
 
 /**
- * 主机运维页（ui-redesign §4）：状态带 + Segmented 对象表 + 页面级唯一抽屉；
+ * 主机运维页：左侧分组目录 + 右侧健康卡、分段工作区卡与折叠卡 + 页面级唯一抽屉；
  * 诊断降级为状态带右侧入口；svc / cron 经 khc-host 白名单动词实时读写（#E1/E2）。
  */
 export default function HubOpsPage() {
@@ -262,22 +263,6 @@ export default function HubOpsPage() {
     const lowMemNoSwap = memTotal > 0 && memTotal <= 2 * 1024 * 1024 * 1024 && swapTotal <= 0;
     const list: StatusTile[] = [
       {
-        key: 'agent',
-        label: zh.hostOps.statusAgent,
-        value:
-          channels.control.reachable === true
-            ? zh.common.online
-            : channels.control.reachable === false
-              ? zh.common.offline
-              : zh.common.unknown,
-        tone:
-          channels.control.reachable === true
-            ? 'ok'
-            : channels.control.reachable === false
-              ? 'danger'
-              : 'neutral',
-      },
-      {
         key: 'cpu',
         label: zh.ops.cpu,
         value: formatPercent(ops?.cpu?.usagePercent),
@@ -323,33 +308,40 @@ export default function HubOpsPage() {
       },
     ];
     return list;
-  }, [metrics, uptime, state, channels.control.reachable]);
-
-  const diagAction = (
-    <Button
-      label={
-        diagnosticsQuery.error
-          ? zh.hostOps.diagEntryError
-          : diagnosticsQuery.data && counts.error + counts.warn > 0
-            ? fmt(zh.hostOps.diagEntry, { count: String(counts.error + counts.warn) })
-            : zh.hostOps.diagEntryIdle
-      }
-      size="sm"
-      variant="default"
-      onClick={() => setDrawer({ kind: 'diag' })}
-    />
-  );
+  }, [metrics, uptime, state]);
 
   /* --------------------------------------------------------------- 渲染 */
 
-  const segmentOptions = [
-    { value: 'services', label: zh.hostOps.services },
-    { value: 'processes', label: zh.hostOps.processes },
-    { value: 'ports', label: zh.hostOps.ports },
-    { value: 'firewall', label: zh.hostOps.firewall },
-    { value: 'keys', label: zh.hostOps.sshKeys },
-    { value: 'cron', label: zh.hostOps.cron.title },
-    { value: 'tune', label: zh.hostOps.tune.title },
+  const pendingIssues = counts.error + counts.warn;
+  const managedFailedCount = splitFailedUnits(
+    pickFailedUnits(metrics, state?.ops?.services) ?? [],
+  ).managed.length;
+  const navGroups: ReadonlyArray<{
+    label: string;
+    items: ReadonlyArray<{ value: Segment; label: string; count?: number }>;
+  }> = [
+    {
+      label: zh.hostOps.navRuntime,
+      items: [
+        { value: 'services', label: zh.hostOps.services, count: managedFailedCount },
+        { value: 'processes', label: zh.hostOps.processes },
+        { value: 'ports', label: zh.hostOps.ports },
+      ],
+    },
+    {
+      label: zh.hostOps.navSecurity,
+      items: [
+        { value: 'firewall', label: zh.hostOps.firewall },
+        { value: 'keys', label: zh.hostOps.sshKeys },
+      ],
+    },
+    {
+      label: zh.hostOps.navMaintenance,
+      items: [
+        { value: 'cron', label: zh.hostOps.cron.title },
+        { value: 'tune', label: zh.hostOps.tune.title },
+      ],
+    },
   ];
 
   const drawerContext = hubName;
@@ -669,106 +661,118 @@ export default function HubOpsPage() {
       ) : null}
       {/* S-05：离线只由外壳 HubReadOnlyNotice 渲染一条横幅，本页不再叠加。 */}
 
-      <StatusBar tiles={tiles} action={diagAction} />
+      <div className="ui-ops-layout">
+        <nav className="ui-ops-nav" aria-label={zh.hostOps.title}>
+          {navGroups.map((group) => (
+            <div className="ui-ops-nav-group" key={group.label}>
+              <p className="ui-ops-nav-label">{group.label}</p>
+              {group.items.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  className={`ui-ops-nav-item${segment === item.value ? ' is-active' : ''}`}
+                  aria-pressed={segment === item.value}
+                  onClick={() => setSegment(item.value)}
+                >
+                  {item.label}
+                  {item.count ? <span className="ui-ops-nav-count num">{item.count}</span> : null}
+                </button>
+              ))}
+            </div>
+          ))}
+          <div className="ui-ops-nav-group ui-ops-nav-diag">
+            <button type="button" className="ui-ops-nav-item" onClick={() => setDrawer({ kind: 'diag' })}>
+              {diagnosticsQuery.error ? zh.hostOps.diagEntryError : zh.hostOps.diagNav}
+              {!diagnosticsQuery.error && diagnosticsQuery.data && pendingIssues > 0 ? (
+                <span className="ui-ops-nav-count num">{pendingIssues}</span>
+              ) : null}
+            </button>
+          </div>
+        </nav>
 
-      <Row gap={3} wrap>
-        <Segmented
-          value={segment}
-          ariaLabel={zh.hostOps.title}
-          options={segmentOptions}
-          onChange={(value) => {
-            if (
-              value === 'processes' ||
-              value === 'ports' ||
-              value === 'firewall' ||
-              value === 'keys' ||
-              value === 'services' ||
-              value === 'cron' ||
-              value === 'tune'
-            ) {
-              setSegment(value);
-            }
-          }}
-        />
-      </Row>
-
-      {segment === 'services' ? (
-        <ServicesSegment
-          hubId={hubId}
-          disabled={opsDisabled}
-          view={serviceView}
-          onViewChange={setServiceView}
-          onOpenLogs={(unit, user) => setDrawer({ kind: 'svc-logs', unit, user })}
-          controlPort={controlPort}
-          command={serviceCommand}
-          onCommandHandled={() => setServiceCommand(null)}
-          onOpenService={openService}
-          openServiceKey={drawer?.kind === 'service' ? serviceKey(drawer) : undefined}
-        />
-      ) : null}
-      {segment === 'processes' ? (
-        <ProcessesSegment
-          hubId={hubId}
-          disabled={opsDisabled}
-          sort={processSort}
-          onSortChange={setProcessSort}
-          onOpenProcess={(process, hostUptime) => setDrawer({ kind: 'process', process, hostUptime })}
-        />
-      ) : null}
-      {segment === 'ports' ? (
-        <PortsSegment
-          hubId={hubId}
-          listening={mergedListening}
-          disabled={opsDisabled}
-          onOpenEdit={() => setDrawer({ kind: 'ports-edit' })}
-          owningService={(pid) => findServiceByPid(catalogServices, pid)}
-          onManageService={openService}
-        />
-      ) : null}
-      {segment === 'firewall' ? (
-        <FirewallSegment
-          fw={fw}
-          hubName={hubName}
-          disabled={opsDisabled}
-          onOpenEdit={() => setDrawer({ kind: 'fw-edit' })}
-          listening={listening}
-          keepPorts={agentPorts}
-          sshdFallback={fwSshdFallback}
-          onOpenSshAccess={() => setSegment('keys')}
-        />
-      ) : null}
-      {segment === 'keys' ? (
-        <KeysSegment
-          hubId={hubId}
-          disabled={opsDisabled}
-          keysUser={keysUser || undefined}
-          onKeysUserChange={setKeysUser}
-          connectHost={connectHost}
-          publicSshClosed={
-            fw.loadedAt > 0
-              ? fw.serverMode === 'allowlist' && fw.serverClosePublicSsh
-              : keysFwFallback
-                ? keysFwFallback.mode === 'allowlist' && keysFwFallback.closePublicSsh
-                : null
-          }
-          onOpenFirewall={() => setSegment('firewall')}
-          onAdd={() => setDrawer({ kind: 'key-add' })}
-        />
-      ) : null}
-      {segment === 'cron' ? (
-        <CronSegment
-          hubId={hubId}
-          disabled={opsDisabled}
-          onEdit={(entry) => setDrawer({ kind: 'cron-edit', entry })}
-        />
-      ) : null}
-      {segment === 'tune' ? (
-        <TuneSegment
-          hubId={hubId}
-          disabled={opsDisabled}
-          onOpenSwapDrawer={() => setDrawer({ kind: 'tune-swap' })}
-        />
-      ) : null}
+        <div className="ui-ops-main">
+          <StatusBar tiles={tiles} />
+          <OpsFrameContext.Provider value={true}>
+                {segment === 'services' ? (
+                  <ServicesSegment
+                    hubId={hubId}
+                    disabled={opsDisabled}
+                    view={serviceView}
+                    onViewChange={setServiceView}
+                    onOpenLogs={(unit, user) => setDrawer({ kind: 'svc-logs', unit, user })}
+                    controlPort={controlPort}
+                    command={serviceCommand}
+                    onCommandHandled={() => setServiceCommand(null)}
+                    onOpenService={openService}
+                    openServiceKey={drawer?.kind === 'service' ? serviceKey(drawer) : undefined}
+                  />
+                ) : null}
+                {segment === 'processes' ? (
+                  <ProcessesSegment
+                    hubId={hubId}
+                    disabled={opsDisabled}
+                    sort={processSort}
+                    onSortChange={setProcessSort}
+                    onOpenProcess={(process, hostUptime) => setDrawer({ kind: 'process', process, hostUptime })}
+                  />
+                ) : null}
+                {segment === 'ports' ? (
+                  <PortsSegment
+                    hubId={hubId}
+                    listening={mergedListening}
+                    disabled={opsDisabled}
+                    onOpenEdit={() => setDrawer({ kind: 'ports-edit' })}
+                    owningService={(pid) => findServiceByPid(catalogServices, pid)}
+                    onManageService={openService}
+                  />
+                ) : null}
+                {segment === 'firewall' ? (
+                  <FirewallSegment
+                    fw={fw}
+                    hubName={hubName}
+                    disabled={opsDisabled}
+                    onOpenEdit={() => setDrawer({ kind: 'fw-edit' })}
+                    listening={listening}
+                    keepPorts={agentPorts}
+                    sshdFallback={fwSshdFallback}
+                    onOpenSshAccess={() => setSegment('keys')}
+                  />
+                ) : null}
+                {segment === 'keys' ? (
+                  <KeysSegment
+                    hubId={hubId}
+                    disabled={opsDisabled}
+                    keysUser={keysUser || undefined}
+                    onKeysUserChange={setKeysUser}
+                    connectHost={connectHost}
+                    publicSshClosed={
+                      fw.loadedAt > 0
+                        ? fw.serverMode === 'allowlist' && fw.serverClosePublicSsh
+                        : keysFwFallback
+                          ? keysFwFallback.mode === 'allowlist' && keysFwFallback.closePublicSsh
+                          : null
+                    }
+                    onOpenFirewall={() => setSegment('firewall')}
+                    onAdd={() => setDrawer({ kind: 'key-add' })}
+                  />
+                ) : null}
+                {segment === 'cron' ? (
+                  <CronSegment
+                    hubId={hubId}
+                    disabled={opsDisabled}
+                    onEdit={(entry) => setDrawer({ kind: 'cron-edit', entry })}
+                  />
+                ) : null}
+                {segment === 'tune' ? (
+                  <TuneSegment
+                    hubId={hubId}
+                    disabled={opsDisabled}
+                    onOpenSwapDrawer={() => setDrawer({ kind: 'tune-swap' })}
+                  />
+                ) : null}
+          </OpsFrameContext.Provider>
+        </div>
+      </div>
 
       {renderDrawerContent()}
     </Stack>

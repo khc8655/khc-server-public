@@ -18,6 +18,7 @@ import { toErrorText } from '../../i18n/errors';
 import { fmt, zh } from '../../i18n/zh';
 import { SaveBar } from '../../patterns';
 import { ListeningSegment } from './ListeningSegment';
+import { OpsPanel, OpsSection } from './Common';
 import {
   Badge,
   Button,
@@ -178,7 +179,7 @@ export function PortsSegment({
   ];
 
   return (
-    <Stack gap={4}>
+    <OpsPanel title={zh.hostOps.ports}>
       <ListeningSegment
         hubId={hubId}
         target={HOST_OPS_TARGET_SELF}
@@ -188,7 +189,7 @@ export function PortsSegment({
         onManageService={onManageService}
       />
 
-      <Card
+      <OpsSection
         title={zh.hostOps.portsPool.title}
         help={zh.hostOps.portsPool.summary}
         action={
@@ -216,7 +217,6 @@ export function PortsSegment({
           </Row>
         }
       >
-        <Stack gap={3}>
           {error ? <InlineError message={error} /> : null}
           <Table
             rows={hubQuery.isLoading && !hubQuery.data ? undefined : rows}
@@ -230,11 +230,10 @@ export function PortsSegment({
               description: zh.hostOps.portsPool.emptyHint,
             }}
           />
-        </Stack>
-      </Card>
+      </OpsSection>
 
       {undeclaredListening.length > 0 ? (
-        <Card title={zh.hostOps.portsPool.undeclaredTitle} help={zh.hostOps.portsPool.undeclaredHint}>
+        <OpsSection title={zh.hostOps.portsPool.undeclaredTitle} help={zh.hostOps.portsPool.undeclaredHint}>
           <Row gap={2} wrap>
             {undeclaredListening.map((item) => (
               <Badge
@@ -244,9 +243,9 @@ export function PortsSegment({
               />
             ))}
           </Row>
-        </Card>
+        </OpsSection>
       ) : null}
-    </Stack>
+    </OpsPanel>
   );
 }
 
