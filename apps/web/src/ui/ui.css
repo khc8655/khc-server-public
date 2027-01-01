@@ -4100,8 +4100,13 @@
     padding: 0;
   }
 
+  /* 只在视觉上藏用户名：按钮仍要有可读名称 */
   .ui-topnav-user .ui-btn > span {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
   }
 
   .ui-page-status {
