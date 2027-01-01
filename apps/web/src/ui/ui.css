@@ -3679,14 +3679,88 @@
   flex: 0 1 auto;
 }
 
-/* 节点页页头右侧：连接指示 + 同步状态 + 整页刷新 */
-.ui-page-status {
+/* 节点页顶栏右侧：连接指示 + 同步状态 + 整页刷新 */
+.ui-topnav-status {
   display: flex;
   align-items: center;
   flex: none;
-  flex-wrap: wrap;
   gap: var(--s2);
-  min-width: 0;
+}
+
+/* 顶栏拥挤时只截断同步文案（全文在指示弹层里）：节点名按自身上限截断，页签不缩 */
+@media (min-width: 1024px) {
+  .ui-topnav .ui-switcher-wrap,
+  .ui-topnav .ui-topnav-tabs {
+    flex: none;
+  }
+
+  .ui-topnav .ui-topnav-right {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .ui-topnav .ui-topnav-status,
+  .ui-topnav-status .ui-page-sync {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+}
+
+/* 手机顶栏放不下，改为内容区首行 */
+.ui-hub-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+
+/* 640 一带页签会被挤住：指示只留圆点，账户只留图标 */
+@media (max-width: 767px) {
+  .ui-topnav .ui-switcher {
+    max-width: 120px;
+  }
+
+  .ui-topnav .ui-topnav-right,
+  .ui-topnav-status {
+    gap: var(--s1);
+  }
+
+  .ui-topnav .ui-conn-label,
+  .ui-topnav-user .ui-btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .ui-topnav-user .ui-btn {
+    width: var(--h-control);
+    min-width: 0;
+    padding: 0;
+  }
+}
+
+@media (max-width: 1199px) {
+  .ui-topnav-status .ui-page-sync-text {
+    display: none;
+  }
+
+  .ui-topnav-status .ui-btn {
+    width: var(--h-control-sm);
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* 只在视觉上藏文字：按钮仍要有可读名称 */
+  .ui-topnav-status .ui-btn > span:not([class]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
 }
 
 /* ============================== 保存条 ============================== */
@@ -4107,11 +4181,6 @@
     height: 1px;
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
-  }
-
-  .ui-page-status {
-    justify-content: space-between;
-    width: 100%;
   }
 
   
@@ -4711,18 +4780,6 @@ div.ui-overview-empty {
   color: var(--danger);
 }
 
-.ui-access-trailing {
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
-}
-
-.ui-access-trailing::before {
-  content: '·';
-  margin-right: var(--s2);
-  color: var(--text-3);
-}
-
 .ui-node-card-access-chip {
   display: inline-flex;
   flex: none;
@@ -5009,6 +5066,19 @@ div.ui-overview-empty {
   box-shadow: var(--shadow-overlay);
 }
 
+.ui-hub-status .ui-conn-panel {
+  right: auto;
+  left: 0;
+}
+
+.ui-conn-note {
+  margin-top: var(--s2);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
 .ui-conn-panel-title {
   font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
@@ -5279,11 +5349,7 @@ button.ui-statusbar-tile:focus-visible {
 }
 
 /* ------------------------------------- 节点概况与组件列表（U3） */
-/* ============================== 节点概况：身份头与双卡 ============================== */
-.ui-node-identity .ui-page-head {
-  margin-bottom: 0;
-}
-
+/* ============================== 节点概况：双卡 ============================== */
 .ui-page-title {
   margin: 0;
   font-size: var(--fs-xl);
@@ -5293,53 +5359,6 @@ button.ui-statusbar-tile:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--s2);
-}
-
-.ui-node-identity .ui-page-title .ui-dot {
-  width: var(--s2);
-  height: var(--s2);
-}
-
-/* 身份头元信息按行内文本排版：折行时分隔点跟着前一段走，不落在行首。 */
-.ui-node-identity .ui-access-line {
-  display: block;
-  margin-top: var(--s05);
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-}
-
-.ui-node-identity .ui-access-main {
-  display: inline;
-}
-
-.ui-node-identity .ui-access-main > * {
-  margin-right: var(--s1);
-}
-
-.ui-node-identity .ui-access-host,
-.ui-node-identity .ui-access-meta,
-.ui-node-identity .ui-access-sec,
-.ui-node-identity .ui-access-trailing {
-  display: inline;
-  color: var(--text-3);
-  white-space: normal;
-}
-
-.ui-node-identity .ui-access-sec--warn {
-  color: var(--warn);
-}
-
-.ui-node-identity .ui-access-sec--danger {
-  color: var(--danger);
-}
-
-.ui-node-identity .ui-access-meta::before {
-  content: '· ';
-}
-
-.ui-node-identity .ui-access-trailing::before {
-  margin: 0;
-  content: ' · ';
 }
 
 /* 摘要后面跟元信息（首页面板版本）时同样按行内文本折行。 */
@@ -5435,8 +5454,17 @@ button.ui-statusbar-tile:focus-visible {
   justify-content: flex-end;
   gap: var(--s2);
   min-width: 0;
+  flex-wrap: wrap;
   overflow-wrap: anywhere;
   text-align: right;
+}
+
+.ui-host-kv .ui-access-sec {
+  white-space: normal;
+}
+
+.ui-host-kv .ui-access-sec--neutral {
+  color: var(--text);
 }
 
 @media (max-width: 1023px) {

@@ -11,7 +11,9 @@ import { formatBytes, formatDuration, formatPercent, formatRelativeTime } from '
 import { toErrorText } from '../i18n/errors';
 import { fmt, zh } from '../i18n/zh';
 import {
-  NodeAccessLine,
+  accessModeShortLabel,
+  accessSecurityInfo,
+  endpointHost,
   daysLeftFromDate,
   formatCertMetric,
   formatRatioMetric,
@@ -29,6 +31,7 @@ import {
   Skeleton,
   Stack,
   StatusDot,
+  Truncate,
 } from '../ui';
 import {
   NODE_EXPIRY_WARN_DAYS,
@@ -47,13 +50,13 @@ export default function HubOverviewPage() {
   const { hubId } = useParams({ from: '/hubs/$hubId' });
   const navigate = useNavigate();
   const goTo = (href: string) => void navigate({ href });
-  const { overviewQuery, live, channels } = useHubChannelsContext();
+  const { overviewQuery, live } = useHubChannelsContext();
   const releasesQuery = useQuery(agentReleasesQueryOptions());
 
   if (overviewQuery.isLoading && !overviewQuery.data) {
     return (
       <Stack gap={4}>
-        <PageHeader title={hubId} />
+        <PageHeader title={hubId} titleInNav />
         <Skeleton height={84} />
         <Skeleton height={220} />
       </Stack>
@@ -448,6 +451,36 @@ export default function HubOverviewPage() {
       <CopyButton value={ip} label={zh.secret.copy} />
     </>
   );
+  const accessHost = endpointHost(node.endpoint) || node.domain || '';
+  const accessSec = accessSecurityInfo(node, overview.accessCert);
+  if (accessHost) {
+    hostRows.push({
+      key: 'access',
+      label: zh.hub.accessAddress,
+      value: (
+        <>
+          {node.accessMode === 'tunnel' ? (
+            <span className="ui-node-card-access-chip">{accessModeShortLabel(node.accessMode)}</span>
+          ) : null}
+          <span className="ui-kv-text num">
+            <Truncate text={accessHost} mode="middle" />
+          </span>
+          <CopyButton value={accessHost} label={zh.secret.copy} ariaLabel={zh.hub.copyAccessAddress} />
+          {node.accessMode === 'ip' ? (
+            <span className={`ui-access-sec ui-access-sec--${accessSec.tone}`}>{accessSec.text}</span>
+          ) : null}
+        </>
+      ),
+    });
+  }
+  // 明文接入没有证书；其余按接入方式显示接入证书状态。
+  if (node.accessMode !== 'ip') {
+    hostRows.push({
+      key: 'access-cert',
+      label: zh.hub.accessCert,
+      value: <span className={`ui-access-sec ui-access-sec--${accessSec.tone}`}>{accessSec.text}</span>,
+    });
+  }
   hostRows.push({
     key: 'ipv4',
     label: zh.hub.ipAddress,
@@ -455,6 +488,13 @@ export default function HubOverviewPage() {
   });
   if (publicIpv6 && publicIpv6 !== publicIp) {
     hostRows.push({ key: 'ipv6', label: zh.hub.ipv6Address, value: ipValue(publicIpv6) });
+  }
+  if (agentVersion) {
+    hostRows.push({
+      key: 'agent',
+      label: zh.hub.agentLabel,
+      value: <span className="ui-kv-text num">v{agentVersion}</span>,
+    });
   }
   hostRows.push({
     key: 'provider',
@@ -529,13 +569,6 @@ export default function HubOverviewPage() {
     </Card>
   );
 
-  const identityTrailing = [
-    agentVersion ? `Agent v${agentVersion}` : null,
-    [node.provider?.trim(), node.location?.trim()].filter(Boolean).join(' ') || null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   const chevron = (
     <span className="ui-overview-chevron" aria-hidden="true">
       ›
@@ -544,29 +577,7 @@ export default function HubOverviewPage() {
 
   return (
     <Stack gap={4}>
-      <div className="ui-node-identity">
-        <PageHeader
-          title={node.name}
-          // 与连接指示同一套判定：未确认时保持中性，不和顶栏状态点互相矛盾
-          leading={
-            <StatusDot
-              tone={
-                channels.presence === 'managed-online'
-                  ? 'ok'
-                  : channels.presence === 'offline'
-                    ? 'danger'
-                    : 'neutral'
-              }
-            />
-          }
-        >
-          <NodeAccessLine
-            hub={node}
-            accessCert={overview.accessCert}
-            trailing={identityTrailing || undefined}
-          />
-        </PageHeader>
-      </div>
+      <PageHeader title={node.name} titleInNav />
 
       {authError ? (
         <Banner

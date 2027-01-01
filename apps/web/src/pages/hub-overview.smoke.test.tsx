@@ -244,7 +244,7 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(container.querySelector('.ui-kpi-strip')).toBeNull();
     expect(screen.getByTitle('证书库（不含自动签发）')).toBeTruthy();
     expect(screen.getByText(/HTTPS · 接入证书剩 45 天/)).toBeTruthy();
-    expect(screen.getByText('Agent v0.6.3')).toBeTruthy();
+    expect(screen.getByText('v0.6.3')).toBeTruthy();
     const appsCard = screen.getByText('工作负载').closest('.ui-card') as HTMLElement;
     expect(within(within(appsCard).getByText('blog').closest('button')!).getByText('正常')).toBeTruthy();
     expect(within(within(appsCard).getByText('caddy').closest('button')!).getByText('运行中')).toBeTruthy();
@@ -261,6 +261,11 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
       .getAllByText('主机状态')
       .find((el) => el.classList.contains('ui-card-title'))!
       .closest('.ui-card') as HTMLElement;
+    // 身份头取消后，接入地址、接入证书与 Agent 版本归入主机卡
+    expect(within(hostCardEl).getByText('接入地址')).toBeTruthy();
+    expect(within(hostCardEl).getByRole('button', { name: '复制接入地址' })).toBeTruthy();
+    expect(within(hostCardEl).getByText('接入证书')).toBeTruthy();
+    expect(within(hostCardEl).getByText('v0.6.3')).toBeTruthy();
     expect(within(hostCardEl).getByText('公网 IPv4')).toBeTruthy();
     expect(within(hostCardEl).getByText('198.51.100.10')).toBeTruthy();
     expect(within(hostCardEl).getByRole('button', { name: '复制' })).toBeTruthy();
@@ -536,7 +541,7 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
       },
     };
     const current = await renderOverview();
-    expect(await screen.findByText('Agent v0.6.5')).toBeTruthy();
+    expect(await screen.findByText('v0.6.5')).toBeTruthy();
     expect(current.container.querySelector('.ui-triage-strip')?.textContent ?? '').not.toContain(
       '可升级',
     );

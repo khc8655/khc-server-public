@@ -146,7 +146,16 @@ export function SecretField(props: SecretFieldProps) {
   );
 }
 
-export function CopyButton({ value, label }: { value: string; label: string }) {
+export function CopyButton({
+  value,
+  label,
+  ariaLabel,
+}: {
+  value: string;
+  label: string;
+  /** 同一区域有多个复制按钮时给读屏区分目标。 */
+  ariaLabel?: string;
+}) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -156,6 +165,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   return (
     <Button
       label={copied ? zh.secret.copied : label}
+      ariaLabel={copied ? undefined : ariaLabel}
       icon={copied ? 'check' : 'copy'}
       size="sm"
       variant="default"

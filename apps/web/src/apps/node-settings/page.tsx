@@ -14,6 +14,7 @@ import {
 } from '../../data/backup';
 import { action, actionLabel } from '../../registry/actions';
 import { ConfirmAction } from '../../patterns';
+import { SectionNav } from '../../patterns/SectionNav';
 import { paths } from '../../registry/routes';
 import {
   Banner,
@@ -26,7 +27,6 @@ import {
   KeyValue,
   PageHeader,
   Row,
-  Segmented,
   Stack,
   Table,
   downloadTextFile,
@@ -71,7 +71,7 @@ function importError(error: unknown): ImportErrorState {
 }
 
 /**
- * 节点设置页（ui-redesign T4）：Segmented 四分区
+ * 节点设置页（ui-redesign T4）：左侧目录分区
  * Agent 与接入 / 节点模式 / 备份与恢复 / 危险区；导入与删除节点收进唯一抽屉 / L3 确认。
  */
 export default function HubSettingsPage() {
@@ -234,7 +234,7 @@ export default function HubSettingsPage() {
     },
   ];
 
-  const segmentOptions = [
+  const segmentOptions: ReadonlyArray<{ value: Segment; label: string }> = [
     { value: 'agent', label: zh.nodeSettings.segmentAgent },
     { value: 'components', label: zh.nodeSettings.segmentComponents },
     { value: 'backup', label: zh.nodeSettings.segmentBackup },
@@ -244,76 +244,76 @@ export default function HubSettingsPage() {
     <Stack gap={4}>
       <PageHeader title={zh.nav.hubSettings} titleInNav />
 
-      <Segmented
+      <SectionNav
+        label={zh.nodeSettings.segmentLabel}
         value={segment}
-        options={segmentOptions}
-        onChange={(value) => setSegment(value as Segment)}
-        ariaLabel={zh.nodeSettings.segmentLabel}
-      />
-
-      {segment === 'agent' ? (
-        <>
-          {hubQuery.data ? (
-            <AccessCard
-              hub={hubQuery.data}
-              online={channels.presence === 'managed-online'}
-              probedIp={overviewQuery.data?.overview.publicIp ?? null}
-            />
-          ) : null}
-          <AgentCard
-            hubId={hubId}
-            hubName={hubName}
-            lastSeenAt={hubQuery.data?.lastSeenAt ?? null}
-            offline={offline}
-            initialDrawerKind={search.action === 'install' ? 'install' : null}
-          />
-          <ModeCard
-            hubId={hubId}
-            hubName={hubName}
-            offline={offline}
-            onOpenComponents={() => setSegment('components')}
-          />
-        </>
-      ) : null}
-
-      {segment === 'components' ? <ComponentsCard hubId={hubId} offline={offline} /> : null}
-
-      {segment === 'backup' ? (
-        <Card
-          title={zh.nodeSettings.segmentBackup}
-          help={`${zh.backup.noticeTitle}：${zh.backup.notice} ${zh.backup.exportDesc}`}
-        >
-          <Stack gap={3}>
-            <Row gap={2} wrap>
-              <Button
-                label={exporting ? zh.backup.exporting : actionLabel(action('backup.export'))}
-                icon="download"
-                variant="primary"
-                loading={exporting}
-                onClick={() => void exportBackup()}
-              />
-              <Button
-                label={zh.nodeSettings.importEntry}
-                icon="download"
-                onClick={() => setImportOpen(true)}
-              />
-            </Row>
-            {lastExportFile ? (
-              <KeyValue
-                items={[
-                  {
-                    key: zh.backup.exportFilename,
-                    value: lastExportFile,
-                    mono: true,
-                    mode: 'middle',
-                  },
-                ]}
+        items={segmentOptions}
+        onChange={setSegment}
+      >
+        {segment === 'agent' ? (
+          <>
+            {hubQuery.data ? (
+              <AccessCard
+                hub={hubQuery.data}
+                online={channels.presence === 'managed-online'}
+                probedIp={overviewQuery.data?.overview.publicIp ?? null}
               />
             ) : null}
-            {exportError ? <InlineError message={exportError} /> : null}
-          </Stack>
-        </Card>
-      ) : null}
+            <AgentCard
+              hubId={hubId}
+              hubName={hubName}
+              lastSeenAt={hubQuery.data?.lastSeenAt ?? null}
+              offline={offline}
+              initialDrawerKind={search.action === 'install' ? 'install' : null}
+            />
+            <ModeCard
+              hubId={hubId}
+              hubName={hubName}
+              offline={offline}
+              onOpenComponents={() => setSegment('components')}
+            />
+          </>
+        ) : null}
+
+        {segment === 'components' ? <ComponentsCard hubId={hubId} offline={offline} /> : null}
+
+        {segment === 'backup' ? (
+          <Card
+            title={zh.nodeSettings.segmentBackup}
+            help={`${zh.backup.noticeTitle}：${zh.backup.notice} ${zh.backup.exportDesc}`}
+          >
+            <Stack gap={3}>
+              <Row gap={2} wrap>
+                <Button
+                  label={exporting ? zh.backup.exporting : actionLabel(action('backup.export'))}
+                  icon="download"
+                  variant="primary"
+                  loading={exporting}
+                  onClick={() => void exportBackup()}
+                />
+                <Button
+                  label={zh.nodeSettings.importEntry}
+                  icon="download"
+                  onClick={() => setImportOpen(true)}
+                />
+              </Row>
+              {lastExportFile ? (
+                <KeyValue
+                  items={[
+                    {
+                      key: zh.backup.exportFilename,
+                      value: lastExportFile,
+                      mono: true,
+                      mode: 'middle',
+                    },
+                  ]}
+                />
+              ) : null}
+              {exportError ? <InlineError message={exportError} /> : null}
+            </Stack>
+          </Card>
+        ) : null}
+      </SectionNav>
 
       <Drawer
         open={importOpen && !importConfirmOpen}

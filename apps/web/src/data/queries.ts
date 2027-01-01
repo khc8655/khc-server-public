@@ -236,7 +236,7 @@ export async function refetchHubOverview(
   await fetchHubOverviewForceCoalesced(queryClient, hubId);
 }
 
-/** 首页批量探测结果的缓存键（`useHubProbe` 读写；写操作后由 `refreshHubRuntime` 清除）。 */
+/** 节点探测结论的缓存键（结构见 `probeCache.ts`；写操作后由 `refreshHubRuntime` 清除该节点）。 */
 export const HUB_PROBE_CACHE_KEY = ['hub-probe'] as const;
 
 function mergeHubPreservingSummary(existing: Node | undefined, next: Node): Node {

@@ -210,9 +210,12 @@ export function OverviewPage() {
       return fmt(zh.overview.titlePartial, { online: counts.online, offline: counts.offline });
     }
     if (counts.online === managedTotal) return fmt(zh.overview.titleAllOnline, { count: managedTotal });
-    if (probedCount < hubs.length && phase === 'probing') return zh.overview.summaryProbing;
+    // 有任何一条结论就按结论写标题，未返回的数量放在摘要里。
+    if (probedCount === 0 && phase === 'probing') return zh.overview.summaryProbing;
     return fmt(zh.overview.titleSomeOnline, { online: counts.online, total: managedTotal });
   })();
+
+  const pendingCount = phase === 'probing' && probedCount > 0 ? hubs.length - probedCount : 0;
 
   let appsTotal = 0;
   let appsKnownTotal = 0;
@@ -247,6 +250,7 @@ export function OverviewPage() {
     hubs.length === 0
       ? []
       : [
+          pendingCount > 0 ? fmt(zh.overview.summaryPendingProbe, { count: pendingCount }) : null,
           ratioSummary(zh.overview.pillApps, appsKnownOnline, appsKnownTotal, appsTotal),
           ratioSummary(zh.overview.pillPeers, peersKnownOnline, peersKnownTotal, peersTotal),
           forwardsTotal > 0 ? `${zh.overview.pillForwards} ${forwardsTotal}` : null,

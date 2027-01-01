@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button, Icon, Link, ScopeChip, StatusDot, SyncStatus, Truncate, type SyncStatusProps, type Tone } from './primitives';
 import { statusTone } from '../registry/statusTone';
@@ -52,10 +52,13 @@ export function NodeSwitcher({
   activeHub,
   onSelectHub,
   onBackToOverview,
+  hubHref,
 }: {
   hubs: NavHub[];
   activeHub: NavHub | null;
   onSelectHub: (hubId: string) => void;
+  /** 切到某节点后落在哪个地址（预热用，与 onSelectHub 同口径）。 */
+  hubHref: (hubId: string) => string;
   onBackToOverview: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -74,13 +77,16 @@ export function NodeSwitcher({
   }, [open]);
 
   const items: MenuItem[] = [
-    ...(activeHub ? [{ id: BACK_TO_OVERVIEW_ID, label: zh.nav.backToOverview }] : []),
+    ...(activeHub
+      ? [{ id: BACK_TO_OVERVIEW_ID, label: zh.nav.backToOverview, preloadHref: '/' }]
+      : []),
     ...hubs.map((hub, index) => ({
       id: hub.id,
       label: hub.name,
       dot: hubStatusTone(hub.status),
       meta: hub.meta,
       checked: activeHub?.id === hub.id,
+      preloadHref: activeHub?.id === hub.id ? undefined : hubHref(hub.id),
       separatorBefore: index === 0 && Boolean(activeHub),
     })),
   ];
@@ -126,6 +132,7 @@ export interface TopNavProps {
   hubs: NavHub[];
   activeHub: NavHub | null;
   onSelectHub: (hubId: string) => void;
+  hubHref: (hubId: string) => string;
   onBackToOverview: () => void;
   onOpenMenu: () => void;
   onOpenPalette: () => void;
@@ -138,6 +145,8 @@ export interface TopNavProps {
   onLogoutAll?: () => void;
   onOpenTotp?: () => void;
   /** 任务入口（仅节点上下文传入；全局页不渲染）。 */
+  /** 节点页的连接指示与整页刷新；全局页为空。 */
+  status?: ReactNode;
   taskEntry?: ReactNode;
 }
 
@@ -148,6 +157,7 @@ export function TopNav({
   hubs,
   activeHub,
   onSelectHub,
+  hubHref,
   onBackToOverview,
   onOpenMenu,
   onOpenPalette,
@@ -159,6 +169,7 @@ export function TopNav({
   onLogout,
   onLogoutAll,
   onOpenTotp,
+  status,
   taskEntry,
 }: TopNavProps) {
   const accentOptions: ReadonlyArray<{ id: AccentPreset; label: string }> = [
@@ -199,6 +210,7 @@ export function TopNav({
           hubs={hubs}
           activeHub={activeHub}
           onSelectHub={onSelectHub}
+          hubHref={hubHref}
           onBackToOverview={onBackToOverview}
         />
         <nav className="ui-topnav-tabs" aria-label={tabsLabel}>
@@ -214,6 +226,7 @@ export function TopNav({
           ))}
         </nav>
         <div className="ui-topnav-right">
+          {status ? <div className="ui-topnav-status">{status}</div> : null}
           <button
             type="button"
             className="ui-topnav-search-btn"
@@ -363,11 +376,11 @@ export function NavDrawer({
 }
 
 /** 节点工作区页头右侧的公共附属内容（连接指示 + 整页刷新），由外壳注入。 */
-export const PageHeaderAccessoryContext = createContext<ReactNode>(null);
-
 export interface ConnectionIndicatorData {
   state: { label: string; tone: Tone };
   rows: ReadonlyArray<{ name: string; channel: string }>;
+  /** 数据时间等补充说明：顶栏放不下时只在弹层里看得到。 */
+  note?: string;
 }
 
 /** 统一连接指示：三态 + 点开看每类数据走哪条通道。 */
@@ -382,7 +395,7 @@ export function ConnectionPill({ connection }: { connection: ConnectionIndicator
         onClick={() => setOpen((value) => !value)}
       >
         <StatusDot tone={connection.state.tone} />
-        {connection.state.label}
+        <span className="ui-conn-label">{connection.state.label}</span>
       </button>
       {open ? (
         <div className="ui-conn-panel" role="dialog" aria-label={zh.nav.connectionChannels}>
@@ -393,6 +406,7 @@ export function ConnectionPill({ connection }: { connection: ConnectionIndicator
               <span className="ui-muted">{row.channel}</span>
             </div>
           ))}
+          {connection.note ? <div className="ui-conn-note">{connection.note}</div> : null}
         </div>
       ) : null}
     </div>
@@ -452,14 +466,13 @@ export function PageHeader({
     return { disabled: Boolean(reason), reason: reason ?? actionsDisabledReason };
   };
 
-  const accessory = useContext(PageHeaderAccessoryContext);
   const chip = titleInNav ? undefined : scope;
   const hasSub = Boolean(chip || summary || meta || sync);
   const hasActions = Boolean(
     actions || primaryAction || secondaryActions?.length || moreActions?.length,
   );
-  // 只剩读屏标题时整块移出布局，不留空行；节点页有公共附属内容时这一行必须可见。
-  const titleOnly = titleInNav && !hasSub && !hasActions && !children && !accessory;
+  // 只剩读屏标题时整块移出布局，不留空行。
+  const titleOnly = titleInNav && !hasSub && !hasActions && !children;
 
   return (
     <div
@@ -484,7 +497,6 @@ export function PageHeader({
         ) : null}
         {children}
       </div>
-      {accessory ? <div className="ui-page-status">{accessory}</div> : null}
       {hasActions ? (
         <div className="ui-page-actions">
           {actions}

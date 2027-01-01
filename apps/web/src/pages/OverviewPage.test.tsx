@@ -746,7 +746,9 @@ describe('OverviewPage（首页概览 · U2）', () => {
     // fast 先行完成并显示在线，而 slow 仍处于探测中
     expect(await screen.findByText('在线')).toBeTruthy();
     expect(screen.getByText('探测中…')).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('正在探测节点…');
+    // 已有结论就按结论写标题，未返回的数量放在摘要里
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('2 台节点，1 台在线');
+    expect(container.querySelector('.ui-page-summary')?.textContent).toContain('1 台探测中');
     expect(probeCounts).toEqual({ fast: 1, slow: 1 });
 
     // 慢节点返回离线后独立更新，绝不重探 fast

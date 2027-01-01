@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { action, type ActionRef } from '../registry/actions';
+import { SectionNav } from '../patterns/SectionNav';
 import CertificatesPage from '../apps/certificates/page';
 import { CloudflarePanel } from '../apps/settings/CfDnsAccounts';
 import { AppManifests } from '../apps/settings/AppManifests';
 import { SshKeys } from '../apps/settings/SshKeys';
 import {
   PageHeader,
-  Segmented,
   Stack,
 } from '../ui';
 import { zh } from '../i18n/zh';
@@ -109,35 +109,32 @@ export default function SettingsPage() {
         onAction={handleAction}
       />
 
-      <Segmented
+      <SectionNav
+        label="设置分类"
         value={primaryGroup}
-        ariaLabel="设置分类"
-        options={[
+        items={[
           { value: 'cloudflare', label: zh.cfDns.groupLabel },
           { value: 'certs', label: '证书库' },
           { value: 'manifests', label: '应用管理' },
           { value: 'keys', label: zh.sshKeys.tab },
         ]}
-        onChange={(val) => {
-          const group = val as PrimarySettingsGroup;
-          selectTab(group === 'cloudflare' ? 'domain' : group);
-        }}
-      />
-
-      {primaryGroup === 'cloudflare' ? (
-        <CloudflarePanel
-          view={activeTab === 'tunnels' ? 'tunnels' : 'domain'}
-          onViewChange={(view) => selectTab(view)}
-          accountCreateSignal={cfCreateSignal}
-          tunnelCreateSignal={tunnelCreateSignal}
-        />
-      ) : activeTab === 'certs' ? (
-        <CertificatesPage embedded createSignal={certCreateSignal} />
-      ) : activeTab === 'manifests' ? (
-        <AppManifests />
-      ) : (
-        <SshKeys createSignal={sshCreateSignal} hideEmptyAction />
-      )}
+        onChange={(group) => selectTab(group === 'cloudflare' ? 'domain' : group)}
+      >
+        {primaryGroup === 'cloudflare' ? (
+          <CloudflarePanel
+            view={activeTab === 'tunnels' ? 'tunnels' : 'domain'}
+            onViewChange={(view) => selectTab(view)}
+            accountCreateSignal={cfCreateSignal}
+            tunnelCreateSignal={tunnelCreateSignal}
+          />
+        ) : activeTab === 'certs' ? (
+          <CertificatesPage embedded createSignal={certCreateSignal} />
+        ) : activeTab === 'manifests' ? (
+          <AppManifests />
+        ) : (
+          <SshKeys createSignal={sshCreateSignal} hideEmptyAction />
+        )}
+      </SectionNav>
     </Stack>
   );
 }
