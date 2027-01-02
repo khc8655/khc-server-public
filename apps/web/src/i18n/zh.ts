@@ -865,6 +865,8 @@ export const zh = {
     vendor: {
       tab: '云厂商组件',
       empty: '没有检测到云厂商组件',
+      noneOperable: '没有可以在面板上操作的组件',
+      inoperable: '检测到{name}：{reason}',
       summary: '云厂商预装的代理。停用可以随时启用；卸载不能在面板上恢复。',
       colName: '组件',
       colUnits: '服务或进程',

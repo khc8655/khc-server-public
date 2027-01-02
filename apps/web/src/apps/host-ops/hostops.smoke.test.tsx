@@ -994,6 +994,17 @@ function mockApi() {
                   running: true,
                   units: [{ unit: 'aegis.service', active: 'active', enabled: 'enabled' }],
                   processes: ['AliYunDun'],
+                  canDisable: false,
+                  canEnable: false,
+                  uninstallMethod: null,
+                  uninstallTargets: [],
+                  uninstallBlockedReason: '请在阿里云云安全中心控制台卸载',
+                },
+                {
+                  id: 'tencent-tat',
+                  running: true,
+                  units: [{ unit: 'tat_agent.service', active: 'active', enabled: 'enabled' }],
+                  processes: [],
                   canDisable: true,
                   canEnable: false,
                   uninstallMethod: null,
@@ -2852,15 +2863,18 @@ describe('主机服务目录（ADR-0027）', () => {
     });
   });
 
-  it('云厂商组件：没有卸载途径的只能停用；卸载需输入组件标识', async () => {
+  it('云厂商组件：只列能操作的，没有卸载途径的只给停用；卸载需输入组件标识', async () => {
     catalogMock = defaultCatalog();
     await renderRoute('/hubs/tyo-1/ops');
     await userEvent.click(await screen.findByRole('button', { name: '云厂商组件' }));
 
-    await openMenu('阿里云云安全中心');
-    const blocked = screen.getByRole('menuitem', { name: /卸载/ });
-    expect(blocked.getAttribute('aria-disabled') === 'true' || blocked.hasAttribute('disabled')).toBe(true);
+    await openMenu('腾讯云自动化助手');
+    expect(screen.getByRole('menuitem', { name: '停用' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /卸载/ })).toBeNull();
     await userEvent.keyboard('{Escape}');
+    // 面板操作不了的不进表格，只在表下写明去哪里处理
+    expect(within(screen.getByRole('table')).queryByText('阿里云云安全中心')).toBeNull();
+    expect(screen.getByText('检测到阿里云云安全中心：请在阿里云云安全中心控制台卸载')).toBeTruthy();
 
     await openMenu('AWS Systems Manager 代理');
     await userEvent.click(screen.getByRole('menuitem', { name: '卸载' }));

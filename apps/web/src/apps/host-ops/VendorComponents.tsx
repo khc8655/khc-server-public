@@ -1,6 +1,7 @@
 /**
  * 云厂商预装组件（ADR-0029，仅 Hub 本机）：停用可恢复，卸载不可恢复。
  * 能做什么、用哪种途径卸载都由节点判定；这里只给名称和去掉后的影响。
+ * 表里只列能停用、启用或卸载的组件；检测到但面板操作不了的，在表下写明原因。
  */
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -28,6 +29,10 @@ const TEXT = zh.hostOps.vendor.components as Record<string, VendorText>;
 
 function vendorText(id: string): VendorText {
   return TEXT[id] ?? { name: id, effect: '—' };
+}
+
+function operable(item: HostOpsVendorComponent): boolean {
+  return item.canDisable || item.canEnable || item.uninstallMethod !== null;
 }
 
 function statusOf(item: HostOpsVendorComponent) {
@@ -73,6 +78,8 @@ export function VendorComponentsTable({
   const [uninstallTarget, setUninstallTarget] = useState<HostOpsVendorComponent | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
+  const actionable = rows?.filter(operable);
+  const inoperable = rows?.filter((item) => !operable(item)) ?? [];
 
   const run = async (
     item: HostOpsVendorComponent,
@@ -166,22 +173,19 @@ export function VendorComponentsTable({
     <>
       <p className="ui-field-help">{zh.hostOps.vendor.summary}</p>
       <Table
-        rows={rows}
+        rows={actionable}
         columns={columns}
         rowKey={(item) => item.id}
         objectLabel={zh.hostOps.vendor.tab}
         rowActions={(item): ActionRef[] => [
           ...(item.canDisable ? [action('hostOps.vendorDisable')] : []),
           ...(item.canEnable ? [action('hostOps.vendorEnable')] : []),
-          action('hostOps.vendorUninstall'),
+          ...(item.uninstallMethod ? [action('hostOps.vendorUninstall')] : []),
         ]}
-        rowActionDisabled={(ref, item) => {
+        rowActionDisabled={() => {
           if (disabled) return zh.channels.controlFailed;
           if (writeBlock) return writeBlock;
           if (busyId) return zh.hostOps.svc.busy;
-          if (ref.id === 'hostOps.vendorUninstall' && !item.uninstallMethod) {
-            return item.uninstallBlockedReason ?? zh.hostOps.svc.protectedUnit;
-          }
           return undefined;
         }}
         onRowAction={(ref, item) => {
@@ -189,8 +193,18 @@ export function VendorComponentsTable({
           else if (ref.id === 'hostOps.vendorEnable') void run(item, 'vendor.enable');
           else setUninstallTarget(item);
         }}
-        empty={empty}
+        empty={
+          inoperable.length > 0 ? { ...empty, title: zh.hostOps.vendor.noneOperable } : empty
+        }
       />
+      {inoperable.map((item) => (
+        <p className="ui-field-help" key={item.id}>
+          {fmt(zh.hostOps.vendor.inoperable, {
+            name: vendorText(item.id).name,
+            reason: item.uninstallBlockedReason ?? zh.hostOps.svc.protectedUnit,
+          })}
+        </p>
+      ))}
       {disableTarget ? (
         <ConfirmAction
           open
