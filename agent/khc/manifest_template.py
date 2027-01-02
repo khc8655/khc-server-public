@@ -21,9 +21,6 @@ SINGLE_VAR_RE = re.compile(
     r"^(?:node\.(?:id|name)|instance|params\.[a-z][a-z0-9_]*|secret\.[a-z][a-z0-9_]*|facts\.[a-z][a-z0-9_]*)\Z"
 )
 
-AGENT_ALLOWED_PREFIXES = ("instance", "params.")
-
-
 class TemplateRenderError(BadRequest):
     """模板语法错误或缺少变量错误。"""
 
@@ -81,16 +78,6 @@ def scan_template_tokens(
         tokens.append((open_idx, end_idx + 2, inner))
         pos = end_idx + 2
     return tokens
-
-
-def validate_template_syntax(text: str, *, agent_only: bool = False) -> Optional[str]:
-    """校验模板语法是否合法；合法返回 None，非法返回错误消息。"""
-
-    try:
-        scan_template_tokens(text, agent_only=agent_only)
-        return None
-    except TemplateRenderError as exc:
-        return exc.message
 
 
 def list_template_vars(text: str, *, agent_only: bool = False) -> list[str]:

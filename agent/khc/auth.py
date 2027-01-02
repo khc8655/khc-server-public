@@ -21,7 +21,7 @@ import hmac
 import re
 import threading
 import time
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Optional
 
 from .util import Unauthorized, header_value, sha256_bytes
 
@@ -187,6 +187,3 @@ class Auth:
         if not signature or not SIG_HEX_RE.match(signature):
             raise Unauthorized("invalid signature", details={"reason": "bad_signature"})
         return ts_text, nonce, signature
-
-    def verify_headers(self, method: str, path: str, headers: Any, body: bytes = b"") -> None:
-        self.verify(method, path, headers, body)

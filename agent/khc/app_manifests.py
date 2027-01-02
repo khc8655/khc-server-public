@@ -651,13 +651,6 @@ def _merge_recorded_values(
     return merged
 
 
-def validate_values(specs: Mapping[str, Mapping[str, Any]], values: Any) -> dict[str, str]:
-    """按定义里的参数 schema 校验并转成环境变量值，拒绝未知参数与控制字符。"""
-
-    env_out, _ = _validate_values_both(specs, values)
-    return env_out
-
-
 def _secret_values(specs: Mapping[str, Mapping[str, Any]], values: Mapping[str, Any]) -> list[str]:
     return [
         str(values[key])
@@ -966,12 +959,6 @@ def _enable_linger(
 def _chown_to_user(path: str, user: str) -> None:
     account = _account(user)
     os.chown(path, account.pw_uid, account.pw_gid, follow_symlinks=False)
-
-
-def _ensure_user_dir(path: str, user: str) -> None:
-    """建目录并交给应用用户；目录必须可读可遍历，否则降权后读不到脚本。"""
-    ensure_dir(path, mode=0o755)
-    _chown_to_user(path, user)
 
 
 def _write_paths(user: str, instance: str, writes: list[str]) -> str:

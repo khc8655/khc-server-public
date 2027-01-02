@@ -8,4 +8,3 @@
 import pkg from '../../../package.json';
 
 export const APP_VERSION: string = pkg.version;
-export const PANEL_RELEASE_DATE: string = pkg.khcRelease;

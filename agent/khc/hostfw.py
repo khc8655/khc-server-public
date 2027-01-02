@@ -105,16 +105,6 @@ def list_auto_rules(ctx: Ctx, *, binary: str = IPTABLES_BIN) -> list[dict[str, A
     return rules
 
 
-def _input_needs_release(ctx: Ctx, *, binary: str = IPTABLES_BIN) -> bool:
-    """INPUT 链是否存在 REJECT/DROP 规则或 policy DROP（决定是否有必要插规则）。"""
-
-    result = _iptables(ctx, "-S", "INPUT", binary=binary)
-    if result.rc != 0:
-        raise RuntimeError(f"{binary} -S INPUT 失败 (rc={result.rc}): {_tail(result.stderr)}")
-    _, needs_release = _parse_input_dump(result.stdout)
-    return needs_release
-
-
 def _tail(text: str) -> str:
     return (text or "").strip().splitlines()[-1] if (text or "").strip() else ""
 

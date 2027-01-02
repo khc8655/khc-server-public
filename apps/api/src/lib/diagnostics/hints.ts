@@ -192,13 +192,4 @@ const agentHints: DiagnosticHint[] = [
 
 export const diagnosticHints: DiagnosticHint[] = [...transportHints, ...agentHints];
 
-/** code -> Hint 索引，供路由/映射复用。 */
-export const hintByCode: ReadonlyMap<string, DiagnosticHint> = new Map(
-  diagnosticHints.map((item) => [item.code, item] as const),
-);
-
 export const HINT_CODES: readonly string[] = diagnosticHints.map((item) => item.code);
-
-export function getHint(code: string): DiagnosticHint | undefined {
-  return hintByCode.get(code);
-}
