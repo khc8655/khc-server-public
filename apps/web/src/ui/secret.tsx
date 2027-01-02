@@ -150,9 +150,11 @@ export function CopyButton({
   value,
   label,
   ariaLabel,
+  iconOnly = false,
 }: {
   value: string;
   label: string;
+  iconOnly?: boolean;
   /** 同一区域有多个复制按钮时给读屏区分目标。 */
   ariaLabel?: string;
 }) {
@@ -168,7 +170,8 @@ export function CopyButton({
       ariaLabel={copied ? undefined : ariaLabel}
       icon={copied ? 'check' : 'copy'}
       size="sm"
-      variant="default"
+      variant={iconOnly ? 'ghost' : 'default'}
+      iconOnly={iconOnly}
       onClick={() =>
         navigator.clipboard.writeText(value).then(
           () => setCopied(true),

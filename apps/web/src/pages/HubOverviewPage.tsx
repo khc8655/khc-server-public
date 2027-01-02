@@ -647,20 +647,40 @@ export default function HubOverviewPage() {
                             : zh.overview.todoAppUnreachable
                           : zh.hub.appUnknown;
                     return (
-                      <button
-                        type="button"
-                        key={item.name}
-                        className="ui-overview-row"
-                        onClick={() =>
-                          void navigate({
-                            to: '/hubs/$hubId/sites',
-                            params: { hubId },
-                            search: { drawer: `site:${encodeURIComponent(item.name)}` },
-                          })
-                        }
-                      >
-                        <StatusDot tone={dotTone} />
-                        <span className="ui-overview-name">{label}</span>
+                      <div className="ui-overview-row is-linked" key={item.name}>
+                        <button
+                          type="button"
+                          className="ui-overview-hit"
+                          onClick={() =>
+                            void navigate({
+                              to: '/hubs/$hubId/sites',
+                              params: { hubId },
+                              search: { drawer: `site:${encodeURIComponent(item.name)}` },
+                            })
+                          }
+                        >
+                          <StatusDot tone={dotTone} />
+                          <span className="ui-overview-name">{label}</span>
+                        </button>
+                        {item.url ? (
+                          <span className="ui-overview-address">
+                            <a
+                              className="ui-overview-url num"
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={item.url}
+                            >
+                              {item.url.replace(/^https:\/\//, '')} ↗
+                            </a>
+                            <CopyButton
+                              value={item.url}
+                              label={zh.secret.copy}
+                              ariaLabel={fmt(zh.hub.copyAddressOf, { name: label })}
+                              iconOnly
+                            />
+                          </span>
+                        ) : null}
                         <span
                           className={
                             item.verdict === 'issue'
@@ -670,10 +690,8 @@ export default function HubOverviewPage() {
                         >
                           {statusText}
                         </span>
-                        <span className="ui-overview-chevron" aria-hidden="true">
-                          ›
-                        </span>
-                      </button>
+                        {chevron}
+                      </div>
                     );
                   })}
                 </div>
@@ -761,21 +779,39 @@ export default function HubOverviewPage() {
                   <Link to={paths.hubSection(hubId, 'wireguard')} label={zh.hub.enterNetwork} />
                 </div>
                 <div className="ui-overview-list">
-                  {overview.forwards.items.map((forward) => (
-                    <button
-                      type="button"
-                      key={`forward:${forward.name}`}
-                      className="ui-overview-row"
-                      onClick={() => goTo(paths.hubSection(hubId, 'wireguard'))}
-                    >
-                      <StatusDot tone={reachable && forward.active === true ? 'ok' : 'neutral'} />
-                      <span className="ui-overview-name">{forward.name}</span>
-                      <span className="ui-overview-meta ui-muted num">
-                        {`${forward.protocol.toUpperCase()} ${forward.listenPort} → ${forward.targetHost}:${forward.targetPort}`}
-                      </span>
-                      {chevron}
-                    </button>
-                  ))}
+                  {overview.forwards.items.map((forward) => {
+                    // 用公网 IP 而不是节点域名：域名可能走 Cloudflare 代理，转发端口穿不过去。
+                    const address = publicIp
+                      ? `${publicIp.includes(':') ? `[${publicIp}]` : publicIp}:${forward.listenPort}`
+                      : null;
+                    return (
+                      <div className="ui-overview-row is-linked" key={`forward:${forward.name}`}>
+                        <button
+                          type="button"
+                          className="ui-overview-hit"
+                          onClick={() => goTo(paths.hubSection(hubId, 'wireguard'))}
+                        >
+                          <StatusDot tone={reachable && forward.active === true ? 'ok' : 'neutral'} />
+                          <span className="ui-overview-name">{forward.name}</span>
+                        </button>
+                        {address ? (
+                          <span className="ui-overview-address">
+                            <span className="ui-overview-url num">{address}</span>
+                            <CopyButton
+                              value={address}
+                              label={zh.secret.copy}
+                              ariaLabel={fmt(zh.hub.copyAddressOf, { name: forward.name })}
+                              iconOnly
+                            />
+                          </span>
+                        ) : null}
+                        <span className="ui-overview-meta ui-muted num">
+                          {`${forward.protocol.toUpperCase()}${address ? '' : ` ${forward.listenPort}`} → ${forward.targetHost}:${forward.targetPort}`}
+                        </span>
+                        {chevron}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ) : null}

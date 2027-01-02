@@ -548,14 +548,15 @@ export function ServicesSegment({
                 onClick={() => void toggleSlim(service, true)}
               />
             )}
-            {service.canLogs ? (
+            {/* 没有日志的行也占同样宽度，停用/启用按钮才能上下对齐 */}
+            <span className={service.canLogs ? undefined : 'is-invisible'}>
               <Button
                 label={actionLabel(action('hostOps.svcLogs'))}
                 size="sm"
                 variant="ghost"
                 onClick={() => onOpenLogs(service.unit)}
               />
-            ) : null}
+            </span>
           </Row>
         </span>
       ),
@@ -1036,6 +1037,7 @@ export function CronSegment({
         <Banner
           tone="neutral"
           title={fmt(zh.hostOps.cron.foreignFiles, { count: String(list.unmanaged.length) })}
+          description={list.unmanaged.join('、')}
         />
       ) : null}
       {error ? <HostOpsErrorBanner error={error} onRetry={() => void reload()} /> : null}

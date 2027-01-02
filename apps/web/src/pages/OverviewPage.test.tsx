@@ -435,11 +435,8 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     const { container } = await renderOverview();
-    expect(await screen.findByText('到期剩 5 天')).toBeTruthy();
+    expect(await screen.findByText('剩 5 天', { selector: '.ui-node-stat-val' })).toBeTruthy();
     expect(screen.getByText('已过期 3 天', { selector: '.ui-node-stat-val' })).toBeTruthy();
-    expect(container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 5 天');
-    // 离线卡的唯一徽标给「离线」，到期信息退到微指标
-    expect(container.querySelector('.ui-expiry-chip--danger')).toBeNull();
     expect(container.querySelectorAll('.ui-node-card[data-state="attention"]').length).toBe(1);
     expect(container.querySelectorAll('.ui-node-card[data-state="offline"]').length).toBe(1);
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
@@ -648,11 +645,8 @@ describe('OverviewPage（首页概览 · U2）', () => {
     );
 
     const { container } = await renderOverview();
-    expect(await screen.findByText('到期剩 20 天')).toBeTruthy();
+    expect(await screen.findByText('剩 20 天', { selector: '.ui-node-stat-val' })).toBeTruthy();
     expect(screen.getByText('新加坡')).toBeTruthy();
-    expect(container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 20 天');
-    // 未临期的到期日不占卡片右上角
-    expect(screen.queryByText('到期 2027-08-15')).toBeNull();
     expect(container.querySelectorAll('.ui-node-card[data-state="attention"]').length).toBe(1);
     const triage = container.querySelector('.ui-triage-strip')?.textContent ?? '';
     expect(triage).toContain('warn30-node');

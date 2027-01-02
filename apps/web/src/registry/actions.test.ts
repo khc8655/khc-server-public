@@ -18,7 +18,6 @@ describe('agent.rollback 动作注册（ADR-0019）', () => {
       'hub.batchDelete',
       'wg.disable',
       'agent.rotateToken',
-      'backup.import',
       'hostOps.vendorUninstall',
     ]);
   });

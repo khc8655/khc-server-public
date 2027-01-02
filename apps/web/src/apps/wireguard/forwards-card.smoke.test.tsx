@@ -418,6 +418,8 @@ describe('网络页 · 端口转发卡', () => {
 
     // 点开下拉能看见默认本机与全部 Peer，即使当前框内已有值也不会被过滤隐藏
     await userEvent.click(within(drawer).getByRole('button', { name: '选择目标主机' }));
+    // 名称为主、IP 为辅
+    expect(screen.getAllByRole('option')[0]?.querySelector('.ui-combo-item-label')?.textContent).toBe('本机（默认）');
     expect(screen.getByRole('option', { name: /127\.0\.0\.1/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('option', { name: /127\.0\.0\.1/ }));
     expect(target.value).toBe('127.0.0.1');

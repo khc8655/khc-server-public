@@ -9,7 +9,7 @@ import { useAutoRenewCerts } from '../data/useAutoRenewCerts';
 import { formatRelativeTime } from '../i18n/format';
 import { fmt, zh } from '../i18n/zh';
 import { ConfirmAction } from '../patterns';
-import { NodeExpiryChip, daysLeftFromDate, formatRatioMetric } from '../patterns/NodePresentation';
+import { daysLeftFromDate, formatRatioMetric } from '../patterns/NodePresentation';
 import { HubCard } from '../patterns/HubCard';
 import { TodoChips, type TodoChip } from '../patterns/TodoChips';
 import { action } from '../registry/actions';
@@ -43,7 +43,6 @@ function hubNeedsAttention(hub: HubView, expiryWarn: boolean): boolean {
     return (
       p.apps.issues.length > 0 ||
       p.peers.offline.length > 0 ||
-      p.certs.expiring.length > 0 ||
       p.accessCert?.tlsState === 'failed' ||
       isExpiringSoon(p.accessCert?.daysLeft)
     );
@@ -224,7 +223,6 @@ export function OverviewPage() {
   let peersKnownTotal = 0;
   let peersKnownOnline = 0;
   let forwardsTotal = 0;
-  let certsTotal = 0;
   for (const hub of hubs) {
     const p = hub.projection;
     const live = hub.probed && hub.status === 'online';
@@ -239,7 +237,6 @@ export function OverviewPage() {
       peersKnownOnline += p.peers.online;
     }
     forwardsTotal += p ? p.forwards.total : (hub.summary?.forwards ?? 0);
-    certsTotal += p?.certs.count ?? 0;
   }
 
   const ratioSummary = (label: string, knownOnline: number, knownTotal: number, total: number) => {
@@ -254,9 +251,6 @@ export function OverviewPage() {
           ratioSummary(zh.overview.pillApps, appsKnownOnline, appsKnownTotal, appsTotal),
           ratioSummary(zh.overview.pillPeers, peersKnownOnline, peersKnownTotal, peersTotal),
           forwardsTotal > 0 ? `${zh.overview.pillForwards} ${forwardsTotal}` : null,
-          certsTotal > 0
-            ? `${zh.overview.pillCerts} ${fmt(zh.overview.certMetricCount, { count: certsTotal })}`
-            : null,
           probedAt ? fmt(zh.overview.summaryRecentProbe, { time: formatRelativeTime(probedAt) }) : null,
         ].filter(Boolean);
 
@@ -511,11 +505,6 @@ export function OverviewPage() {
                     phase={phase}
                     hasWarn={expiryWarn || undefined}
                     expiryDaysLeft={expiryDaysLeft}
-                    expirySlot={
-                      hub.expiresAt ? (
-                        <NodeExpiryChip expiresAt={hub.expiresAt} daysLeft={expiryDaysLeft} />
-                      ) : undefined
-                    }
                     upgradeSlot={
                       newerRelease && hub.agentVersion ? (
                         <Badge

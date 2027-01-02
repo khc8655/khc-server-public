@@ -33,6 +33,14 @@
   color: var(--text-3);
 }
 
+.is-invisible {
+  visibility: hidden;
+}
+
+.ui-text-caption.is-danger {
+  color: var(--danger);
+}
+
 .ui-text-mono {
   font-size: var(--fs-mono);
 }
@@ -4585,7 +4593,6 @@ div.ui-overview-empty {
   color: var(--danger);
 }
 
-.ui-node-card-side .ui-expiry-chip,
 .ui-node-card-side .ui-badge {
   height: 20px;
   padding: 0 var(--s2);
@@ -4621,6 +4628,14 @@ div.ui-overview-empty {
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
   white-space: nowrap;
+}
+
+.ui-node-stat-val.is-warn {
+  color: var(--warn);
+}
+
+.ui-node-stat-val.is-danger {
+  color: var(--danger);
 }
 
 /* 与两行微指标同高，避免同一排卡片底部参差。 */
@@ -5603,6 +5618,77 @@ p.ui-overview-empty {
   background: var(--surface-2);
 }
 
+/* 带地址的行：标题按钮铺满整行作为点击区，地址链接与复制按钮浮在上面 */
+.ui-overview-row.is-linked {
+  position: relative;
+  flex-wrap: wrap;
+}
+
+.ui-overview-hit {
+  display: flex;
+  flex: 1 1 96px;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-overview-hit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.ui-overview-address {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 100%;
+  cursor: auto;
+}
+
+.ui-overview-url {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+a.ui-overview-url:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.ui-overview-row.is-linked .ui-overview-meta {
+  margin-left: 0;
+}
+
+/* 手机：第一行名称与状态，第二行地址 */
+@media (max-width: 639px) {
+  .ui-overview-row.is-linked {
+    row-gap: 0;
+  }
+
+  .ui-overview-row.is-linked .ui-overview-hit {
+    flex-basis: 0;
+  }
+
+  .ui-overview-row.is-linked .ui-overview-address {
+    order: 3;
+    flex-basis: 100%;
+    padding-left: var(--s4);
+  }
+}
+
 .ui-overview-name {
   flex: 1;
   min-width: 0;
@@ -5673,30 +5759,6 @@ p.ui-overview-empty {
   }
 }
 
-.ui-expiry-chip {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 var(--s2);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.ui-expiry-chip--warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-
-.ui-expiry-chip--danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
 .ui-route-preview {
   display: flex;
   flex-direction: column;
@@ -5751,9 +5813,8 @@ p.ui-overview-empty {
 
 .ui-site-url-link {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   color: var(--accent);
   text-decoration: none;
 }

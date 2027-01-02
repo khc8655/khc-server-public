@@ -231,6 +231,15 @@ function parseSiteHealthList(caddyAdapter: Record<string, unknown> | null): Pars
   return items;
 }
 
+/** 由期望配置推出站点访问地址；默认端口 443，与 Agent 适配器一致。 */
+function siteUrl(site: Record<string, unknown>, domain: string): string | null {
+  if (!domain || domain.includes('*')) return null;
+  const scheme = asString(asRecord(site.tls)?.mode) === 'off' ? 'http' : 'https';
+  const port = typeof site.listenPort === 'number' ? site.listenPort : 443;
+  const defaultPort = scheme === 'http' ? 80 : 443;
+  return port === defaultPort ? `${scheme}://${domain}` : `${scheme}://${domain}:${port}`;
+}
+
 function projectApps(
   caddyRow: AppConfigLike | undefined,
   state: AgentState | null,
@@ -273,6 +282,7 @@ function projectApps(
       items.push({
         name,
         domain: firstDomain,
+        url: siteUrl(site, firstDomain),
         upstream,
         verdict,
         status,

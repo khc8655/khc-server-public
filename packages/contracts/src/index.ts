@@ -994,6 +994,8 @@ export type NodeStateResponse = z.infer<typeof nodeStateResponseSchema>;
 export const overviewAppItemSchema = z.object({
   name: z.string().min(1),
   domain: z.string(),
+  /** 可直接打开的访问地址；无法从期望配置推出（如未纳管或泛域名）时为 null */
+  url: z.string().nullable().optional(),
   upstream: z.string(),
   verdict: nodeAppVerdictSchema,
   status: z.number().int().nullable(),
@@ -1180,56 +1182,6 @@ export type RollbackResponse = z.infer<typeof rollbackResponseSchema>;
 
 // ---------------------------------------------------------------------------
 // C4：备份 / 恢复（节点全拓扑，不含私钥/证书 PEM）
-// ---------------------------------------------------------------------------
-
-export const backupAppSchema = z.object({
-  app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
-  schemaVersion: z.number().int().positive().default(1),
-  config: z.record(z.string(), z.unknown()),
-});
-export type BackupApp = z.infer<typeof backupAppSchema>;
-
-export const backupManifestSchema = z.object({
-  /** 导出时按字段名剥离的键（小写）；导入时不会接受这些键的新值。 */
-  stripped: z.array(z.string()).default([]),
-  /** 当前主密钥 id（来自 MASTER_ENC_KEY_ID，缺省 k1）；灾备恢复时先核对。 */
-  encKeyId: z.string().min(1).default('k1'),
-});
-export type BackupManifest = z.infer<typeof backupManifestSchema>;
-
-export const backupExportSchema = z.object({
-  format: z.literal('khc-backup/v1'),
-  version: z.literal(1),
-  exportedAt: z.number().int().nonnegative(),
-  manifest: backupManifestSchema.optional(),
-  node: z.object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    endpoint: z.string().min(1),
-    tunnelEndpoint: z.string().nullable(),
-    liveEndpoint: z.string().nullable(),
-    preferredRoute: preferredRouteSchema,
-  }),
-  apps: z.array(backupAppSchema),
-});
-export type BackupExport = z.infer<typeof backupExportSchema>;
-
-export const backupImportRequestSchema = backupExportSchema;
-export type BackupImportRequest = z.infer<typeof backupImportRequestSchema>;
-
-export const backupImportResponseSchema = z.object({
-  ok: z.literal(true),
-  nodeId: z.string().min(1),
-  apps: z.array(
-    z.object({
-      app: z.string().min(1),
-      rev: z.number().int().nonnegative(),
-      schemaVersion: z.number().int().positive(),
-    }),
-  ),
-});
-export type BackupImportResponse = z.infer<typeof backupImportResponseSchema>;
-
 // ---------------------------------------------------------------------------
 // C3：证书库（全局）
 // ---------------------------------------------------------------------------

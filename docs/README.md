@@ -35,7 +35,7 @@
 | `docs/cf-dns.md` | Cloudflare DNS 集成 |
 | `docs/host-ops.md` | 主机运维（含 `host-ops-async.md` 长动作） |
 | `docs/host-ops-e2e.md` | 主机运维真机 E2E 步骤 |
-| `docs/backup.md` | 备份恢复与密钥轮换 |
+| `docs/backup.md` | 控制面灾备与密钥轮换 |
 | `docs/agent-lifecycle.md` | Agent 安装、升级、卸载命令 |
 | `docs/install.md` | 安装预检与用户模式 |
 | `agent/README.md` | Agent 内核与适配器契约 |

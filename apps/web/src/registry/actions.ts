@@ -458,17 +458,6 @@ export const actions = {
     label: 'node.diagnostics.openHint',
     icon: 'arrow',
   },
-  'backup.export': {
-    kind: 'read',
-    label: 'backup.export',
-    icon: 'download',
-  },
-  'backup.import': {
-    kind: 'update',
-    label: 'backup.import',
-    level: 'L3',
-    icon: 'download',
-  },
   'forward.create': {
     kind: 'create',
     label: 'forward.create',

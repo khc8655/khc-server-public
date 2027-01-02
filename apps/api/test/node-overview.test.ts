@@ -212,9 +212,9 @@ describe('projectNodeOverview & projectNodeProbe', () => {
         { name: 'api', domain: 'api.example.com', state: 'warn', status: 500 },
       ],
       items: [
-        { name: 'web', domain: 'web.example.com', upstream: '127.0.0.1:8080', verdict: 'online', status: 200, error: null },
-        { name: 'hermes', domain: 'hermes.example.com', upstream: '10.8.0.2:3000', verdict: 'issue', status: 502, error: 'TLS 证书校验失败（自签/internal 证书）' },
-        { name: 'api', domain: 'api.example.com', upstream: '127.0.0.1:9000', verdict: 'issue', status: 500, error: null },
+        { name: 'web', domain: 'web.example.com', url: 'https://web.example.com', upstream: '127.0.0.1:8080', verdict: 'online', status: 200, error: null },
+        { name: 'hermes', domain: 'hermes.example.com', url: 'https://hermes.example.com', upstream: '10.8.0.2:3000', verdict: 'issue', status: 502, error: 'TLS 证书校验失败（自签/internal 证书）' },
+        { name: 'api', domain: 'api.example.com', url: 'https://api.example.com', upstream: '127.0.0.1:9000', verdict: 'issue', status: 500, error: null },
       ],
     });
     expect(overview.peers).toEqual({
@@ -321,6 +321,30 @@ describe('projectNodeOverview & projectNodeProbe', () => {
     expect(overview.apps.total).toBe(1);
     expect(overview.apps.online).toBeNull();
     expect(overview.apps.issues).toEqual([]);
+  });
+
+  it('应用访问地址由期望配置推出：省略默认端口，tls=off 用 http，泛域名不给地址', () => {
+    const sites = [
+      { name: 'a', domains: ['a.test'] },
+      { name: 'b', domains: ['b.test'], listenPort: 8443, tls: { mode: 'manual' } },
+      { name: 'c', domains: ['c.test'], listenPort: 8080, tls: { mode: 'off' } },
+      { name: 'd', domains: ['*.d.test'] },
+    ];
+    const node = { id: 'nd_url', domain: 'a.test', endpoint: 'https://a.test', accessMode: 'domain' as const };
+    const overview = projectNodeOverview({
+      node,
+      configs: [{ app: 'caddy-site', config: { sites } }],
+      certs: [],
+      state: null,
+      tls: null,
+      now: NOW,
+    });
+    expect(overview.apps.items.map((item) => item.url)).toEqual([
+      'https://a.test',
+      'https://b.test:8443',
+      'http://c.test:8080',
+      null,
+    ]);
   });
 
   it('wireguard.enabled=false 隐藏全部 Peer（即使库里留有 Peer）', () => {

@@ -57,7 +57,6 @@ import { action } from '../../registry/actions';
 import { zh } from '../../i18n/zh';
 import { useTheme } from '../../app/theme';
 import { HubCard } from '../../patterns/HubCard';
-import { NodeExpiryChip } from '../../patterns/NodePresentation';
 import type { HubView } from '../../data/useHubProbe';
 
 interface SampleRow {
@@ -447,14 +446,7 @@ export default function GalleryPage() {
                   hub={item}
                   phase="done"
                   hasWarn={(item.projection?.expiresDaysLeft ?? 99) <= 30}
-                  expirySlot={
-                    item.expiresAt ? (
-                      <NodeExpiryChip
-                        expiresAt={item.expiresAt}
-                        daysLeft={item.projection?.expiresDaysLeft}
-                      />
-                    ) : undefined
-                  }
+                  expiryDaysLeft={item.projection?.expiresDaysLeft ?? null}
                   onOpen={() => undefined}
                 />
               ))}
