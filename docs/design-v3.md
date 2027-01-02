@@ -72,7 +72,7 @@
 - 鉴权：每个节点一个随机 token（Agent 本地明文保存，D1 只存加密值供 Worker 签名用）。请求头带 `X-Khc-Ts`、`X-Khc-Nonce`、`X-Khc-Sig = HMAC-SHA256(token, method|path|ts|nonce|sha256(body))`。Agent 校验 ±60s 时间窗，nonce 在内存里保留 120s 防重放。
 - **HMAC 规范化**：签名路径用 **Agent 路径**（不是 Worker 路径），query 不参与签名，GET 的 body hash 用空串 `sha256("")`。
 - **节点 token 轮换（双窗口）**：Worker 生成新 token → 经旧通道下发 `rotate_token` → Agent 同时接受新旧（旧 token 保留 24h）→ Worker 切换签名 token → 过期后删除旧 token。任一步失败可回滚，不会把 Worker 自己锁在门外。
-  **【2026-11-03 状态更新：此机制经拍板不实现（自动轮换下马）；token 疑似泄露时按 `docs/backup.md` §8 的手动轮换 SOP 处理（导出备份 → 删除重建节点 → 写新 token → 导入恢复）。保留本条仅作历史设计记录。】**
+  **【2026-11-03 状态更新：此机制经拍板不实现（自动轮换下马）；token 疑似泄露时按 `docs/backup.md` §2 手动轮换（面板重置令牌后在节点重跑安装命令）。保留本条仅作历史设计记录。】**
 - 超时：`state` 3s，同步 action 15s，网络错误重试 1 次（action 带 `idempotencyKey`）。超过 15s 的操作一律走任务。
 - **铁律：控制通道不走 WireGuard。** Worker→Agent 走公网 HTTPS，所以改 WG 永远不会把自己的遥控线剪断（这是 §5 的前提）。
 
@@ -113,7 +113,6 @@
 | `GET/POST /tunnels`，`PATCH/DELETE /tunnels/:id`，`POST /tunnels/provision`，`GET /tunnels/remote`，`POST /tunnels/import` | 全局隧道配置（名称、对外域名、源站端口、cloudflared Token 密文；响应带所属账号条目 `credentialId`）。手工行只存配置；`provision` / `import` 用「设置 → 账号」凭据经 Cloudflare API 建或导入远程托管隧道并记录 Cloudflare 侧引用，`DELETE ?cleanup=1` 一并删隧道与面板代建 CNAME（ADR-0026）；托管隧道只能改名称；被节点引用时禁止删除 | `tunnels.ts`（`lib/cf-tunnel.ts`） |
 | `GET/POST /certs`，`GET /certs/expiring`，`POST /certs/issue-dns01`，`POST /certs/:id/renew`，`GET /certs/:id/usages`，`POST /certs/:id/sync`，`PATCH/PUT/DELETE /certs/:id`，`GET /certs/:id/material`，`POST /certs/:id/bind` | 全局证书库（0002、0015）；`GET /certs/expiring` 输出 ≤14 天临期及已过期证书摘要供首页并发待办；`issue-dns01` 默认开启 `autoSync=true`，ACME 签发共享 44 次非清理子请求硬预算并在 `finally` 兜底清理 TXT；`renew`/`PUT` 返回 `syncTargets` 交由前端按 `nodeId` 逐台调用 `/certs/:id/sync` 覆盖绑定节点（热重载控制通道 TLS）、`sourceNodeId` 与 Caddy 站点；被节点或站点引用时 `DELETE /certs/:id` 返回 `409 cert_in_use` | `certs.ts` |
 | `GET/POST /ssh-keys`，`POST /ssh-keys/generate`，`GET /ssh-keys/:id/private-key`，`PATCH/DELETE /ssh-keys/:id` | 全局 SSH 密钥库（0009 / 0018）：支持生成 Ed25519 密钥对、导入公钥/私钥、可选以 `MASTER_ENC_KEY` AES-256-GCM 加密托管私钥（按需下载，`no-store` + 审计），Worker 规范化与 `SHA256:` 指纹查重 409 | `sshKeys.ts` |
-| `GET /nodes/:id/export`，`POST /nodes/:id/import` | 备份导出/导入（见 `docs/backup.md`） | `backup.ts` |
 | `GET /agent/releases`；`GET /nodes/:id/bootstrap/tls`；`POST /nodes/:id/agent/install-command\|upgrade-command\|uninstall-command\|rotate-token\|upgrade`；`POST /bootstrap`；`GET /bootstrap/:ticket` | Agent 生命周期一行引导命令与拉取式自升级（见 `docs/agent-lifecycle.md`、ADR-0025）；`POST /bootstrap` 把安装/卸载脚本 AES-GCM 加密存 D1 后返回 2 小时有效的一行 `curl \| bash` 链接；`GET /bootstrap/:ticket` 无 Cookie 公开拉取（按 IP 限流、`no-store`）；`rotate-token` 轮换节点令牌并吊销旧安装票据；`bootstrap/tls` 走 HMAC 鉴权 | `agent_lifecycle.ts`、`bootstrap.ts`（`lib/agent-commands.ts`、`lib/bootstrap.ts`） |
 | `GET /app-manifests`，`GET /app-manifests/:id/secrets` | 只读仓库内置清单目录与凭据配置状态（不回显 value；在线写入口已下线） | `appManifests.ts` |
 | `POST /nodes/:id/apps/app-catalog/manifest_*` | 清单 v2 生命周期编排：`manifest_preflight` / `manifest_install` / `manifest_upgrade` / `manifest_uninstall`（预检 + hooks + 版本协商 409）与 `manifest_control` / `manifest_logs` / `manifest_installed` | `apps.ts`（`lib/manifest-lifecycle.ts`、`lib/manifest-hooks.ts`） |

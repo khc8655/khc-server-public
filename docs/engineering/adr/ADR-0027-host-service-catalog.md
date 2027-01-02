@@ -41,7 +41,7 @@
 
 | 分组 | 单元 |
 |---|---|
-| 我们装的 | `khc-agent`、`khc-*`、`caddy`、`cloudflared` / `cloudflared@*`、`wg-quick@*`、`khc-app-*` 用户的 `--user` 单元 |
+| 面板安装 | `khc-agent`、`khc-*`、`caddy`、`cloudflared` / `cloudflared@*`、`wg-quick@*`、`khc-app-*` 用户的 `--user` 单元 |
 | 常见服务 | `docker`、`containerd`、`nginx`、`apache2` / `httpd`、`mysql` / `mariadb`、`postgresql*`、`redis` / `redis-server`、`fail2ban`、`php*-fpm` |
 | 异常 | 目录外处于 `failed` 的单元（保持现状：如实显示，不计入待处理） |
 

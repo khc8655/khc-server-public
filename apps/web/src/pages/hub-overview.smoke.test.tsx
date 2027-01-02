@@ -63,6 +63,7 @@ function buildOverviewResponse() {
         {
           name: 'blog',
           domain: 'blog.example.dev',
+          url: 'https://blog.example.dev:8443',
           upstream: '10.99.0.2:8080',
           verdict: 'online',
           status: 200,
@@ -246,16 +247,26 @@ describe('节点概况页 · 单请求与核心展示（U3）', () => {
     expect(screen.getByText(/HTTPS · 接入证书剩 45 天/)).toBeTruthy();
     expect(screen.getByText('v0.6.3')).toBeTruthy();
     const appsCard = screen.getByText('工作负载').closest('.ui-card') as HTMLElement;
-    expect(within(within(appsCard).getByText('blog').closest('button')!).getByText('正常')).toBeTruthy();
+    const blogRow = within(appsCard).getByText('blog').closest('.ui-overview-row') as HTMLElement;
+    expect(within(blogRow).getByText('正常')).toBeTruthy();
+    // 发布地址直接可打开、可复制
+    const link = within(blogRow).getByRole('link', { name: /blog\.example\.dev:8443/ });
+    expect(link.getAttribute('href')).toBe('https://blog.example.dev:8443');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(within(blogRow).getByRole('button', { name: '复制 blog 的地址' })).toBeTruthy();
     expect(within(within(appsCard).getByText('caddy').closest('button')!).getByText('运行中')).toBeTruthy();
     expect(within(within(appsCard).getByText('khc-agent').closest('button')!).getByText('运行中')).toBeTruthy();
     expect(within(within(appsCard).getByText('uptime-kuma').closest('button')!).getByText('运行中')).toBeTruthy();
     expect(within(appsCard).getByText('Peer', { selector: '.ui-overview-subhead span' })).toBeTruthy();
     expect(within(within(appsCard).getByText('phone').closest('button')!).getByText('在线')).toBeTruthy();
     expect(within(within(appsCard).getByText('pad').closest('button')!).getByText('离线')).toBeTruthy();
-    // 应用行只呈现「名称 + 状态」，不堆叠上游地址；端口转发单独成组
+    // 应用行不堆叠上游地址；端口转发给出公网 IP:端口，只提供复制
     expect(screen.queryByText('10.99.0.2:8080')).toBeNull();
-    expect(within(appsCard).getByText('ssh').closest('button')?.textContent).toMatch(/TCP \d+ → /);
+    const sshRow = within(appsCard).getByText('ssh').closest('.ui-overview-row') as HTMLElement;
+    expect(within(sshRow).getByText('198.51.100.10:2222')).toBeTruthy();
+    expect(within(sshRow).getByRole('button', { name: '复制 ssh 的地址' })).toBeTruthy();
+    expect(within(sshRow).queryByRole('link')).toBeNull();
+    expect(sshRow.textContent).toMatch(/TCP → 10\.99\.0\.2:22/);
     // 右侧主机卡展示 IP 地址（带复制按钮）与到期时间，并移除旧受管服务块
     const hostCardEl = screen
       .getAllByText('主机状态')

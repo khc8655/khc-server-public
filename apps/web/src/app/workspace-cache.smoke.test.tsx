@@ -290,7 +290,7 @@ function createFetchMock(ctrl: MockControls) {
             available: true,
             writable: true,
             managed: [{ name: 'backup', file: 'khc-backup', enabled: true, lines: ['0 2 * * * root /usr/local/bin/backup'] }],
-            unmanaged: [],
+            unmanaged: ['e2scrub_all', 'sysstat'],
           },
         });
       }
@@ -455,6 +455,8 @@ describe('B2 工作区单一入口、运维分段缓存与写后精确刷新', (
     await screen.findAllByText('caddy.service');
     await userEvent.click(await screen.findByRole('button', { name: '定时任务' }));
     await screen.findAllByText('backup');
+    // 面板外的 cron 文件列出名字，不只给数量
+    expect(screen.getByText('e2scrub_all、sysstat')).toBeTruthy();
     await userEvent.click(await screen.findByRole('button', { name: '进程' }));
     await screen.findAllByText('caddy run');
     await userEvent.click(await screen.findByRole('button', { name: 'SSH 访问' }));

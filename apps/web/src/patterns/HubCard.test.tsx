@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import type { NodeProbeProjection } from '@khc/contracts';
 import { HubCard } from './HubCard';
-import { NodeExpiryChip } from './NodePresentation';
 import type { HubView } from '../data/useHubProbe';
 
 afterEach(cleanup);
@@ -73,7 +72,7 @@ describe('HubCard（方案 C 两段式节点卡 · R2/R3/R5）', () => {
     expect(text).toContain('Peer');
     expect(text).toContain('1/2');
     expect(text).toContain('转发');
-    expect(text).toContain('证书1 张');
+    expect(text).not.toContain('证书1 张');
   });
 
   it('Tunnel、IP 明文与临期接入证书：Tunnel 省略常规提示，IP 明文与临期证书行内警告', () => {
@@ -269,7 +268,7 @@ describe('HubCard（方案 C 两段式节点卡 · R2/R3/R5）', () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('节点到期与位置：健康卡右侧显示位置，临期换成唯一徽标，被占位时退到微指标', () => {
+  it('节点到期：填了到期时间才显示剩余天数，临期与过期按语义色并加黄框', () => {
     const cleanPeers = {
       online: 2,
       total: 2,
@@ -278,85 +277,38 @@ describe('HubCard（方案 C 两段式节点卡 · R2/R3/R5）', () => {
       interfaceName: 'khc0',
       listenPort: 51820,
     };
-    const unset = render(
-      <HubCard
-        hub={hub({ projection: baseProjection({ peers: cleanPeers }) })}
-        phase="done"
-        onOpen={() => {}}
-      />,
-    );
-    expect(unset.container.querySelector('.ui-expiry-chip')).toBeNull();
+    const card = (patch: Partial<HubView>, daysLeft: number | null, hasWarn = false) =>
+      render(
+        <HubCard
+          hub={hub({ projection: baseProjection({ peers: cleanPeers }), ...patch })}
+          phase="done"
+          hasWarn={hasWarn}
+          expiryDaysLeft={daysLeft}
+          onOpen={() => {}}
+        />,
+      ).container;
+    const stats = (container: HTMLElement) => container.querySelector('.ui-node-card-stats')?.textContent;
+
+    expect(stats(card({}, null))).not.toContain('到期');
     cleanup();
 
-    const far = render(
-      <HubCard
-        hub={hub({
-          expiresAt: '2099-01-01',
-          location: '日本 · 东京',
-          projection: baseProjection({ peers: cleanPeers }),
-        })}
-        phase="done"
-        expirySlot={<NodeExpiryChip expiresAt="2099-01-01" daysLeft={45} />}
-        onOpen={() => {}}
-      />,
-    );
-    expect(far.container.querySelector('.ui-node-card-location')?.textContent).toBe('日本 · 东京');
-    expect(far.container.querySelector('.ui-expiry-chip')).toBeNull();
-    expect(far.container.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('ok');
+    const far = card({ location: '日本 · 东京' }, 45);
+    expect(stats(far)).toContain('到期剩 45 天');
+    expect(far.querySelector('.ui-node-card-location')?.textContent).toBe('日本 · 东京');
+    expect(far.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('ok');
     cleanup();
 
-    const soonMonth = render(
-      <HubCard
-        hub={hub({ expiresAt: '2026-12-25', projection: baseProjection({ peers: cleanPeers }) })}
-        phase="done"
-        hasWarn
-        expirySlot={<NodeExpiryChip expiresAt="2026-12-25" daysLeft={20} />}
-        onOpen={() => {}}
-      />,
-    );
-    expect(soonMonth.container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 20 天');
-    expect(soonMonth.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
+    const soon = card({}, 7, true);
+    expect(soon.querySelector('.ui-node-stat-val.is-warn')?.textContent).toBe('剩 7 天');
+    expect(soon.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('attention');
     cleanup();
 
-    const soon = render(
-      <HubCard
-        hub={hub({ expiresAt: '2026-12-01', projection: baseProjection({ peers: cleanPeers }) })}
-        phase="done"
-        hasWarn
-        expirySlot={<NodeExpiryChip expiresAt="2026-12-01" daysLeft={7} />}
-        onOpen={() => {}}
-      />,
-    );
-    expect(soon.container.querySelector('.ui-expiry-chip--warn')?.textContent).toBe('到期剩 7 天');
-    expect(soon.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
+    const expired = card({}, -2, true);
+    expect(expired.querySelector('.ui-node-stat-val.is-danger')?.textContent).toBe('已过期 2 天');
     cleanup();
 
-    const expired = render(
-      <HubCard
-        hub={hub({ expiresAt: '2026-11-10', projection: baseProjection({ peers: cleanPeers }) })}
-        phase="done"
-        hasWarn
-        expirySlot={<NodeExpiryChip expiresAt="2026-11-10" daysLeft={-2} />}
-        onOpen={() => {}}
-      />,
-    );
-    expect(expired.container.querySelector('.ui-expiry-chip--danger')?.textContent).toBe(
-      '已过期 2 天',
-    );
-    expect(expired.container.querySelector('.ui-node-card[data-state="attention"]')).toBeTruthy();
-    cleanup();
-
-    const offlineSoon = render(
-      <HubCard
-        hub={hub({ status: 'offline', expiresAt: '2026-12-01' })}
-        phase="done"
-        hasWarn
-        expiryDaysLeft={7}
-        expirySlot={<NodeExpiryChip expiresAt="2026-12-01" daysLeft={7} />}
-        onOpen={() => {}}
-      />,
-    );
-    expect(offlineSoon.container.querySelector('.ui-expiry-chip')).toBeNull();
-    expect(offlineSoon.container.querySelector('.ui-node-card-stats')?.textContent).toContain('到期7 天');
+    const offline = card({ status: 'offline' }, 0, true);
+    expect(offline.querySelector('.ui-node-card')?.getAttribute('data-state')).toBe('offline');
+    expect(stats(offline)).toContain('今天到期');
   });
 });

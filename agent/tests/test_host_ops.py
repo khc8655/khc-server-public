@@ -4378,13 +4378,37 @@ class VendorCleanupTests(ScriptTestBase):
         self.assertIsNone(found["aliyun-security"]["uninstallMethod"])
 
     def test_disable_reports_processes_that_survive(self) -> None:
-        self.units["aegis.service"] = ["active", "enabled", "/etc/init.d/aegis"]
-        self.add_exe(21, "AliYunDun", "/usr/local/aegis/aegis_client/AliYunDun")
-        result = self.run_verb("vendor.disable", {"id": "aliyun-security"})
+        self.units["hostguard.service"] = ["active", "enabled", "/etc/init.d/hostguard"]
+        self.add_exe(21, "hostguard", "/usr/local/hostguard/bin/hostguard")
+        result = self.run_verb("vendor.disable", {"id": "huawei-security"})
         self.assertTrue(result["ok"], result)
         self.assertTrue(result["data"]["running"])
-        self.assertEqual(result["data"]["processes"], ["AliYunDun"])
-        self.assertIn(["systemctl", "disable", "--now", "aegis.service"], self.runner.commands("systemctl"))
+        self.assertEqual(result["data"]["processes"], ["hostguard"])
+        self.assertIn(["systemctl", "disable", "--now", "hostguard.service"], self.runner.commands("systemctl"))
+
+    def test_console_only_component_offers_no_local_action(self) -> None:
+        self.units["aegis.service"] = ["active", "enabled", "/etc/init.d/aegis"]
+        item = self.components()["aliyun-security"]
+        self.assertFalse(item["canDisable"])
+        self.assertIsNone(item["uninstallMethod"])
+        self.assertIn("控制台", item["uninstallBlockedReason"])
+        for verb, params in (("vendor.disable", {}), ("vendor.uninstall", {"confirm": "aliyun-security"})):
+            result = self.run_verb(verb, {"id": "aliyun-security", **params})
+            self.assertEqual(result["error"]["code"], "E_UNSUPPORTED", verb)
+        self.assertNotIn("disable", [c[1] for c in self.runner.commands("systemctl")])
+
+    def test_assist_daemon_is_stopped_before_disable_and_deleted_before_purge(self) -> None:
+        daemon = self.add_script("/usr/local/share/assist-daemon/assist_daemon")
+        self.units["aliyun.service"] = ["active", "enabled", "/usr/local/share/aliyun-assist/1.0/aliyun-service"]
+        order: list[str] = []
+        self.runner.on("assist_daemon", lambda argv, i: (order.append(argv[1]), (0, "", ""))[1])
+        self.run_verb("vendor.disable", {"id": "aliyun-assist"})
+        self.assertEqual(order, ["--stop"])
+        self.assertIn([daemon, "--stop"], self.runner.commands("assist_daemon"))
+        self.packages.add("aliyun-assist")
+        self.simulate = "Purg aliyun-assist [1]\n"
+        self.run_verb("vendor.uninstall", {"id": "aliyun-assist", "confirm": "aliyun-assist"})
+        self.assertEqual(order, ["--stop", "--delete"])
 
     def test_uninstall_requires_confirm_and_runs_only_safe_local_script(self) -> None:
         script = self.add_script("/usr/local/qcloud/YunJing/uninst.sh")
@@ -4393,7 +4417,10 @@ class VendorCleanupTests(ScriptTestBase):
         self.assertEqual(self.runner.commands("bash"), [])
         result = self.run_verb("vendor.uninstall", {"id": "tencent-security", "confirm": "tencent-security"})
         self.assertTrue(result["ok"], result)
-        self.assertEqual(self.runner.commands("bash"), [["/bin/bash", script]])
+        [command] = self.runner.commands("bash")
+        # 在脚本自己的目录里执行
+        self.assertEqual(command[-2:], [os.path.dirname(script), script])
+        self.assertIn('cd -- "$1"', command[2])
 
     def test_world_writable_script_is_refused(self) -> None:
         self.add_script("/usr/local/qcloud/YunJing/uninst.sh", mode=0o777)

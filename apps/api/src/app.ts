@@ -20,7 +20,6 @@ import { settingsRoutes } from './routes/settings';
 import { snapshotRoutes } from './routes/snapshot';
 import { diagnosticsRoutes } from './routes/diagnostics';
 import { modeRoutes } from './routes/mode';
-import { backupRoutes } from './routes/backup';
 import { agentLifecycleRoutes, nodeBootstrapRoutes } from './routes/agent_lifecycle';
 import { bootstrapAuthRoutes, bootstrapPublicRoutes } from './routes/bootstrap';
 import { bootstrapRepoFor } from './lib/bootstrap';
@@ -202,7 +201,6 @@ export function createApp(rawDeps: AppDeps): Hono<AppBindings> {
   app.route('/api/v1', tunnelRoutes(sharedDeps));
   app.route('/api/v1', snapshotRoutes(sharedDeps));
   app.route('/api/v1', cfDnsRoutes(sharedDeps));
-  app.route('/api/v1', backupRoutes(sharedDeps));
   app.route('/api/v1', diagnosticsRoutes(sharedDeps));
   app.route('/api/v1', modeRoutes(sharedDeps));
   app.route('/api/v1', agentLifecycleRoutes(sharedDeps));

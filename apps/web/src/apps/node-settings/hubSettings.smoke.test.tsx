@@ -6,13 +6,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
 import { createAppRouter } from '../../app/router';
 
-const pickMock = vi.hoisted(() => vi.fn());
-
-vi.mock('../../data/backup', async () => {
-  const actual = await vi.importActual<typeof import('../../data/backup')>('../../data/backup');
-  return { ...actual, pickBackupFile: pickMock };
-});
-
 const NOW = Math.floor(Date.now() / 1000);
 
 function json(body: unknown, status = 200): Response {
@@ -34,34 +27,6 @@ const node = {
   createdAt: 1,
   updatedAt: 2,
 };
-
-const backup = {
-  format: 'khc-backup/v1',
-  version: 1,
-  exportedAt: NOW - 100,
-  node: {
-    id: 'tyo-1',
-    name: 'tyo-1',
-    endpoint: 'https://203.0.113.10:8880',
-    tunnelEndpoint: null,
-    liveEndpoint: null,
-    preferredRoute: 'direct',
-  },
-  apps: [
-    { app: 'wireguard', schemaVersion: 1, config: { peers: [] } },
-    { app: 'caddy-site', schemaVersion: 1, config: { sites: [] } },
-  ],
-};
-
-function backupFile() {
-  const text = JSON.stringify(backup);
-  return {
-    name: 'backup.json',
-    size: text.length,
-    lastModified: 123,
-    text: async () => text,
-  } as File;
-}
 
 let requests: { url: string; init?: RequestInit }[] = [];
 let currentNode: Record<string, unknown> = { ...node };
@@ -245,17 +210,6 @@ function mockApi() {
           },
         });
       }
-      if (url === '/api/v1/nodes/tyo-1/export') return json(backup);
-      if (url === '/api/v1/nodes/tyo-1/import') {
-        return json({
-          ok: true,
-          nodeId: 'tyo-1',
-          apps: [
-            { app: 'wireguard', rev: 3, schemaVersion: 1 },
-            { app: 'caddy-site', rev: 4, schemaVersion: 1 },
-          ],
-        });
-      }
       return json({});
     }),
   );
@@ -263,8 +217,6 @@ function mockApi() {
 
 beforeEach(() => {
   window.scrollTo = vi.fn();
-  pickMock.mockReset();
-  pickMock.mockResolvedValue(null);
   cfDnsDeleteResult = null;
   certsMock = [];
   hostOpsAdapterInstalled = true;
@@ -293,15 +245,6 @@ async function renderRoute(path: string) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-}
-
-async function openBackupSegment() {
-  await userEvent.click(await screen.findByRole('button', { name: '备份与恢复' }));
-}
-
-async function openImportDrawer() {
-  await userEvent.click(await screen.findByRole('button', { name: '导入备份…' }));
-  expect(await screen.findByRole('dialog')).toBeTruthy();
 }
 
 describe('设置四分区（ui-redesign T4 + U3）', () => {
@@ -375,104 +318,14 @@ describe('设置四分区（ui-redesign T4 + U3）', () => {
     expect(await screen.findByText('节点配置已保存')).toBeTruthy();
   });
 
-  it('备份分区展示导出说明与入口；导出触发 GET 并显示下载文件名', async () => {
-    await renderRoute('/hubs/tyo-1/settings');
-    await openBackupSegment();
-    const helpBtn = await screen.findByRole('button', { name: '备份与恢复说明' });
-    expect(screen.queryByText(/不含节点 token、证书私钥或 DNS 凭据/)).toBeNull();
-    await userEvent.click(helpBtn);
-    const tip = await screen.findByRole('tooltip');
-    expect(tip.textContent).toContain('备份范围');
-    expect(tip.textContent).toContain('不含节点 token、证书私钥或 DNS 凭据');
-    expect(screen.getByRole('button', { name: '导出备份' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '导入备份…' })).toBeTruthy();
-
-    await userEvent.click(screen.getByRole('button', { name: '导出备份' }));
-    await waitFor(() => {
-      expect(document.body.textContent).toContain('khc-backup-tyo-1-');
-    });
-    expect(requests.some((item) => item.url === '/api/v1/nodes/tyo-1/export')).toBe(true);
-  });
-
-  it('导入抽屉三步：选择文件 → 预览 → 确认，结果在抽屉内展示', async () => {
-    pickMock.mockResolvedValue(backupFile());
-    await renderRoute('/hubs/tyo-1/settings');
-    await openBackupSegment();
-    await openImportDrawer();
-
-    expect(await screen.findByText('尚未选择备份文件')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '选择备份文件' }));
-
-    expect(await screen.findByText('来源节点')).toBeTruthy();
-    expect((await screen.findAllByText('wireguard')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('覆盖').length).toBeGreaterThan(0);
-
-    await userEvent.click(screen.getByRole('button', { name: '导入备份' }));
-    const confirmDialog = await screen.findByRole('dialog');
-    expect(within(confirmDialog).getByText('确认导入备份？')).toBeTruthy();
-    expect(confirmDialog.textContent).toContain('将覆盖 2 个应用的配置，不会自动生效');
-    const confirmBtn = within(confirmDialog).getByRole('button', { name: '确认导入' }) as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-    await userEvent.type(within(confirmDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
-    expect(confirmBtn.disabled).toBe(false);
-    await userEvent.click(confirmBtn);
-
-    expect((await screen.findAllByText('配置已导入，需逐项应用')).length).toBeGreaterThan(0);
-    expect(await screen.findByText('新 rev')).toBeTruthy();
-    const post = requests.find(
-      (item) => item.url === '/api/v1/nodes/tyo-1/import' && item.init?.method === 'POST',
-    );
-    expect(post).toBeTruthy();
-    expect(JSON.parse(String(post?.init?.body))).toMatchObject({ format: 'khc-backup/v1' });
-
-    await userEvent.click(screen.getByRole('button', { name: '完成' }));
-    expect(await waitFor(() => screen.queryByRole('dialog'))).toBeNull();
-  });
-
-  it('重复导入同一文件时在确认步骤提示', async () => {
-    pickMock.mockResolvedValue(backupFile());
-    await renderRoute('/hubs/tyo-1/settings');
-    await openBackupSegment();
-    await openImportDrawer();
-
-    await userEvent.click(await screen.findByRole('button', { name: '选择备份文件' }));
-    await userEvent.click(screen.getByRole('button', { name: '导入备份' }));
-    const firstDialog = await screen.findByRole('dialog');
-    await userEvent.type(within(firstDialog).getByPlaceholderText('tyo-1'), 'tyo-1');
-    await userEvent.click(within(firstDialog).getByRole('button', { name: '确认导入' }));
-    expect((await screen.findAllByText('配置已导入，需逐项应用')).length).toBeGreaterThan(0);
-    await userEvent.click(await screen.findByRole('button', { name: '完成' }));
-
-    await openImportDrawer();
-    await userEvent.click(await screen.findByRole('button', { name: '选择备份文件' }));
-    expect(await screen.findByText('该备份刚刚已导入')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '导入备份' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('重复导入');
-  });
-
-  it('非法 JSON 显示文件错误', async () => {
-    pickMock.mockResolvedValue({
-      name: 'bad.json',
-      size: 5,
-      lastModified: 1,
-      text: async () => '{bad',
-    } as File);
-    await renderRoute('/hubs/tyo-1/settings');
-    await openBackupSegment();
-    await openImportDrawer();
-    await userEvent.click(await screen.findByRole('button', { name: '选择备份文件' }));
-    expect(await screen.findByText('文件不是合法 JSON')).toBeTruthy();
-  });
-
-  it('设置收敛为三分区：移除节点模式 Tab 与到期日期卡，节点模式并入默认页', async () => {
+  it('设置只有两个分区：节点模式并入默认页，没有导入导出', async () => {
     stateReachable = false;
     await renderRoute('/hubs/tyo-1/settings');
 
     expect(await screen.findByRole('heading', { name: '设置' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Agent 与接入' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '组件' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '备份与恢复' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '备份与恢复' })).toBeNull();
     expect(screen.queryByRole('button', { name: '节点模式' })).toBeNull();
     expect(screen.queryByText('到期日期')).toBeNull();
     expect(await screen.findByText('节点模式')).toBeTruthy();

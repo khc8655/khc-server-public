@@ -1793,16 +1793,19 @@ export default function SitesPage() {
     { key: 'actions', type: 'actions', header: '' },
   ];
 
+  /** 反代到 Peer 的站点以 Peer 名称作来源；不是 Peer 反代时返回 null。 */
+  const unifiedRowPeer = (row: UnifiedAppRow): { name: string; offline: boolean } | null => {
+    if (row.installed || row.kind !== 'site') return null;
+    const firstUpstream = row.site.upstreams[0] ?? row.site.upstream ?? '';
+    const backend = row.site.kind === 'proxy' ? classifyBackend(firstUpstream, backendContext) : null;
+    const name = (backend?.kind === 'vm' ? backend.peerName : null) ?? row.site.sourcePeer;
+    if (!name && backend?.kind !== 'vm') return null;
+    return { name: name || 'Peer 反代', offline: backend?.kind === 'vm' && backend.peerOnline === false };
+  };
+
   const unifiedRowSourceLabel = (row: UnifiedAppRow): string => {
     if (row.installed) return '托管应用';
-    if (row.kind === 'site') {
-      const firstUpstream = row.site.upstreams[0] ?? row.site.upstream ?? '';
-      const isPeerProxy =
-        Boolean(row.site.sourcePeer) ||
-        (row.site.kind === 'proxy' && classifyBackend(firstUpstream, backendContext).kind === 'vm');
-      if (isPeerProxy) return 'Peer 反代';
-    }
-    return '手动站点';
+    return unifiedRowPeer(row)?.name ?? '手动站点';
   };
 
   const unifiedColumns: ColumnDef<UnifiedAppRow>[] = [
@@ -1810,7 +1813,7 @@ export default function SitesPage() {
       key: 'name',
       type: 'name',
       header: zh.sites.colApp,
-      width: '20%',
+      width: '18%',
       value: (row) =>
         row.kind === 'site'
           ? row.site.name
@@ -1837,10 +1840,18 @@ export default function SitesPage() {
       key: 'source',
       type: 'text',
       header: '来源',
-      width: '11%',
+      width: '12%',
       priority: 'low',
       value: (row) => unifiedRowSourceLabel(row),
-      render: (row) => <span className="ui-text-caption">{unifiedRowSourceLabel(row)}</span>,
+      render: (row) =>
+        unifiedRowPeer(row)?.offline ? (
+          <span className="ui-text-caption is-danger" title={zh.sites.backendPeerOffline}>
+            {unifiedRowSourceLabel(row)}
+            <span className="sr-only">（{zh.sites.backendPeerOffline}）</span>
+          </span>
+        ) : (
+          <span className="ui-text-caption">{unifiedRowSourceLabel(row)}</span>
+        ),
     },
     {
       key: 'url',
@@ -1900,7 +1911,7 @@ export default function SitesPage() {
       key: 'target',
       type: 'mono',
       header: zh.sites.colTargetSummary,
-      width: '25%',
+      width: '17%',
       value: (row) =>
         row.kind === 'site' ? targetColText(row.site) : installedTargetText(row.installed),
       priority: 'low',
@@ -1914,6 +1925,7 @@ export default function SitesPage() {
       key: 'sync',
       type: 'sync',
       header: zh.sites.colStatus,
+      width: '11%',
       render: (row) => {
         if (row.kind === 'site') {
           return row.site.enabled ? (

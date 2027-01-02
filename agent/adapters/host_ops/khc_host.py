@@ -4457,12 +4457,16 @@ VENDOR_COMPONENTS: tuple[Mapping[str, Any], ...] = (
         "id": "aliyun-security",
         "units": ("aegis.service",),
         "paths": ("/usr/local/aegis/",),
+        # 客户端自保护会挡住本机停用与卸载，官方要求先在控制台关闭：这里不提供，免得点了无效。
+        "console_only": "请在阿里云云安全中心控制台卸载（客户端有自保护，本机操作无效）",
     },
     {
         "id": "aliyun-assist",
         "units": ("aliyun.service", "assist_daemon.service"),
         "paths": ("/usr/local/share/aliyun-assist/", "/usr/local/share/assist-daemon/"),
         "packages": ("aliyun-assist",),
+        # 旧版自带的守护进程会把停掉的服务重新拉起，停用与卸载都要先处理它。
+        "daemon": "/usr/local/share/assist-daemon/assist_daemon",
     },
     {
         "id": "tencent-security",
@@ -4650,7 +4654,10 @@ def _vendor_item(
     scripts = [p for p in component.get("scripts", ()) if os.path.lexists(_vendor_path(p))]
     if not (units or processes or scripts):
         return None
-    method, targets, blocked = _vendor_uninstall_plan(component)
+    console_only = component.get("console_only")
+    method, targets, blocked = (None, [], console_only) if console_only else _vendor_uninstall_plan(component)
+    if method is None and not units and not scripts:
+        blocked = console_only or "节点上没有可停用的服务，也没有厂商的卸载脚本"
     states = [
         {
             "unit": unit,
@@ -4666,7 +4673,7 @@ def _vendor_item(
         "running": active or bool(processes),
         "units": states,
         "processes": processes[:MAX_VENDOR_PROCESSES],
-        "canDisable": bool(units) and (active or enabled),
+        "canDisable": bool(units) and (active or enabled) and not console_only,
         "canEnable": bool(units) and not active,
         "uninstallMethod": method,
         "uninstallTargets": targets,
@@ -4710,15 +4717,29 @@ def _vendor_result(component: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _vendor_daemon(component: Mapping[str, Any], action: str) -> None:
+    """厂商守护进程自带的 --stop / --start / --delete；不存在或不安全就跳过，残留由进程回读暴露。"""
+
+    path = component.get("daemon")
+    if path and _vendor_script_safe(path):
+        _run_privileged([_vendor_path(path), action], timeout=30.0)
+
+
 def _vendor_toggle(params: Mapping[str, Any], *, enable: bool) -> dict[str, Any]:
     component, item = _vendor_target(params)
     units = [state["unit"] for state in item["units"]]
     if not units:
         raise HostError("E_INVALID", "这个组件没有对应的系统服务")
+    if not enable and component.get("console_only"):
+        raise HostError("E_UNSUPPORTED", component["console_only"])
     op = "enable" if enable else "disable"
+    if not enable:
+        _vendor_daemon(component, "--stop")
     rc, stdout, stderr = _run_privileged(["systemctl", op, "--now", *units], timeout=90.0)
     if rc != 0:
         raise HostError("E_INVALID", f"systemctl {op} --now 失败: {(stderr or stdout).strip()[:300]}")
+    if enable:
+        _vendor_daemon(component, "--start")
     return ok(_vendor_result(component))
 
 
@@ -4762,10 +4783,16 @@ def vendor_uninstall_verb(params: Mapping[str, Any], args: list[str]) -> dict[st
         )
         if others:
             raise HostError("E_PROTECTED", f"卸载会连带删除其他软件包（{', '.join(others[:5])}），已取消")
+        _vendor_daemon(component, "--delete")
         run(["apt-get", "purge", "-y", *targets], timeout=300.0, env=APT_NONINTERACTIVE_ENV)
     else:
         for path in targets:
-            run(["/bin/bash", _vendor_path(path)], timeout=150.0)
+            # 厂商脚本按相对路径找同目录文件，须在它自己的目录里执行。
+            script = _vendor_path(path)
+            run(
+                ["/bin/bash", "-c", 'cd -- "$1" && exec /bin/bash "$2"', "khc-vendor", os.path.dirname(script), script],
+                timeout=150.0,
+            )
 
     result = _vendor_result(component)
     result["method"] = method

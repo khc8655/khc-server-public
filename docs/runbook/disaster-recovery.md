@@ -1,6 +1,6 @@
 # 控制面全丢重建 runbook（Worker / D1 / 主密钥）
 
-> 状态：现行 ｜ 最后核验：2026-11-10 ｜ 关联：`docs/backup.md` §7/§8、`docs/engineering/d1-migrations.md`、`docs/engineering/release.md` §3
+> 状态：现行 ｜ 最后核验：2026-11-10 ｜ 关联：`docs/backup.md` §1/§2、`docs/engineering/d1-migrations.md`、`docs/engineering/release.md` §3
 > 范围：生产 Worker 部署、D1 数据、`MASTER_ENC_KEY` 等控制面凭据全部或部分丢失后的重建与验证
 
 本页只管"控制面怎么重建"；日常备份清单与密钥轮换 SOP 仍以 `docs/backup.md` 为权威。
@@ -44,7 +44,7 @@
 ## 2. 重建前必须准备好的离线资料
 
 - 最近一次 D1 导出物（`npx wrangler d1 export`，见 §3.2）；
-- `MASTER_ENC_KEY` 离线副本（**与 D1 导出物分开存放**，见 `docs/backup.md` §7）；
+- `MASTER_ENC_KEY` 离线副本（**与 D1 导出物分开存放**，见 `docs/backup.md` §1）；
 - `ADMIN_PW_HASH` / `SESSION_SECRET` / `AGENT_RELEASE_PUBKEY` 的离线副本或再生成所需的私钥；
 - Cloudflare：账户 ID、API Token（`Workers Scripts:Edit` + `D1:Edit`）；
 - 入口拓扑：`panel.example.com` 为第三方边缘，**回源就是 `<worker-name>.<subdomain>.workers.dev`**（见 wrangler.toml 注释与 `docs/verification/2026-11-07/incident-workers-dev-as-origin.md`）。

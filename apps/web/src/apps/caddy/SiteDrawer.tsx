@@ -355,11 +355,11 @@ export function SiteDrawer({
     usedPorts: usedTcpPorts,
   });
   const targetHostOptions: ComboOption[] = [
-    { value: '127.0.0.1', label: '127.0.0.1', description: '本机（默认）' },
+    { value: '127.0.0.1', label: '本机（默认）', description: '127.0.0.1' },
     ...peers.map((peer) => ({
       value: peer.host,
-      label: peer.host,
-      description: peer.name,
+      label: peer.name,
+      description: peer.host,
     })),
   ];
   const opsPortsPath = hubId ? `${paths.hubs}/${encodeURIComponent(hubId)}/ops?seg=ports` : null;

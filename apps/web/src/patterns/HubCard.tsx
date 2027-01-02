@@ -8,7 +8,6 @@ import { paths } from '../registry/routes';
 import { StatusDot, Truncate } from '../ui';
 import {
   NodeAccessLine,
-  formatCertMetric,
   formatRatioMetric,
   type RatioMetric,
 } from './NodePresentation';
@@ -17,13 +16,11 @@ interface HubCardProps {
   hub: HubView;
   phase: HubProbePhase;
   onOpen: () => void;
-  /** U4：节点到期标签插槽（未设置时不传，不占空间） */
-  expirySlot?: ReactNode;
   /** #254：可升级提示标签插槽（仅在线且落后最新版本时传入） */
   upgradeSlot?: ReactNode;
-  /** U4：节点是否处于临期/已过期状态；为 true 时到期标签参与右上徽标的挑选 */
+  /** 节点到期是否已进入提醒期（决定卡片黄框与数值颜色） */
   hasWarn?: boolean;
-  /** 到期剩余天数：右上徽标被别的问题占用时，退到底部微指标里 */
+  /** 节点到期剩余天数；未填到期时间为 null，不显示这一项 */
   expiryDaysLeft?: number | null;
 }
 
@@ -41,7 +38,6 @@ export function HubCard({
   hub,
   phase,
   onOpen,
-  expirySlot,
   upgradeSlot,
   hasWarn = false,
   expiryDaysLeft = null,
@@ -68,7 +64,6 @@ export function HubCard({
   });
 
   const forwardsTotal = projection ? projection.forwards.total : (summary?.forwards ?? 0);
-  const certMetric = projection ? formatCertMetric(projection.certs) : null;
 
   const notInstalled = hubNotInstalled(hub);
   const isHealthyOnline = !notInstalled && reachable === true && status.tone === 'ok';
@@ -83,38 +78,25 @@ export function HubCard({
     if ((projection?.peers.offline.length ?? 0) > 0 || peersMetric?.kind === 'all-offline') {
       return { kind: 'peer', tone: 'warn', node: zh.overview.nodeCardPeerOffline };
     }
-    if (hasWarn && expirySlot) return { kind: 'expiry', tone: 'slot', node: expirySlot };
-    if (certMetric && certMetric.tone !== 'neutral') {
-      return {
-        kind: 'cert',
-        tone: certMetric.tone,
-        node: fmt(zh.overview.nodeCardCertBadge, { days: certMetric.daysText ?? '' }),
-      };
-    }
     if (upgradeSlot) return { kind: 'upgrade', tone: 'slot', node: upgradeSlot };
     return null;
   })();
 
-  const stats: Array<{ key: string; label: string; value: ReactNode }> = [];
+  const stats: Array<{ key: string; label: string; value: ReactNode; tone?: 'warn' | 'danger' }> = [];
   if (appsMetric) stats.push({ key: 'apps', label: zh.overview.pillApps, value: ratioContent(appsMetric) });
   if (peersMetric) stats.push({ key: 'peers', label: zh.overview.pillPeers, value: ratioContent(peersMetric) });
   if (forwardsTotal > 0) stats.push({ key: 'forwards', label: zh.overview.pillForwards, value: forwardsTotal });
-  if (certMetric) {
-    stats.push({
-      key: 'certs',
-      label: zh.overview.pillCerts,
-      value: fmt(zh.overview.certMetricCount, { count: certMetric.count }),
-    });
-  }
-  // 到期徽标被离线、应用异常等占位时，临期信息退到微指标里，避免丢失。
-  if (hasWarn && expiryDaysLeft !== null && badge?.kind !== 'expiry') {
+  if (expiryDaysLeft !== null) {
     stats.push({
       key: 'expiry',
       label: zh.overview.nodeCardExpiryLabel,
       value:
         expiryDaysLeft < 0
           ? fmt(zh.overview.nodeCardExpiredDays, { days: Math.abs(expiryDaysLeft) })
-          : fmt(zh.overview.nodeCardDays, { days: expiryDaysLeft }),
+          : expiryDaysLeft === 0
+            ? zh.overview.nodeCardExpiresToday
+            : fmt(zh.overview.nodeCardDays, { days: expiryDaysLeft }),
+      tone: hasWarn ? (expiryDaysLeft <= 0 ? 'danger' : 'warn') : undefined,
     });
   }
 
@@ -140,7 +122,7 @@ export function HubCard({
   const metaLine = [hub.provider?.trim(), hub.location?.trim()].filter(Boolean).join(' · ');
   const state = !isHealthyOnline
     ? 'inactive'
-    : badge && badge.kind !== 'upgrade'
+    : hasWarn || (badge && badge.kind !== 'upgrade')
       ? 'attention'
       : 'ok';
 
@@ -191,7 +173,7 @@ export function HubCard({
           stats.map((stat) => (
             <div className="ui-node-stat" key={stat.key}>
               <span className="ui-node-stat-label">{stat.label}</span>
-              <span className="ui-node-stat-val num">{stat.value}</span>
+              <span className={`ui-node-stat-val num${stat.tone ? ` is-${stat.tone}` : ''}`}>{stat.value}</span>
             </div>
           ))
         ) : (

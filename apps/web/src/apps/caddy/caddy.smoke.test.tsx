@@ -517,16 +517,16 @@ describe('应用页分段与本机监听端口（U3）', () => {
     expect(link.getAttribute('href')).toBe('https://blog.example.dev');
     expect(screen.getByRole('columnheader', { name: '指向目标' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '复制访问地址' })).toBeTruthy();
-    const matches = await screen.findAllByText(/内网（未登记）\s*10\.99\.0\.2:8080/);
+    const matches = await screen.findAllByText(/10\.99\.0\.2:8080/);
     expect(matches.length).toBeGreaterThanOrEqual(1);
 
     const narrow = document.querySelector('.ui-cell-narrow');
-    expect(narrow?.textContent).toContain('内网（未登记）');
+    expect(narrow?.textContent).toContain('10.99.0.2:8080');
     expect(narrow?.textContent).toContain('10.99.0.2:8080');
 
     window.innerWidth = 390;
     window.dispatchEvent(new Event('resize'));
-    expect(document.querySelector('.ui-cell-narrow')?.textContent).toContain('内网（未登记）');
+    expect(document.querySelector('.ui-cell-narrow')?.textContent).toContain('10.99.0.2:8080');
   });
 
   it('已绑定 VM 域名的节点支持同一域名多端口添加第二个应用，不覆盖已有应用', async () => {
@@ -877,17 +877,17 @@ describe('应用页分段与本机监听端口（U3）', () => {
     const peerRow = screen.getByRole('link', { name: /https:\/\/hk\.example\.com:8443/ }).closest('tr')!;
     const manualRow = screen.getByRole('link', { name: /https:\/\/manual\.example\.com:9443/ }).closest('tr')!;
 
-    // 来源列展示 托管应用 / Peer 反代 / 手动站点（不叠状态外徽标或 info 底色）
+    // 来源列展示 托管应用 / Peer 名称 / 手动站点（不叠状态外徽标或 info 底色）
     const magpieSource = within(magpieRow).getByText('托管应用');
     expect(magpieSource.closest('.ui-badge')).toBeNull();
     expect(magpieRow.querySelector('.ui-badge-info')).toBeNull();
-    expect(within(peerRow).getByText('Peer 反代')).toBeTruthy();
+    expect(within(peerRow).getByText('hk-nat')).toBeTruthy();
     expect(within(manualRow).getByText('手动站点')).toBeTruthy();
 
     // 表头与 <col> 不写死内联 width，改走 --ui-col-w 由响应式断点接管（平板隐藏 low 列时不留空白）
     const tableEl = magpieRow.closest('table')!;
     expect(Array.from(tableEl.querySelectorAll('th, col')).every((el) => (el as HTMLElement).style.width === '')).toBe(true);
-    expect((tableEl.querySelector('th.ui-col-name') as HTMLElement).style.getPropertyValue('--ui-col-w')).toBe('20%');
+    expect((tableEl.querySelector('th.ui-col-name') as HTMLElement).style.getPropertyValue('--ui-col-w')).toBe('18%');
 
     // 展开「高级」后仅见未纳管端口 9099，magpie 内部网关 3425 (publish:none) 与已发布 3430 均不露出
     await userEvent.click(screen.getByRole('button', { name: '高级' }));

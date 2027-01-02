@@ -1,92 +1,33 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { BackupImportResponse } from '@khc/contracts';
-import { ApiError } from '../../data/client';
+import { useQuery } from '@tanstack/react-query';
+import { useParams, useSearch } from '@tanstack/react-router';
 import { hubQueryOptions } from '../../data/queries';
-import {
-  backupErrorText,
-  fetchNodeBackup,
-  importNodeBackup,
-  parseBackupFile,
-  pickBackupFile,
-  type ParsedBackup,
-} from '../../data/backup';
-import { action, actionLabel } from '../../registry/actions';
-import { ConfirmAction } from '../../patterns';
 import { SectionNav } from '../../patterns/SectionNav';
-import { paths } from '../../registry/routes';
-import {
-  Banner,
-  Button,
-  Card,
-  CodeBlock,
-  Drawer,
-  EmptyState,
-  InlineError,
-  KeyValue,
-  PageHeader,
-  Row,
-  Stack,
-  Table,
-  downloadTextFile,
-  useToast,
-  type ColumnDef,
-} from '../../ui';
-import { zh, fmt } from '../../i18n/zh';
-import { formatAbsoluteTime, formatBytes } from '../../i18n/format';
+import { PageHeader, Stack } from '../../ui';
+import { zh } from '../../i18n/zh';
 import { ModeCard } from './ModeCard';
 import { AgentCard } from './AgentCard';
 import { AccessCard } from './AccessCard';
 import { ComponentsCard } from './ComponentsCard';
-import { useHubChannelsContext, useNodeAppsSummary } from '../../app/HubChannelsProvider';
+import { useHubChannelsContext } from '../../app/HubChannelsProvider';
 
-type Segment = 'agent' | 'components' | 'backup';
+type Segment = 'agent' | 'components';
 
 function resolveSettingsSegment(tab?: string): Segment {
-  if (tab === 'components') return 'components';
-  if (tab === 'backup') return 'backup';
-  return 'agent';
-}
-
-/** 导入抽屉内三步 + 结果：选择文件 → 预览 → 确认 → 结果（page-specs §2.6） */
-type ImportPhase = 'pick' | 'preview' | 'confirm' | 'done';
-
-interface ImportErrorState {
-  message: string;
-  details: string | null;
-}
-
-function importError(error: unknown): ImportErrorState {
-  if (error instanceof ApiError) {
-    return {
-      message: error.message,
-      details:
-        error.fields && Object.keys(error.fields).length > 0
-          ? JSON.stringify(error.fields, null, 2)
-          : null,
-    };
-  }
-  return { message: backupErrorText(error), details: null };
+  return tab === 'components' ? 'components' : 'agent';
 }
 
 /**
  * 节点设置页（ui-redesign T4）：左侧目录分区
- * Agent 与接入 / 节点模式 / 备份与恢复 / 危险区；导入与删除节点收进唯一抽屉 / L3 确认。
+ * Agent 与接入（含节点模式）/ 组件。
  */
 export default function HubSettingsPage() {
   const { hubId } = useParams({ from: '/hubs/$hubId/settings' });
-  const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { tab?: string; action?: string };
-  const queryClient = useQueryClient();
-  const toast = useToast();
   const hubQuery = useQuery({ ...hubQueryOptions(hubId), enabled: false });
   const { channels, overviewQuery } = useHubChannelsContext();
-  const { appConfigs } = useNodeAppsSummary();
   const hubName = hubQuery.data?.name ?? hubId;
   const offline = channels.presence === 'offline';
-
-  const existingApps = new Set(appConfigs.map((item) => item.app));
 
   const [segment, setSegment] = useState<Segment>(() => resolveSettingsSegment(search.tab));
   useEffect(() => {
@@ -94,150 +35,9 @@ export default function HubSettingsPage() {
     else if (search.action === 'install') setSegment('agent');
   }, [search.action, search.tab]);
 
-  /* ------------------------------------------------------------- 导出 */
-  const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [lastExportFile, setLastExportFile] = useState<string | null>(null);
-
-  /* ------------------------------------------------- 导入（抽屉内三步） */
-  const [importOpen, setImportOpen] = useState(false);
-  const [phase, setPhase] = useState<ImportPhase>('pick');
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<ParsedBackup | null>(null);
-  const [duplicate, setDuplicate] = useState(false);
-  const [lastImported, setLastImported] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [importConfirmOpen, setImportConfirmOpen] = useState(false);
-  const [importErrorState, setImportErrorState] = useState<ImportErrorState | null>(null);
-  const [importResult, setImportResult] = useState<BackupImportResponse | null>(null);
-
-  const overwriteCount = preview
-    ? preview.apps.filter((item) => existingApps.has(item.app)).length
-    : 0;
-
-  const exportBackup = async () => {
-    setExporting(true);
-    setExportError(null);
-    try {
-      const { backup, filename } = await fetchNodeBackup(hubId);
-      downloadTextFile(JSON.stringify(backup, null, 2), filename);
-      setLastExportFile(filename);
-    } catch (error) {
-      setExportError(backupErrorText(error));
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const closeImport = () => {
-    setImportConfirmOpen(false);
-    setImportOpen(false);
-    setPreview(null);
-    setDuplicate(false);
-    setFileError(null);
-    setImportErrorState(null);
-    setImportResult(null);
-    setPhase('pick');
-  };
-
-  const selectFile = async () => {
-    setFileError(null);
-    let file: File | null;
-    try {
-      file = await pickBackupFile();
-    } catch (error) {
-      setFileError(backupErrorText(error));
-      return;
-    }
-    if (!file) return;
-    setFileLoading(true);
-    try {
-      const parsed = await parseBackupFile(file);
-      setPreview(parsed);
-      setDuplicate(lastImported === parsed.signature);
-      setImportResult(null);
-      setImportErrorState(null);
-      setPhase('preview');
-    } catch (error) {
-      setPreview(null);
-      setDuplicate(false);
-      setFileError(backupErrorText(error));
-    } finally {
-      setFileLoading(false);
-    }
-  };
-
-  const importBackup = async () => {
-    if (!preview) return;
-    setImporting(true);
-    setImportErrorState(null);
-    try {
-      const result = await importNodeBackup(hubId, preview.payload);
-      setImportResult(result);
-      setLastImported(preview.signature);
-      setPreview(null);
-      setDuplicate(false);
-      setPhase('done');
-      await queryClient.invalidateQueries({ queryKey: ['hubs', hubId, 'apps'] });
-      toast.show({ message: zh.backup.resultHint });
-    } catch (error) {
-      setImportErrorState(importError(error));
-    } finally {
-      setImportConfirmOpen(false);
-      setImporting(false);
-    }
-  };
-
-  const previewColumns: ColumnDef<ParsedBackup['apps'][number]>[] = [
-    {
-      key: 'app',
-      type: 'name',
-      header: zh.backup.colApp,
-      value: (item) => item.app,
-    },
-    {
-      key: 'schemaVersion',
-      type: 'text',
-      header: zh.backup.colSchemaVersion,
-      value: (item) => String(item.schemaVersion),
-    },
-    {
-      key: 'existing',
-      type: 'status',
-      header: zh.backup.colExisting,
-      status: (item) =>
-        existingApps.has(item.app)
-          ? { tone: 'warn', label: zh.backup.existing }
-          : { tone: 'neutral', label: zh.backup.newApp },
-    },
-  ];
-
-  const resultColumns: ColumnDef<BackupImportResponse['apps'][number]>[] = [
-    {
-      key: 'app',
-      type: 'name',
-      header: zh.backup.colApp,
-      value: (item) => item.app,
-    },
-    {
-      key: 'rev',
-      type: 'text',
-      header: zh.backup.colRev,
-      value: (item) => String(item.rev),
-    },
-    {
-      key: 'schemaVersion',
-      type: 'text',
-      header: zh.backup.colSchemaVersion,
-      value: (item) => String(item.schemaVersion),
-    },
-  ];
-
   const segmentOptions: ReadonlyArray<{ value: Segment; label: string }> = [
     { value: 'agent', label: zh.nodeSettings.segmentAgent },
     { value: 'components', label: zh.nodeSettings.segmentComponents },
-    { value: 'backup', label: zh.nodeSettings.segmentBackup },
   ];
 
   return (
@@ -276,163 +76,7 @@ export default function HubSettingsPage() {
         ) : null}
 
         {segment === 'components' ? <ComponentsCard hubId={hubId} offline={offline} /> : null}
-
-        {segment === 'backup' ? (
-          <Card
-            title={zh.nodeSettings.segmentBackup}
-            help={`${zh.backup.noticeTitle}：${zh.backup.notice} ${zh.backup.exportDesc}`}
-          >
-            <Stack gap={3}>
-              <Row gap={2} wrap>
-                <Button
-                  label={exporting ? zh.backup.exporting : actionLabel(action('backup.export'))}
-                  icon="download"
-                  variant="primary"
-                  loading={exporting}
-                  onClick={() => void exportBackup()}
-                />
-                <Button
-                  label={zh.nodeSettings.importEntry}
-                  icon="download"
-                  onClick={() => setImportOpen(true)}
-                />
-              </Row>
-              {lastExportFile ? (
-                <KeyValue
-                  items={[
-                    {
-                      key: zh.backup.exportFilename,
-                      value: lastExportFile,
-                      mono: true,
-                      mode: 'middle',
-                    },
-                  ]}
-                />
-              ) : null}
-              {exportError ? <InlineError message={exportError} /> : null}
-            </Stack>
-          </Card>
-        ) : null}
       </SectionNav>
-
-      <Drawer
-        open={importOpen && !importConfirmOpen}
-        title={zh.backup.importTitle}
-        context={hubName}
-        dirty={phase === 'preview'}
-        onClose={closeImport}
-        footer={
-          phase === 'preview' ? (
-            <Row gap={2}>
-              <Button label={zh.backup.replaceFile} variant="ghost" onClick={() => void selectFile()} />
-              <Button
-                label={actionLabel(action('backup.import'))}
-                icon="download"
-                variant="primary"
-                disabled={!preview || importing}
-                onClick={() => {
-                  setImportErrorState(null);
-                  setImportConfirmOpen(true);
-                }}
-              />
-            </Row>
-          ) : phase === 'done' ? (
-            <Row gap={2}>
-              <Button label={zh.nodeSettings.done} onClick={closeImport} />
-            </Row>
-          ) : null
-        }
-      >
-        {phase === 'pick' ? (
-          <Stack gap={3}>
-            <Banner tone="neutral" title={zh.backup.importDesc} description={zh.backup.importNotice} />
-            {fileError ? <InlineError message={fileError} /> : null}
-            <EmptyState
-              icon="download"
-              title={zh.backup.previewEmpty}
-              description={zh.backup.previewEmptyHint}
-              action={
-                <Button
-                  label={fileLoading ? zh.backup.parsing : zh.backup.chooseFile}
-                  icon="plus"
-                  loading={fileLoading}
-                  onClick={() => void selectFile()}
-                />
-              }
-            />
-          </Stack>
-        ) : null}
-
-        {phase === 'preview' && preview ? (
-          <Stack gap={3}>
-            <KeyValue
-              items={[
-                { key: zh.backup.fileLabel, value: preview.fileName, mono: true, mode: 'middle' },
-                { key: zh.backup.fileSize, value: formatBytes(preview.size) },
-                { key: zh.backup.previewNode, value: preview.nodeName, mono: true },
-                { key: zh.backup.previewExportedAt, value: formatAbsoluteTime(preview.exportedAt) },
-              ]}
-            />
-            {duplicate ? (
-              <Banner tone="warn" title={zh.backup.duplicateTitle} description={zh.backup.duplicateDesc} />
-            ) : null}
-            {overwriteCount > 0 ? (
-              <Banner
-                tone="warn"
-                title={fmt(zh.backup.overwriteTitle, { count: String(overwriteCount) })}
-                description={zh.backup.overwriteDesc}
-              />
-            ) : null}
-            {importErrorState ? (
-              <Stack gap={2}>
-                <InlineError message={importErrorState.message} />
-                {importErrorState.details ? (
-                  <CodeBlock code={importErrorState.details} label={zh.backup.importFailed} />
-                ) : null}
-              </Stack>
-            ) : null}
-            <Table
-              rows={preview.apps}
-              columns={previewColumns}
-              rowKey={(item) => item.app}
-              objectLabel={zh.backup.previewTitle}
-              empty={{ icon: 'box', title: zh.backup.previewEmpty }}
-            />
-          </Stack>
-        ) : null}
-
-        {phase === 'done' && importResult ? (
-          <Stack gap={3}>
-            <Banner tone="info" title={zh.backup.resultHint} />
-            <Table
-              rows={importResult.apps}
-              columns={resultColumns}
-              rowKey={(item) => item.app}
-              objectLabel={zh.backup.resultTitle}
-              empty={{ icon: 'box', title: zh.backup.resultTitle }}
-              onRowOpen={(item) => void navigate({ href: paths.hubApp(hubId, item.app) })}
-            />
-          </Stack>
-        ) : null}
-      </Drawer>
-
-      {importConfirmOpen ? (
-        <ConfirmAction
-          open
-          action={action('backup.import')}
-          title={zh.backup.importConfirmTitle}
-          body={
-            duplicate
-              ? `${fmt(zh.backup.importL3Impact, { count: String(overwriteCount) })}${zh.backup.duplicateDesc}`
-              : fmt(zh.backup.importL3Impact, { count: String(overwriteCount) })
-          }
-          confirmLabel={zh.backup.import}
-          targetName={hubName}
-          nameLabel={fmt(zh.hubs.deleteNameLabel, { name: hubName })}
-          onCancel={() => setImportConfirmOpen(false)}
-          onConfirm={importBackup}
-        />
-      ) : null}
     </Stack>
   );
 }

@@ -6,7 +6,6 @@ export { InlineConfirm, type InlineConfirmProps } from './InlineConfirm';
 export { AdvancedSection } from './AdvancedSection';
 export {
   NodeAccessLine,
-  NodeExpiryChip,
   accessModeShortLabel,
   accessSecurityInfo,
   daysLeftFromDate,

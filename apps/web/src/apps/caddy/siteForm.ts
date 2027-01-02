@@ -394,25 +394,8 @@ export function siteBackendText(site: CaddySite, ctx: BackendContext): string {
   const upstreams = site.upstreams.length > 0 ? site.upstreams : site.upstream ? [site.upstream] : [];
   const info = classifyBackend(upstreams[0] ?? '', ctx, Math.max(0, upstreams.length - 1));
   const suffix = info.extra > 0 ? ` +${info.extra}` : '';
-  switch (info.kind) {
-    case 'unix':
-      return zh.sites.backendUnix;
-    case 'local':
-      return `${zh.sites.backendLocal} ${info.target}${suffix}`;
-    case 'vm': {
-      const peer =
-        info.peerOnline === true
-          ? zh.sites.backendPeerOnline
-          : info.peerOnline === false
-            ? zh.sites.backendPeerOffline
-            : zh.sites.backendPeerUnknown;
-      return `${zh.sites.backendVm} ${info.peerName ?? ''} ${info.target} · ${peer}${suffix}`.replace(/\s+/g, ' ');
-    }
-    case 'internal':
-      return `${zh.sites.backendInternal} ${info.target}${suffix}`;
-    default:
-      return `${zh.sites.backendExternal} ${info.target}${suffix}`;
-  }
+  // 指向目标只写地址与端口；归属（Peer 名称）在「来源」列表达。unix socket 没有端口，写类型名。
+  return info.kind === 'unix' ? zh.sites.backendUnix : `${info.target}${suffix}`;
 }
 
 export interface SiteValidationContext {

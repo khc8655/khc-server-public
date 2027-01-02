@@ -1,6 +1,6 @@
 # 主机运维（Hub 本机 + Peer 按需 SSH）设计
 
-> 状态：现行 ｜ 最后核验：2026-12-29 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
+> 状态：现行 ｜ 最后核验：2027-01-02 ｜ 关联：ADR-0007、docs/host-ops-async.md、docs/host-ops-e2e.md
 > 范围：主机运维写操作与 Peer 按需 SSH
 > 本文是“主机运维写操作 + Peer 运维”的**唯一权威来源**。只读的 Hub VM 运维卡片（`agent/khc/ops.py`、UI 变更单 #007）已实现，不在此重复。
 
@@ -101,8 +101,8 @@ Peer 上的静态脚本禁止 Hub **无签名覆盖**（防止 Hub 失陷即可�
 | `pkg.check` / `pkg.add-repo` | 写 | `{ unit }` | 长任务，仅 Hub `self` + `root`。`check` 执行 `apt-get update`；`add-repo` 仅给没有源的 cloudflared 写入 Cloudflare 官方源 |
 | `pkg.upgrade` | 写 | `{ unit, version, controlPort? }` | 长任务，仅 Hub `self` + `root`。`version` 必须等于当前候选版本；保留现有配置；服务没有恢复运行时换回原二进制（软件包记录仍是新版本）。控制通道服务的重启与检查脱离 Agent 执行，返回 `delayed: true` |
 | `vendor.list` | 读 | — | 本机检测到的云厂商预装组件（ADR-0029）：单元、残留进程、可用的卸载途径与不能卸载的原因。清单以 `khc_host.py` 为准 |
-| `vendor.disable` / `vendor.enable` | 写 | `{ id }` | 长任务，仅 Hub `self` + `root`；对组件单元 `systemctl disable/enable --now`，回读进程是否仍在 |
-| `vendor.uninstall` | 写 | `{ id, confirm }` | 长任务，仅 Hub `self` + `root`；`confirm` 须等于 `id`。只用 `snap remove`、`apt-get purge`（连带删除其他包时拒绝）或节点上属 root 且他人不可写的厂商脚本；不下载脚本、不删目录 |
+| `vendor.disable` / `vendor.enable` | 写 | `{ id }` | 长任务，仅 Hub `self` + `root`；对组件单元 `systemctl disable/enable --now`（有厂商守护进程的先 `--stop`、启用后 `--start`），回读进程是否仍在；阿里云云安全中心不支持停用 |
+| `vendor.uninstall` | 写 | `{ id, confirm }` | 长任务，仅 Hub `self` + `root`；`confirm` 须等于 `id`。只用 `snap remove`、`apt-get purge`（连带删除其他包时拒绝）或节点上属 root 且他人不可写的厂商脚本（在脚本所在目录执行；有守护进程的先 `--delete`）；不下载脚本、不删目录；阿里云云安全中心须到控制台卸载 |
 | `svc.slim-list` | 读 | — | 只返回 12 项保守白名单（`docs/plans/host-ops-toolbox-2026-11-26.md` §4.1）中本机存在的单元组、内存（`MemoryCurrent`）与运行状态；存在 snap 应用或无法核实时对 `snapd` 标 `blocked=true` |
 | `svc.logs` | 读 | `{ unit, user?, lines≤200 }` | `journalctl` 尾读（带 `user` 时按 `_UID` + `_SYSTEMD_USER_UNIT` 读应用用户日志），默认 100、上限 200 行 |
 | `svc.restart` | 写 | `{ unit, user? }` | 受保护单元拒绝；带 `user`（仅限 `khc-app-*`）时通过 `runuser` 调 `systemctl --user restart`；重启后回读 `is-active`。控制通道单元经 `systemd-run` 延迟 2 秒执行，先返回 `delayed: true` |
