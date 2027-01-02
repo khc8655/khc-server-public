@@ -488,9 +488,6 @@ export function evaluateDiagnostics(input: EvalInput): DiagnosticCheck[] {
   return checks;
 }
 
-/** 兼容别名（部分调用方把它叫 evaluateChecks）。 */
-export const evaluateChecks = evaluateDiagnostics;
-
 // ---------------------------------------------------------------------------
 // 排序 / 截断（§4.2 输出规则）
 // ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Optional
 
 DEFAULT_VIEW_TTL = 2.0
 DEFAULT_FAILED_TTL = 10.0
@@ -264,27 +264,6 @@ class SystemdView:
                 self._failed_list = parsed_failed
                 self._failed_at = captured_at
         return None if parsed_failed is None else list(parsed_failed[:cap])
-
-    def batch_show(
-        self,
-        units: Iterable[str],
-        props: Iterable[str] = ("Id", "SubState", "NRestarts", "Result"),
-    ) -> dict[str, dict[str, str]]:
-        names = [self._normalize_unit(u) for u in units if str(u).strip()]
-        if not names:
-            return {}
-        argv = [*self._prefix(), "show"]
-        prop_list = list(props)
-        if "Id" not in prop_list:
-            prop_list.insert(0, "Id")
-        for prop in prop_list:
-            argv.extend(["-p", prop])
-        argv.extend(names)
-        stdout = self._runner(argv, SYSTEMCTL_TIMEOUT)
-        if stdout is None:
-            return {}
-        return parse_batch_show_output(stdout)
-
 
 def format_systemd_section(
     view: SystemdView,

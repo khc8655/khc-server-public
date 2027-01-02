@@ -379,8 +379,3 @@ function cloudflaredRemoveLines(): string[] {
     'fi',
   ];
 }
-
-/** 简短别名（同一实现；路由/测试可按 install/upgrade/uninstall 语义导入）。 */
-export const buildInstallCommand = buildAgentInstallCommand;
-export const buildUpgradeCommand = buildAgentUpgradeCommand;
-export const buildUninstallCommand = buildAgentUninstallCommand;

@@ -48,7 +48,6 @@ from khc.util import (
     ensure_dir,
     iso_utc,
     load_json,
-    remove_file,
     save_json,
     tail,
 )
@@ -2980,22 +2979,6 @@ class WireGuard(Adapter):
                 conf = self.conf_path(ctx, name)
                 if not os.path.exists(conf) or self._is_khc_conf(conf):
                     add(name)
-        return names
-
-    def _known_interfaces(self, ctx: Ctx) -> list[str]:
-        names: list[str] = []
-        runtime = self._load_runtime(ctx)
-        if runtime is not None:
-            name = _text((runtime.get("interface") or {}).get("name"))
-            if name and name not in names:
-                names.append(name)
-        for record in self._rotation_records(ctx).values():
-            name = _text(record.get("interface"))
-            if name and name not in names:
-                names.append(name)
-        for name in self._scan_conf_interfaces(ctx):
-            if name not in names:
-                names.append(name)
         return names
 
     def _systemd_wg_interfaces(self, ctx: Ctx) -> list[str]:

@@ -21,7 +21,6 @@ import re
 import secrets
 import sys
 import tempfile
-import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
@@ -31,7 +30,7 @@ try:  # pragma: no cover - 非 Unix 平台没有 fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
-VERSION = "0.27.3"
+VERSION = "0.27.4"
 
 # 版本协商（ADR-0013 / docs/engineering/release.md §1.1 兼容矩阵）：
 # 本 Agent 要求控制面面板最低版本。面板在每个 HMAC 请求里带 X-Khc-Panel-Version，
@@ -590,10 +589,6 @@ class Paths:
     def state_file(self) -> str:
         return os.path.join(self.data_dir, "state.json")
 
-    @property
-    def lock_file(self) -> str:
-        return os.path.join(self.data_dir, ".lock")
-
     def app_config_dir(self, app: str) -> str:
         return os.path.join(self.etc_dir, "khc", "apps", app)
 
@@ -696,40 +691,3 @@ class Paths:
 # ---------------------------------------------------------------------------
 # 简单的进程内可重入锁辅助（任务/状态共享数据用）
 # ---------------------------------------------------------------------------
-
-
-class RWLock:
-    """极简读写锁：写者独占，读者共享。"""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._readers = 0
-        self._writer = False
-        self._cond = threading.Condition(self._lock)
-
-    @contextlib.contextmanager
-    def read(self):
-        with self._cond:
-            while self._writer:
-                self._cond.wait()
-            self._readers += 1
-        try:
-            yield
-        finally:
-            with self._cond:
-                self._readers -= 1
-                if self._readers == 0:
-                    self._cond.notify_all()
-
-    @contextlib.contextmanager
-    def write(self):
-        with self._cond:
-            while self._writer or self._readers:
-                self._cond.wait()
-            self._writer = True
-        try:
-            yield
-        finally:
-            with self._cond:
-                self._writer = False
-                self._cond.notify_all()

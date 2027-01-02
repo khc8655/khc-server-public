@@ -1603,8 +1603,6 @@ export const agentUninstallCommandRequestSchema = z.object({
 });
 export type AgentUninstallCommandRequest = z.input<typeof agentUninstallCommandRequestSchema>;
 export type AgentUninstallCommandPayload = z.output<typeof agentUninstallCommandRequestSchema>;
-/** 命名别名（同一 schema，便于调用方按 uninstall 语义导入）。 */
-export const agentCommandUninstallRequestSchema = agentUninstallCommandRequestSchema;
 
 /** 响应：{command, script?, expiresAt?, mode, packageUrl, sha256}；token 不再返回给前端。 */
 export const agentCommandResponseSchema = z.object({

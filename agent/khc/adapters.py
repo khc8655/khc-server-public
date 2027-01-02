@@ -25,12 +25,10 @@ from __future__ import annotations
 import collections
 import copy
 import importlib.util
-import json
 import os
 import re
 import select
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -1105,10 +1103,6 @@ def _validate_value(schema: Mapping[str, Any], value: Any, path: str, errors: li
                 errors.append({"path": _path_for(path, key), "message": "不允许的字段"})
             elif isinstance(additional, Mapping):
                 _validate_value(additional, item, _path_for(path, key), errors)
-
-
-def schema_json(schema: Mapping[str, Any]) -> str:
-    return json.dumps(schema, ensure_ascii=False, sort_keys=True)
 
 
 # 避免 lint 认为未使用（内核通过类型引用）

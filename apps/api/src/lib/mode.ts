@@ -194,9 +194,6 @@ export function deriveNodeMode(input: ModeDeriveInput): ModeDerivation {
   return { mode, target, reachable: input.reachable, blockers, warnings };
 }
 
-/** 兼容别名：docs/dual-mode.md §2.4 的伪代码叫 deriveMode。 */
-export const deriveMode = deriveNodeMode;
-
 /** 统一从 D1 配置与 Agent `/state` 派生 NodeMode（供 GET /mode 与 GET /overview 复用）。 */
 export function buildNodeMode(input: {
   nodeId: string;

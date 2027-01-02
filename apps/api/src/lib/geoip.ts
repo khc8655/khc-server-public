@@ -444,16 +444,3 @@ export async function lookupIpGeo(
   writeGeoCache(ip, { location: null, provider: null, expiresAt: now + NEG_TTL_MS });
   return { location: null, provider: null };
 }
-
-/**
- * 查询公网 IP 对应的中文主机位置；自动跳过私网、非法 IP 与 Cloudflare 边缘段。
- * 首选 ipwho.is，限流/异常时依次回退 geojs / ip.sb；缺省 `fetchImpl` 时直接返回 null。
- */
-export async function lookupIpLocation(
-  rawIp: string,
-  fetchImpl?: typeof fetch,
-  timeoutMs = 2500,
-): Promise<string | null> {
-  const { location } = await lookupIpGeo(rawIp, fetchImpl, timeoutMs);
-  return location;
-}

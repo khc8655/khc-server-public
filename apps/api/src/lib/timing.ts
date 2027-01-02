@@ -124,11 +124,6 @@ export function runWithTiming<T>(timing: RequestTiming, fn: () => T): T {
   return timingStorage.run(timing, fn);
 }
 
-/** 读取当前请求上下文的计时器；无请求上下文时返回 undefined。 */
-export function currentTiming(): RequestTiming | undefined {
-  return timingStorage.getStore();
-}
-
 /** 计测异步步骤耗时并写入当前请求的指定指标段。 */
 export async function timed<T>(
   metric: TimingMetric,

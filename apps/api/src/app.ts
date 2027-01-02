@@ -31,7 +31,7 @@ import { readBuildInfo } from './lib/build-info';
 // 版本号唯一来源是仓库根 package.json（ADR-0013），这里不再硬编码。
 import { APP_VERSION } from './version';
 
-export { APP_VERSION, PANEL_RELEASE_DATE } from './version';
+export { APP_VERSION } from './version';
 
 /** A-2：需要做跨站/媒体类型校验的写方法 */
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

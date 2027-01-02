@@ -1450,9 +1450,6 @@ class HostOps(Adapter):
         )
         return steps
 
-    def _uninstall_command(self, *, hub_id: str, user: str) -> str:
-        return "sudo bash -c '" + "\n".join(self._build_uninstall_steps(hub_id=hub_id, user=user)) + "'"
-
     @staticmethod
     def _wrap_b64(payload: str) -> str:
         import base64

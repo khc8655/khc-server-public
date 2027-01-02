@@ -20,8 +20,6 @@ export const validationFailed = (fields: Record<string, string>) =>
 export const unauthorized = (message = '请先登录') =>
   new AppError(401, 'unauthorized', message);
 
-export const forbidden = (message = '无权访问') => new AppError(403, 'forbidden', message);
-
 export const notFound = (message = '资源不存在') =>
   new AppError(404, 'not_found', message);
 
